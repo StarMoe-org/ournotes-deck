@@ -591,7 +591,6 @@ impl<'a> SnapLive<'a> {
                     overrides,
                     current,
                     &member_cb,
-                    &command_floors,
                 )?)
             }
             _ => None,
@@ -1013,8 +1012,9 @@ impl<'a> SnapLive<'a> {
         {
             fine.exec_profile = exec.e.clone();
         }
-        let snapshot_frame_limit = fine.network_ranking.then_some(fine.score_frames.last());
-        let geo = Geo { frames: &frames, times: &coef.times, exec: &exec, snapshot_frame_limit };
+        // Client 1.3.1 MultiLive queries (start_ms, end_ms) at Complete(7) after frames[c] > maxt,
+        // identical to Solo, so no historical pre-end score-frame snapshot envelope is required.
+        let geo = Geo { frames: &frames, times: &coef.times, exec: &exec, snapshot_frame_limit: None };
         let mut contrib: Vec<Vec<[Contrib; 5]>> = vec![Vec::new(); n];
         // command and factor totals for the drift margin: per position, the largest over members and classes
         let mut cmd_k = [0f64; 5];

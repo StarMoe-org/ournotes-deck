@@ -280,6 +280,7 @@ impl RushProbes {
             current_combo: model.current_combo,
             judged: &[],
             events: &[],
+            live_effects: &[],
             gk,
             prev_confirmed_rank: model.frame_rank_confirmation,
         };
@@ -321,6 +322,7 @@ impl LiveModel {
                 current_combo: 0,
                 judged: &[],
                 events: &[],
+                live_effects: &[],
                 gk,
                 prev_confirmed_rank: None,
             };

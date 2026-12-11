@@ -258,7 +258,7 @@ pub(crate) fn validate_play(
     if let Some(ctx) = request.objective.context() {
         if ctx.scenario.is_gekisou() && gekisou.is_none() {
             return Err(Error::Game(
-                "native Mission/Battle/Arena force Gekisou on (1.3.1 GetIsGekisouEnabled)".into(),
+                "native Mission/MissionStage/Battle/Arena force Gekisou on (1.3.1 GetIsGekisouEnabled)".into(),
             ));
         }
         if ctx.scenario.is_multiplayer_venue() && network.is_none() {

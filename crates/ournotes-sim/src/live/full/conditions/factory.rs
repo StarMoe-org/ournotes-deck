@@ -130,6 +130,7 @@ impl<'a> Factory<'a> {
             },
             4010 | 5020 => Checker::SameMemberLiveSkill(k as i32),
             5021 => Checker::SnapGekisouStart { previous: -1 },
+            5022 => Checker::SnapMemberLiveSkillEffecting { member: k as i32, override_ms: None },
             4012 => {
                 let mut hit = false;
                 for i in 0..targets.len() {

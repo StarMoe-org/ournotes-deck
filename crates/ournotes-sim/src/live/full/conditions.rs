@@ -32,6 +32,16 @@ pub(crate) struct GkView<'a> {
     pub prev_lot_ms: i32,
 }
 
+/// Snapshot of an active live-skill effect for condition 5022 (`SnapMemberLiveSkillEffectingChecker`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LiveEffectSnapshot {
+    pub member: usize,
+    pub state: u8,
+    pub act: f32,
+    pub execute_ms: i32,
+    pub extended_ms: f32,
+}
+
 /// What a checker may read or advance while it is asked.
 pub(crate) struct CheckCtx<'a> {
     /// Previous-frame rank confirmation, independent of Gekisou-controller presence.
@@ -45,6 +55,8 @@ pub(crate) struct CheckCtx<'a> {
     pub judged: &'a [(i32, i32, i32)],
     /// The frame's fired skill events: `(event index, event time)`.
     pub events: &'a [(i32, i32)],
+    /// Active live-skill effect states (client 1.3.1 condition 5022 `SnapMemberLiveSkillEffecting`).
+    pub live_effects: &'a [LiveEffectSnapshot],
     /// The Gekisou state (`None` without Gekisou).
     pub gk: Option<GkView<'a>>,
 }
@@ -124,6 +136,13 @@ pub(crate) enum Checker {
     },
     /// A chart skill event of this performer fired in the frame.
     SameMemberLiveSkill(i32),
+    /// 5022 (`SnapMemberLiveSkillEffecting`): a skill event of this performer fired this frame (overriding
+    /// trigger time to the event time) or one of the performer's live-skill effects is currently executing
+    /// without having expired its activation time (`act * 1000 + extended_ms >= frame_time - execute_ms`).
+    SnapMemberLiveSkillEffecting {
+        member: i32,
+        override_ms: Option<i32>,
+    },
     /// One draw of the skill random stream below the rate.
     Probability(f32),
     /// A score-only probability evaluated by an explicit nominal event script. Ordinary seeded lives
@@ -326,7 +345,8 @@ impl Checker {
             | Checker::GkJustEdge { override_ms, .. }
             | Checker::RangeStart { override_ms, .. }
             | Checker::RangeComplete { override_ms, .. }
-            | Checker::RangePlaying { override_ms, .. } => *override_ms,
+            | Checker::RangePlaying { override_ms, .. }
+            | Checker::SnapMemberLiveSkillEffecting { override_ms, .. } => *override_ms,
             Checker::Not(inner) => inner.override_time(),
             _ => None,
         }
@@ -346,7 +366,7 @@ impl Checker {
     /// Moves the checker to other performance positions: a check of position `k` becomes a check of `map[k]`.
     pub(crate) fn move_positions(&mut self, map: &[usize]) {
         match self {
-            Checker::SameMemberLiveSkill(k) => {
+            Checker::SameMemberLiveSkill(k) | Checker::SnapMemberLiveSkillEffecting { member: k, .. } => {
                 if let Some(&to) = usize::try_from(*k).ok().and_then(|i| map.get(i)) {
                     *k = to as i32;
                 }
@@ -367,6 +387,7 @@ impl Checker {
                 *previous = ctx.frame_time;
             }
             Checker::SnapGekisouStart { previous } => *previous = -1,
+            Checker::SnapMemberLiveSkillEffecting { override_ms, .. } => *override_ms = None,
             Checker::And { items, override_ms, override_end_ms, .. }
             | Checker::Or { items, override_ms, override_end_ms } => {
                 *override_ms = None;

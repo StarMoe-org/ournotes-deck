@@ -50,7 +50,6 @@ impl GkFactors {
         overrides: (bool, bool),
         current: &[Option<usize>],
         member_cb: &[Vec<Vec<ComboBonusRow>>],
-        command_floors: &[i32],
     ) -> Result<GkFactors, Error> {
         let ne = order.len();
         let times: Vec<i32> = order.iter().map(|&i| entries[i].1.time_ms).collect();
@@ -198,34 +197,60 @@ impl GkFactors {
         let mut confirm = Vec::new();
         let mut ranks = Vec::new();
         let external = setup.gk.as_ref().and_then(|g| g.confirmations.as_deref());
-        // Network snapshots and, per confirmed range, (play frame of its application, range start).
-        let mut network = None;
         if let Some(confirmations) = external {
-            // Network range differences use two actual controller snapshots. A note judged before the range can
-            // change between them when a calculation in between re-executes its score frame, and a difference
-            // (hence a fixed bonus) can be negative. Bound both signs of every bonus in application order. No
-            // settled-prefix subtraction is valid for these retained snapshots. A note's cap must cover its value
-            // at any snapshot, including before a later combo break.
-            let mut snapshots = Vec::new();
-            let mut reexec = Vec::new();
+            // Client 1.3.1: App.Runtime/App.Live/MultiLiveStatePlayingStateNode.OnTryConnectGekisouResult calls
+            // FetchGekisouRangeScore (GetScoreAtTimeMs(startMs, endMs)) for EVERY completing range
+            // at its Complete(7) frame, freezing the exact timestamp-queried range score in (fs, fe]
+            // before App.Runtime/App.Live/NetworkGekisouRankingUpdater later applies AddFixedScore(endMs, bonus).
+            let mut seen = vec![false; ranges.len()];
+            let mut confirmed_pct: Vec<Option<i64>> = vec![None; ranges.len()];
             for c in confirmations {
                 let r = ranges.get(c.range).ok_or_else(|| Error::Input("network range outside schedule".into()))?;
+                if seen[c.range] {
+                    return Err(Error::Input("duplicate network rank confirmation range".into()));
+                }
+                seen[c.range] = true;
                 if c.percent < 0 {
                     return Err(Error::Domain("negative rank bonus percent".into()));
                 }
                 let Some(complete) = r.f_complete else { continue };
                 let applied = complete.max(c.frame);
-                if applied >= frames.len() {
-                    continue;
+                if applied < frames.len() {
+                    confirmed_pct[c.range] = Some(c.percent);
                 }
-                let end = sc.states.iter().position(|s| s[c.range] >= RS_END);
-                snapshots.push((applied, c.range, r.f_start, end, c.percent));
-                confirm.push((r.start, frames[applied]));
-                reexec.push((applied, r.start));
             }
-            snapshots.sort_by_key(|&(applied, range, ..)| (applied, range));
-            network = Some((snapshots, reexec));
-            nobreak.fill(true);
+            for (ri, r) in ranges.iter().enumerate() {
+                let Some(c) = r.f_complete else { continue };
+                // FetchGekisouRangeScore always runs at Complete(7), even if rank confirmation never arrives.
+                confirm.push((r.start, frames[c]));
+                let Some(pct) = confirmed_pct[ri] else { continue };
+                let (fs, fe) = (sframe(r.start), sframe(r.end));
+                for (rj, q) in ranges.iter().enumerate() {
+                    let x = sframe(q.end);
+                    if rj != ri && confirmed_pct[rj].is_some() && fs < x && x <= fe {
+                        return Err(Error::Unsupported("a rank bonus filed inside another range's score".into()));
+                    }
+                }
+                let inw: Vec<usize> = (0..ne).filter(|&q| fs < sframe(times[q]) && sframe(times[q]) <= fe).collect();
+                let Some(maxt) = inw.iter().map(|&q| times[q]).max() else { continue };
+                if frames[c] <= maxt {
+                    return Err(Error::Unsupported(
+                        "a Gekisou range completes before the play reaches its notes".into(),
+                    ));
+                }
+                let late = entries.iter().any(|e| e.0 > c && e.1.time_ms < maxt);
+                if !ablated(ablate::RANK_BONUS) {
+                    ranks.push((r.end, pct as f64 / 100.0, inw.iter().map(|&q| q as u32).collect()));
+                }
+                for &q in &inw {
+                    if !ablated(ablate::RANK_BONUS) {
+                        rv[q] += pct as f64 / 100.0;
+                    }
+                    if late {
+                        nobreak[q] = true;
+                    }
+                }
+            }
         } else {
             for (ri, r) in ranges.iter().enumerate() {
                 let Some(c) = r.f_complete else { continue };
@@ -315,25 +340,9 @@ impl GkFactors {
                 }
             }
         }
-        if let Some((snapshots, reexec)) = network.filter(|_| !ablated(ablate::RANK_BONUS)) {
-            let judged: Vec<usize> = order.iter().map(|&i| entries[i].0).collect();
-            let (score_frames, floors) = rerun_floors(setup, &times, &exec_lo, &reexec, command_floors);
-            rv = network_rank_factors(&judged, &score_frames, &floors, &snapshots);
-        }
-        let mut snapshot = vec![false; ne];
-        if external.is_some() {
-            // Every range's snapshot frames, whether or not a rank bonus reads them.
-            let first = |r: usize, state: u8| sc.states.iter().position(|s| s.get(r).is_some_and(|&v| v >= state));
-            let mut read: Vec<usize> = Vec::new();
-            for r in 0..ranges.len() {
-                read.extend(first(r, RS_START).and_then(|f| f.checked_sub(1)));
-                read.extend(first(r, RS_END));
-            }
-            for (q, &i) in order.iter().enumerate() {
-                let own = frames.partition_point(|&t| t < times[q]);
-                snapshot[q] = read.contains(&own) || read.contains(&entries[i].0);
-            }
-        }
+        // Client 1.3.1: both Solo and MultiLive query (start_ms, end_ms) at Complete(7), AFTER
+        // the frame's lottery, so no pre-lottery frame snapshots are read.
+        let snapshot = vec![false; ne];
         Ok(GkFactors { g: gv, carriers, sums, l: lv, r: rv, ranks, nobreak, exec_lo, confirm, combo: gcombo, snapshot })
     }
 }
@@ -341,6 +350,7 @@ impl GkFactors {
 /// The score frame of each chart time and, per play frame, the first score frame its calculations can re-execute, as
 /// [`crate::search::snaps::score_windows::Exec`] reads them: the certified timer floor, the chart time of each judged note,
 /// `exec_lo`, and the frame after the start of a range whose rank bonus applies in that play frame.
+#[cfg(test)]
 pub(super) fn rerun_floors(
     setup: &FullSetup,
     times: &[i32],
@@ -374,6 +384,7 @@ pub(super) fn rerun_floors(
 }
 
 /// A network rank bonus: (application frame, range, range start frame, range end frame, percent).
+#[cfg(test)]
 type NetworkSnapshot = (usize, usize, Option<usize>, Option<usize>, i64);
 
 /// Positive/negative fixed-bonus envelopes per note. A snapshot has nonnegative raw note scores plus previously
@@ -388,6 +399,7 @@ type NetworkSnapshot = (usize, usize, Option<usize>, Option<usize>, i64);
 /// the calculations from the start's play frame to the end's re-execute (`floors`) holds one value in both
 /// snapshots. A rank bonus files with the first calculation after its application and stays a constant, so one
 /// applied at least two play frames before the start is in both snapshots.
+#[cfg(test)]
 pub(super) fn network_rank_factors(
     judgement_frames: &[usize],
     score_frames: &[i32],

@@ -17,6 +17,7 @@ fn ask(checker: &mut Checker, ctrl: Option<&Controller>, rank: Option<i32>) -> (
         current_combo: 0,
         judged: &[],
         events: &[],
+        live_effects: &[],
         prev_confirmed_rank: rank,
         gk: ctrl.map(|ctrl| GkView { ctrl, prev_lots: &[], prev_lot_ms: 0 }),
     };

@@ -332,6 +332,42 @@ pub fn compute_event_point_gain(
     apply_event_bonus(score_rank_point, bonus_10000, event_point_rate, try_point.wrapping_add(ranking_point))
 }
 
+/// First `MasterGekisouLiveRankingEventPoint._value` matching `(event_group, ranking)` when `ranking >= 1`.
+pub fn gekisou_ranking_event_point_value(master: &Master, event_group: i64, ranking: i32) -> Option<i64> {
+    if ranking < 1 {
+        return None;
+    }
+    master
+        .gekisou_live_ranking_event_points
+        .iter()
+        .find(|r| r.event_group == event_group && r.ranking == i64::from(ranking))
+        .map(|r| r.value)
+}
+
+/// Client 1.3.1 `App.Runtime/App.Live.Reward/GekisouRankingEventRewardService.CalculateEventPoint(int32, int32, int32)`:
+/// pure 32-bit wrapping arithmetic `(bonus_10000 + 10000) * value * event_point_rate / 10000`,
+/// with NO 64-bit promotion and NO `i32::MAX` clamp (unlike `ApplyEventBonus`).
+pub fn gekisou_ranking_event_point_count(value: i32, bonus_10000: i32, event_point_rate: i32) -> i32 {
+    bonus_10000.wrapping_add(10000).wrapping_mul(value).wrapping_mul(event_point_rate) / 10000
+}
+
+/// Client 1.3.1 `App.Runtime/App.Live.Reward/GekisouRankingEventRewardService.CalculateEventPoint(MasterEvent, ranking, bonus, rate)`:
+/// returns `Ok(0)` when `ranking < 1` or no row matches the event's `_gekisouLiveRankingEventPointGroup`.
+pub fn gekisou_ranking_event_point(
+    master: &Master,
+    event_id: i64,
+    ranking: i32,
+    bonus_10000: i32,
+    event_point_rate: i32,
+) -> Result<i32, Error> {
+    let ev = master.event(event_id).ok_or_else(|| Error::Master(format!("unknown event {event_id}")))?;
+    let Some(value) = gekisou_ranking_event_point_value(master, ev.gekisou_live_ranking_event_point_group, ranking)
+    else {
+        return Ok(0);
+    };
+    Ok(gekisou_ranking_event_point_count(value as i32, bonus_10000, event_point_rate))
+}
+
 /// Event points of one live for one event (1.3.1 64-bit saturated `ApplyEventBonus`).
 pub fn live_event_point(bonus_10000: i32, event_point_rate: i64, value: i64) -> i32 {
     apply_event_bonus(value, bonus_10000, event_point_rate, 0)
