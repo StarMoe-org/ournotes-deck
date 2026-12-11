@@ -121,6 +121,7 @@ pub(super) struct FrameScratch {
     pub(super) listed: Vec<Listed>,
     pub(super) updated: Vec<usize>,
     pub(super) gk_judged: Vec<GkNote>,
+    pub(super) live_effects: Vec<conditions::LiveEffectSnapshot>,
 }
 
 /// Score factor handles: note / combo score up by id and the Gekisou luck (rush) bonus.

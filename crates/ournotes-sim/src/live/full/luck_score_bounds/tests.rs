@@ -902,7 +902,7 @@ fn deterministic_combo_queries_replace_the_global_table_hull() {
 }
 
 #[test]
-fn external_rank_uses_frame_snapshots_and_initial_zero_without_solo_queries() {
+fn external_rank_queries_completion_timestamps_and_matches_native() {
     let (master, notes, params, mut setup, play, delta) = fixture();
     setup.fevers[0].0 = 0;
     let confirmations = [crate::replay::RankConfirmation { frame: 0, range: 0, rank: 1, percent: 50 }];
@@ -912,9 +912,9 @@ fn external_rank_uses_frame_snapshots_and_initial_zero_without_solo_queries() {
     let mut native = LiveModel::new_gekisou_external(&master, &[], &notes, &[], params, &setup).unwrap();
     native.set_rank_confirmation_timeline(&confirmations).unwrap();
     let score = native.run_timed(&play, &delta).unwrap();
-    assert_eq!(bounds.actual_queries, 2 * play.frames.len());
+    assert_eq!(bounds.actual_queries, 2 * play.frames.len() + 2);
     assert_eq!(bounds.ranges.len(), 1);
-    assert_eq!(bounds.ranges[0].start_query, None);
+    assert!(bounds.ranges[0].start_query.is_some());
     assert!(bounds.final_mean.lower <= f64::from(score) && bounds.final_mean.upper >= f64::from(score));
 }
 
@@ -1058,6 +1058,43 @@ fn terminal_probability_link_requires_a_finished_native_schedule() {
     delta.truncate(6);
     assert!(matches!(
         luck_score_bounds(&master, &[], &notes, &[], params, &setup, &play, &delta),
+        Err(Error::Unsupported(_))
+    ));
+}
+
+#[test]
+fn conditioned_recorder_rejects_condition_5022_while_unconditioned_admits_it() {
+    let (mut master, notes, params, setup, _, _) = fixture();
+    master.skill_conditions.push(crate::master::SkillConditionRow {
+        id: 5022,
+        condition_type: 5022,
+        condition_values: Vec::new(),
+        is_positive: true,
+        condition_target_ids: Vec::new(),
+    });
+    master.skill_condition_sets.push(crate::master::SkillConditionSetRow {
+        id: 5022,
+        group: 5022,
+        condition_ids: vec![5022],
+    });
+    master.support_skill_effects.push(crate::master::SupportSkillEffectRow {
+        id: 5022,
+        support_skill_id: 5022,
+        level: 1,
+        skill_trigger_type: 1,
+        skill_trigger_condition_group: 5022,
+        skill_effect_type: 3001,
+        effect_value: 100,
+        activation_time_second: 0.0,
+        ..Default::default()
+    });
+    master.reindex().unwrap();
+    let deck = [Performer { support_skills: vec![(5022, 1)], ..Default::default() }];
+    let model = LiveModel::new_gekisou(&master, &deck, &notes, &[], params, &setup).unwrap();
+    let skills = luck_skills(&master).unwrap();
+    assert!(super::recorder_checks::check_recorder(&model, &skills).is_ok());
+    assert!(matches!(
+        super::recorder_checks::check_conditioned_recorder(&model, &skills),
         Err(Error::Unsupported(_))
     ));
 }

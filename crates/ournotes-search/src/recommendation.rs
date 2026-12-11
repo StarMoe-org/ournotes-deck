@@ -546,7 +546,7 @@ pub fn capabilities() -> Value {
             "tryMetrics":["score","scoreAtLeast","cappedScore","eventPoints","challengePoints","eventItems"]},
         "ranks": [1, 2, 3, 4, 5],
         "rankConfirmation": "onCompletion",
-        "rankAssumption": "player-declared rank 1..=5 per completed Battle/Arena range; native network frame snapshots",
+        "rankAssumption": "player-declared rank 1..=5 per completed Battle/Arena range; native 1.3.1 completion timestamp range-score queries",
         "eventIds": event_ids,
         "luckMissions": true,
         "luckGreatConversions": true,

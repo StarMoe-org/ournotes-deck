@@ -274,22 +274,6 @@ impl LiveModel {
             let mut h = Handle { sc: &mut self.scorectl, score: &mut self.score };
             let mut env = Env { random: &mut self.random, handle: &mut h };
             gk.ctrl.before_update(dt, t, &gk.fever_updates, current, &mut env)?;
-            if gk.external_ranking && !gk.solo_score_queries {
-                let expression = self.score.program_snapshot();
-                for &idx in &gk.ctrl.state_updates {
-                    if gk.ctrl.states[idx].state == gekisou::S_START {
-                        gk.program_rank_snapshots[idx].0 = expression;
-                    }
-                }
-            }
-            if gk.external_ranking && !gk.solo_score_queries {
-                let query = self.score.bounds_last_query();
-                for &idx in &gk.ctrl.state_updates {
-                    if gk.ctrl.states[idx].state == gekisou::S_START {
-                        gk.rank_snapshot_queries[idx].0 = query;
-                    }
-                }
-            }
             // PlayingState.OnBeforeUpdateGekisou dispatches each changed range before FT updates notes.
             // Just missions enable grade 6 at Start, then restore the client's force setting at End.
             if let Some(runtime) = self.raw_runtime.as_mut() {
@@ -395,13 +379,91 @@ impl LiveModel {
         for c in self.cond.iter_mut() {
             c.updater.begin_frame();
         }
-        let (mut listed, mut updated) =
-            (std::mem::take(&mut self.scratch.listed), std::mem::take(&mut self.scratch.updated));
+        let (mut listed, mut updated, mut live_effects) = (
+            std::mem::take(&mut self.scratch.listed),
+            std::mem::take(&mut self.scratch.updated),
+            std::mem::take(&mut self.scratch.live_effects),
+        );
         let mut sleeping = FrameSleep::default();
         for ph in PHASES {
             listed.clear();
             if let Some(phase_life) = self.phase_life.as_mut() {
                 phase_life[(ph - 1) as usize] = self.life.peek_life_at_ms(t)?;
+            }
+            live_effects.clear();
+            for &si in &self.enabled_live {
+                let s = &self.live[si];
+                for e in &s.effects {
+                    live_effects.push(conditions::LiveEffectSnapshot {
+                        member: s.member,
+                        state: e.state.state,
+                        act: e.act,
+                        execute_ms: e.state.execute_ms,
+                        extended_ms: e.state.extended_ms,
+                    });
+                }
+            }
+            let mut snapshot_offset = 0usize;
+            for &si in &self.enabled_live {
+                let effect_len = self.live[si].effects.len();
+                if self.live[si].parent_state == END_FRAME {
+                    let s = &mut self.live[si];
+                    s.parent_state = STAY;
+                    // Parent cleanup calls Stay; it must not reset cumulative counters.
+                    for (dst, e) in
+                        live_effects[snapshot_offset..snapshot_offset + effect_len].iter_mut().zip(&mut s.effects)
+                    {
+                        e.state.state = STAY;
+                        dst.state = STAY;
+                    }
+                    snapshot_offset += effect_len;
+                    continue;
+                }
+                let mut changed = false;
+                for ei in 0..effect_len {
+                    if ph < 1 || self.live[si].effects[ei].phase == ph {
+                        let effect_changed = {
+                            let gk_view = self
+                                .gk
+                                .as_ref()
+                                .map(|g| GkView { ctrl: &g.ctrl, prev_lots: &g.prev_lots, prev_lot_ms: g.prev_lot_ms });
+                            let mut ctx = CheckCtx {
+                                life: &mut self.life,
+                                random: &mut self.random,
+                                frame_time: t,
+                                current_combo: self.current_combo,
+                                judged: &self.judged,
+                                events: &self.frame_events,
+                                live_effects: &live_effects,
+                                gk: gk_view,
+                                prev_confirmed_rank: frame_rank_confirmation,
+                            };
+                            let s = &mut self.live[si];
+                            s.effects[ei].update(inp, s.trigger, &mut ctx)?
+                        };
+                        if effect_changed {
+                            changed = true;
+                            let e = &self.live[si].effects[ei];
+                            let dst = &mut live_effects[snapshot_offset + ei];
+                            dst.state = e.state.state;
+                            dst.execute_ms = e.state.execute_ms;
+                            dst.extended_ms = e.state.extended_ms;
+                        }
+                    }
+                }
+                if changed {
+                    let s = &mut self.live[si];
+                    s.parent_state = aggregate_live_state(&s.effects);
+                }
+                for (ei, e) in self.live[si].effects.iter().enumerate() {
+                    if e.state.state != STAY
+                        && (ph < 1 || e.phase == ph)
+                        && self.rows[e.row].applier.observes(e.state.state)
+                    {
+                        listed.push(Listed::Live { skill: si, effect: ei });
+                    }
+                }
+                snapshot_offset += effect_len;
             }
             let gk_view =
                 self.gk.as_ref().map(|g| GkView { ctrl: &g.ctrl, prev_lots: &g.prev_lots, prev_lot_ms: g.prev_lot_ms });
@@ -412,37 +474,10 @@ impl LiveModel {
                 current_combo: self.current_combo,
                 judged: &self.judged,
                 events: &self.frame_events,
+                live_effects: &live_effects,
                 gk: gk_view,
                 prev_confirmed_rank: frame_rank_confirmation,
             };
-            for &si in &self.enabled_live {
-                let s = &mut self.live[si];
-                if s.parent_state == END_FRAME {
-                    s.parent_state = STAY;
-                    // Parent cleanup calls Stay; it must not reset cumulative counters.
-                    for e in &mut s.effects {
-                        e.state.state = STAY;
-                    }
-                    continue;
-                }
-                let mut changed = false;
-                for e in &mut s.effects {
-                    if ph < 1 || e.phase == ph {
-                        changed |= e.update(inp, s.trigger, &mut ctx)?;
-                    }
-                }
-                if changed {
-                    s.parent_state = aggregate_live_state(&s.effects);
-                }
-                for (ei, e) in s.effects.iter().enumerate() {
-                    if e.state.state != STAY
-                        && (ph < 1 || e.phase == ph)
-                        && self.rows[e.row].applier.observes(e.state.state)
-                    {
-                        listed.push(Listed::Live { skill: si, effect: ei });
-                    }
-                }
-            }
             for (ui, c) in self.cond.iter_mut().enumerate() {
                 if sleeping.skip(ph, ui, &c.updater, ctx.events, inp.is_live_finished, ctx.gk.map(|g| g.ctrl)) {
                     continue;
@@ -465,7 +500,7 @@ impl LiveModel {
                 self.apply(item)?;
             }
         }
-        (self.scratch.listed, self.scratch.updated) = (listed, updated);
+        (self.scratch.listed, self.scratch.updated, self.scratch.live_effects) = (listed, updated, live_effects);
         // EndFrame: a newly freed instance is not available to this frame's triggers.
         for &si in &self.enabled_live {
             let s = &self.live[si];

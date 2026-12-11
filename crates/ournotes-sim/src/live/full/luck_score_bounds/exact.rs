@@ -922,7 +922,7 @@ impl OrderSchedule {
             live.play,
             self.probe_phase_bound,
             live.setup.fevers.len(),
-            live.ranking.is_none(),
+            true,
             (!self.has_luck).then_some(&deterministic[..]),
             details,
             self.profile,

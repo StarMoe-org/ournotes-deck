@@ -373,3 +373,173 @@ fn arena_all_99_regulation_bounds_match_exhaustive() {
     assert!(bounded.telemetry.environment.bounds.compiled);
     assert_eq!(bounded.results, exhaustive.results);
 }
+
+#[test]
+fn external_gekisou_delayed_confirmation_branch_and_bound_matches_exhaustive() {
+    let synth = fixture();
+    let master = synth.master();
+    let owned = roster(&mut Rng::new(13106), &master);
+    let (mut chart, mut judgement_types) = short_chart(&mut Rng::new(13107), 8, false);
+    for (i, note) in chart.notes.iter_mut().enumerate() {
+        note.time_ms = 80 * (i as i32 + 1);
+        note.note_type = 1;
+    }
+    chart.last_timing_note_ms = 640;
+    judgement_types.fill(1);
+    let fevers = vec![(160, 320)];
+    let input: ContextInput = serde_json::from_value(json!({
+        "powerSnapshot": {"eventIds": [], "capturedJstTicks": 50},
+        "resultClock": {"execution": "played", "savedStartJstTicks": 99, "serverNowJstTicks": 100},
+        "eventPayoff": {
+            "consumedCount": 1,
+            "localEvents": [{"eventId": EVENT, "points": 0, "challengePoints": 0, "added": []}],
+            "eventWindows": [{"eventId": EVENT, "startJstTicks": 90, "endJstTicks": 110}],
+            "multiplayerScorePolicy": {"kind": "sameScore", "players": 5}
+        }
+    }))
+    .unwrap();
+    let mut ctx = input.resolve(&master, Scenario::Battle(10), Some(1004), &fevers).unwrap();
+    let rule = JustRule::new(&master, &ctx.gekisou).unwrap();
+    let stream = JudgementStream::theoretical_best_gekisou(&chart, &judgement_types, &rule).unwrap();
+    let delayed_frame = stream.frames.len().saturating_sub(2);
+    let network = vec![RankConfirmation { frame: delayed_frame, range: 0, rank: 1, percent: 25 }];
+    ctx.rank_confirmations = Some(network.clone());
+    let pool = ctx.pool(&master, &owned).unwrap();
+    let req = SearchRequest {
+        objective: Objective::LiveScore {
+            score_id: 1004,
+            chart,
+            play: PlayInput::Stream { stream, judgement_types },
+            event: false,
+            exclude_snap_skills: false,
+            gekisou: Some(GekisouObjective { seeds: SeedSet::List(vec![0]), fevers }),
+        }
+        .in_scenario(ctx),
+        k: 5,
+        constraints: Constraints { leader: Some(1), ..Default::default() },
+        time_limit: None,
+    };
+    let exhaustive = solve_physical(
+        &pool,
+        &req,
+        &Metric::Score,
+        None,
+        &Limits { time_limit_ms: None, max_candidates: None, cache_entries: 32 },
+        &Strategy::Exhaustive,
+        Some(&network),
+        &SimulationInput::default(),
+    )
+    .unwrap();
+    let bounded = solve_physical(
+        &pool,
+        &req,
+        &Metric::Score,
+        None,
+        &Limits { time_limit_ms: None, max_candidates: None, cache_entries: 32 },
+        &Strategy::BranchAndBound,
+        Some(&network),
+        &SimulationInput::default(),
+    )
+    .unwrap();
+    assert_eq!(bounded.completion, Completion::Complete);
+    assert_eq!(bounded.optimality, Optimality::Proven);
+    assert!(bounded.telemetry.environment.bounds.compiled);
+    assert_eq!(bounded.results, exhaustive.results);
+}
+
+#[test]
+fn snap_condition_5022_branch_and_bound_matches_exhaustive() {
+    let mut synth = fixture();
+    extend_table(
+        &mut synth,
+        "MasterSkillCondition",
+        vec![json!({
+            "_id": 50220, "_conditionType": 5022, "_conditionValues": [],
+            "_conditionTargetIDs": [], "_isPositive": true
+        })],
+    );
+    extend_table(
+        &mut synth,
+        "MasterSkillConditionSet",
+        vec![json!({"_id": 50220, "_group": 50220, "_conditionIds": [50220]})],
+    );
+    // Add two 5022-triggered support skills (one ONE_SHOT, one SUSTAINED) and assign them to Snaps.
+    extend_table(
+        &mut synth,
+        "MasterSupportSkillEffect",
+        vec![
+            json!({
+                "_id": 50221, "_supportSkillID": 50221, "_level": 1, "_skillTriggerType": 1,
+                "_skillTriggerConditionGroup": 50220, "_skillEffectType": 2000, "_effectValue": 3000, "_activationTimeSecond": 0.4
+            }),
+            json!({
+                "_id": 50222, "_supportSkillID": 50222, "_level": 1, "_skillTriggerType": 2,
+                "_skillTriggerConditionGroup": 50220, "_skillEffectType": 2000, "_effectValue": 2500, "_activationTimeSecond": 0.0
+            }),
+        ],
+    );
+    set_column(&mut synth, "MasterSupportCard", &mut |row| {
+        let id = row["_id"].as_i64().unwrap();
+        if id == 1 {
+            row["_supportSkillId01"] = json!(50221);
+        } else if id == 2 {
+            row["_supportSkillId01"] = json!(50222);
+        }
+    });
+    let master = synth.master();
+    let owned = roster(&mut Rng::new(13108), &master);
+    let (mut chart, mut judgement_types) = short_chart(&mut Rng::new(13109), 8, false);
+    for (i, note) in chart.notes.iter_mut().enumerate() {
+        note.time_ms = 80 * (i as i32 + 1);
+        note.note_type = 1;
+    }
+    chart.last_timing_note_ms = 640;
+    judgement_types.fill(1);
+    let input: ContextInput = serde_json::from_value(json!({
+        "powerSnapshot": {"eventIds": [], "capturedJstTicks": 50}
+    }))
+    .unwrap();
+    let ctx = input.resolve(&master, Scenario::Free(10), Some(1004), &[]).unwrap();
+    let pool = ctx.pool(&master, &owned).unwrap();
+    let stream = JudgementStream::theoretical_best(&chart);
+    let req = SearchRequest {
+        objective: Objective::LiveScore {
+            score_id: 1004,
+            chart,
+            play: PlayInput::Stream { stream, judgement_types },
+            event: false,
+            exclude_snap_skills: false,
+            gekisou: None,
+        }
+        .in_scenario(ctx),
+        k: 5,
+        constraints: Constraints { leader: Some(1), ..Default::default() },
+        time_limit: None,
+    };
+    let exhaustive = solve_physical(
+        &pool,
+        &req,
+        &Metric::Score,
+        None,
+        &Limits { time_limit_ms: None, max_candidates: None, cache_entries: 32 },
+        &Strategy::Exhaustive,
+        None,
+        &SimulationInput::default(),
+    )
+    .unwrap();
+    let bounded = solve_physical(
+        &pool,
+        &req,
+        &Metric::Score,
+        None,
+        &Limits { time_limit_ms: None, max_candidates: None, cache_entries: 32 },
+        &Strategy::BranchAndBound,
+        None,
+        &SimulationInput::default(),
+    )
+    .unwrap();
+    assert_eq!(bounded.completion, Completion::Complete);
+    assert_eq!(bounded.optimality, Optimality::Proven);
+    assert!(bounded.telemetry.environment.bounds.compiled);
+    assert_eq!(bounded.results, exhaustive.results);
+}

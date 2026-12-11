@@ -451,6 +451,34 @@ row!(
 );
 
 row!(
+    /// `MasterGekisouLiveRankingEventPoint` (1.3.1 Gekisou ranking event points per event group and rank).
+    GekisouRankingEventPointRow {
+        id: i64 = "_id",
+        event_group: i64 = "_eventGroup",
+        ranking: i64 = "_ranking",
+        value: i64 = "_value",
+    }
+);
+
+row!(
+    /// `MasterMissionLiveStage` (1.3.1 MissionLive stage definition, formation constraints and mission overrides).
+    MissionLiveStageRow {
+        id: i64 = "_id",
+        mission_live_chapter_id: i64 = "_missionLiveChapterId",
+        stage: i64 = "_stage",
+        music_id: i64 = "_musicId",
+        #[serde(deserialize_with = "null_vec")]
+        character_ids: Vec<i64> = "_characterIds",
+        #[serde(deserialize_with = "null_vec")]
+        card_types: Vec<i64> = "_cardTypes",
+        live_music_type: i64 = "_liveMusicType",
+        gekisou_mission_1: i64 = "_gekisouMission1",
+        gekisou_mission_2: i64 = "_gekisouMission2",
+        gekisou_mission_3: i64 = "_gekisouMission3",
+    }
+);
+
+row!(
     /// `MasterLiveMusic` (the columns the power, score and Try mission code read).
     LiveMusicRow {
         id: i64 = "_id",
@@ -838,6 +866,8 @@ pub struct Master {
     pub gekisou_luck_base_points: Vec<LuckBasePointRow>,
     pub gekisou_luck_bonus_lots: Vec<LuckBonusLotRow>,
     pub gekisou_ranking_score_bonuses: Vec<GekisouRankingBonusRow>,
+    pub gekisou_live_ranking_event_points: Vec<GekisouRankingEventPointRow>,
+    pub mission_live_stages: Vec<MissionLiveStageRow>,
     index: Index,
 }
 
@@ -858,6 +888,7 @@ struct Index {
     arena_league_regulation: HashMap<i64, usize>,
     try_music: HashMap<i64, usize>,
     try_mission: HashMap<i64, usize>,
+    mission_live_stage: HashMap<i64, usize>,
     live_music_score: HashMap<i64, usize>,
     band: HashMap<i64, usize>,
     event: HashMap<i64, usize>,
@@ -928,6 +959,13 @@ pub const TABLES: &[&str] = &[
     "MasterLiveGekisouLuckBasePoint",
     "MasterLiveGekisouLuckBonusLot",
     "MasterLiveGekisouRankingScoreBonus",
+];
+
+/// Additional 1.3.1 master tables that [`Master::from_json_tables`] reads when present,
+/// while keeping `nnnotes.deck-data/1` bundles without them backward compatible.
+pub const OPTIONAL_TABLES: &[&str] = &[
+    "MasterGekisouLiveRankingEventPoint",
+    "MasterMissionLiveStage",
 ];
 
 fn parse_table<T: DeserializeOwned>(name: &str, text: Option<&str>) -> Result<Vec<T>, Error> {
@@ -1047,6 +1085,11 @@ impl Master {
                 "MasterLiveGekisouRankingScoreBonus",
                 get("MasterLiveGekisouRankingScoreBonus"),
             )?,
+            gekisou_live_ranking_event_points: parse_table(
+                "MasterGekisouLiveRankingEventPoint",
+                get("MasterGekisouLiveRankingEventPoint"),
+            )?,
+            mission_live_stages: parse_table("MasterMissionLiveStage", get("MasterMissionLiveStage"))?,
             index: Index::default(),
         };
         m.reindex()?;
@@ -1076,6 +1119,7 @@ impl Master {
         index_by("MasterEventAchievementLoopReward", &self.event_achievement_loop_rewards, |r| r.id)?;
         index_by("MasterLiveEventReward", &self.live_event_rewards, |r| r.id)?;
         index_by("MasterChallengeLiveEventReward", &self.challenge_live_event_rewards, |r| r.id)?;
+        index_by("MasterGekisouLiveRankingEventPoint", &self.gekisou_live_ranking_event_points, |r| r.id)?;
         self.index = Index {
             band_item: index_by("MasterBandItem", &self.band_items, |r| r.id)?,
             member_card: index_by("MasterMemberCard", &self.member_cards, |r| r.id)?,
@@ -1096,6 +1140,7 @@ impl Master {
             )?,
             try_music: index_by("MasterTryMusic", &self.try_musics, |r| r.id)?,
             try_mission: index_by("MasterTryMission", &self.try_missions, |r| r.id)?,
+            mission_live_stage: index_by("MasterMissionLiveStage", &self.mission_live_stages, |r| r.id)?,
             live_music_score: index_by("MasterLiveMusicScore", &self.live_music_scores, |r| r.id)?,
             band: index_by("MasterBand", &self.bands, |r| r.id)?,
             event: index_by("MasterEvent", &self.events, |r| r.id)?,
@@ -1184,6 +1229,10 @@ impl Master {
 
     pub fn event(&self, id: i64) -> Option<&EventRow> {
         self.index.event.get(&id).map(|&i| &self.events[i])
+    }
+
+    pub fn mission_live_stage(&self, id: i64) -> Option<&MissionLiveStageRow> {
+        self.index.mission_live_stage.get(&id).map(|&i| &self.mission_live_stages[i])
     }
 
     /// `MasterParameter` value by key.
@@ -1336,6 +1385,7 @@ mod tests {
             None
         })
         .unwrap();
-        assert_eq!(read.into_inner(), TABLES);
+        let expected: Vec<&str> = TABLES.iter().chain(OPTIONAL_TABLES.iter()).copied().collect();
+        assert_eq!(read.into_inner(), expected);
     }
 }

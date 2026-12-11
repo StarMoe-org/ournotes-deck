@@ -277,8 +277,10 @@ pub struct GekisouRange {
     pub combo: i32,
     pub max_combo: i32,
     pub just_count: i32,
-    /// Controller score snapshots at range start and end. Solo ranking replaces these with timestamp queries
-    /// for the completion it ranks; the native-network adapter retains the original frame snapshots.
+    /// Controller score snapshots at range start and end. In client 1.3.1 both Solo
+    /// (`App.Runtime/App.Live/SoloGekisouRankingUpdater`) and MultiLive
+    /// (`App.Runtime/App.Live/MultiLiveStatePlayingStateNode` -> `FetchGekisouRangeScore` at `Complete(7)`)
+    /// overwrite these with `(start_ms, end_ms)` timestamp queries when the range completes.
     pub start_score: i32,
     pub end_score: i32,
     pub luck_points: i32,

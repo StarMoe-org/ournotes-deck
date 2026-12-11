@@ -349,7 +349,7 @@ pub(super) fn luck_score_bounds_internal(
         play,
         probe_phase_bound,
         setup.fevers.len(),
-        ranking.is_none() || counterfactual_solo,
+        true,
         details,
         has_luck,
         cancelled,

@@ -155,7 +155,7 @@ impl Env<'_> {
                 let v = v0.ok_or_else(no_value)?;
                 Out { yes: lo <= v, no: hi > v, impure: !self.life_rigid }
             }
-            4010 => Out { yes: true, no: true, impure: false },
+            4010 | 5020 | 5022 => Out { yes: true, no: true, impure: false },
             4011 => {
                 let v = v0.ok_or_else(no_value)?;
                 Out { yes: v as f32 / 100f32 > 0f32, no: true, impure: true }

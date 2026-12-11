@@ -211,7 +211,9 @@ fn three_missions_settle_with_distinct_solo_and_external_contracts() {
     r.mode = ReplayMode::FixedSoloGekisou { ranks: [5, 3, 2] };
     let fixed = session.run(&r).unwrap();
     assert_eq!(fixed.bonus_events.iter().map(|e| e.rank).collect::<Vec<_>>(), [5, 3, 2]);
-    let frame = r.frames.len() - 1;
+    // With one confirmation applied per frame (App.Runtime/App.Live/GekisouLogic.ContainsCanUpdateGekisouRanking),
+    // arriving 4 frames before the end lets all three ranges apply and flush into the final score.
+    let frame = r.frames.len() - 4;
     r.mode = ReplayMode::ExternalGekisou {
         confirmations: vec![
             RankConfirmation { frame, range: 0, rank: 5, percent: 50 },

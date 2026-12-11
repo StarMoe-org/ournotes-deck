@@ -3,18 +3,23 @@
 use std::path::Path;
 
 use ournotes_sim::calc::{BonusData, MUSIC_TYPE_ALL, PowerCalculator, SlotMember, SlotMusic, support_level_percent};
+use ournotes_sim::cards::{MemberView, OwnedMember, Player};
 use ournotes_sim::event::{
     EventPointRequest, EventResultRoute, LocalEvent, RANK_A, RANK_S, TryMissionMusicTarget, apply_event_bonus,
-    compute_event_point_gain, preview_client_event_points, resolve_skip_score_rank, try_mission_matches_music,
-    try_mission_matches_music_type,
+    compute_event_point_gain, gekisou_ranking_event_point, gekisou_ranking_event_point_count,
+    gekisou_ranking_event_point_value, preview_client_event_points, resolve_skip_score_rank,
+    try_mission_matches_music, try_mission_matches_music_type,
 };
 use ournotes_sim::live::full::{
-    GekisouSetup, JudgedNote, LiveModel, LiveNote, LiveParams, LivePlay, Performer, PlayFrame, luck_exact_score,
-    luck_joint_score, luck_rush_dp_certified, luck_rush_samples, luck_skills,
+    GekisouSetup, JudgedNote, LiveModel, LiveNote, LiveParams, LivePlay, OrderedLive, Performer, PlayFrame,
+    luck_exact_orders, luck_exact_score, luck_joint_score, luck_rush_dp_certified, luck_rush_samples,
+    luck_score_bounds_with_ranking, luck_skills,
 };
-use ournotes_sim::master::{Master, TABLES};
+use ournotes_sim::live::random::LiveRandom;
+use ournotes_sim::master::{Master, OPTIONAL_TABLES, TABLES};
 use ournotes_sim::power::CardPower;
-use ournotes_sim::scenario::Scenario;
+use ournotes_sim::replay::RankConfirmation;
+use ournotes_sim::scenario::{Scenario, validate_mission_live_deck};
 use serde_json::json;
 
 fn master_from(tables: serde_json::Value) -> Master {
@@ -456,6 +461,12 @@ fn real_1_3_1_masterdata_loads_and_resolves_all_new_tables() {
         let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("missing {}: {e}", path.display()));
         raw.push((table, text));
     }
+    for &table in OPTIONAL_TABLES {
+        let path = dir.join(format!("{table}.json"));
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            raw.push((table, text));
+        }
+    }
     let master = Master::from_json_tables(|name| raw.iter().find(|(k, _)| *k == name).map(|(_, s)| s.as_str()))
         .expect("real 1.3.1 masterdata must load cleanly");
 
@@ -507,4 +518,407 @@ fn real_1_3_1_masterdata_loads_and_resolves_all_new_tables() {
     let _skills = luck_skills(&master).expect("real 1.3.1 skill catalog must classify cleanly");
     let luck_kinds = ournotes_sim::chartstats::kinds(&master);
     assert!(!luck_kinds.is_empty());
+}
+
+fn minimal_live_tables() -> serde_json::Value {
+    json!({
+        "MasterLiveSettings": [
+            {"_id": 1, "_key": "note_score_adjustment_factor", "_value": "4"},
+            {"_id": 2, "_key": "note_score_life_onus_factor", "_value": "0.1"},
+            {"_id": 3, "_key": "life_base", "_value": "1000"},
+            {"_id": 4, "_key": "life_denger", "_value": "300"},
+            {"_id": 5, "_key": "gekisou_combo_bonus_limit", "_value": "1"},
+            {"_id": 6, "_key": "gekisou_mission_end_delay_sec", "_value": "0.1"},
+            {"_id": 7, "_key": "gekisou_luck_gauge_max", "_value": "100"},
+            {"_id": 8, "_key": "gekisou_luck_gauge_max_rush", "_value": "50"},
+            {"_id": 9, "_key": "gekisou_luck_rush_score_bonus_percent", "_value": "10"}
+        ],
+        "MasterLiveNoteParameter": [{"_id": 1, "_noteOperateType": 1, "_scorePercent": 100}],
+        "MasterLiveJudgementParameter": [
+            {"_id": 1, "_noteSimulateJudgement": 1, "_scorePercent": 0, "_damage": 100},
+            {"_id": 2, "_noteSimulateJudgement": 2, "_scorePercent": 10, "_damage": 50},
+            {"_id": 3, "_noteSimulateJudgement": 3, "_scorePercent": 50, "_damage": 0},
+            {"_id": 4, "_noteSimulateJudgement": 4, "_scorePercent": 80, "_damage": 0},
+            {"_id": 5, "_noteSimulateJudgement": 5, "_scorePercent": 100, "_damage": 0},
+            {"_id": 6, "_noteSimulateJudgement": 6, "_scorePercent": 110, "_damage": 0}
+        ],
+        "MasterLiveComboScoreBonus": [
+            {"_id": 1, "_comboBonusType": 0, "_requiredComboCount": 0, "_bonusFactor": 0.0},
+            {"_id": 2, "_comboBonusType": 1, "_requiredComboCount": 0, "_bonusFactor": 0.0}
+        ],
+        "MasterSkillEffectSetting": [
+            {"_id": 1, "_skillEffectType": 2000, "_phase": 2},
+            {"_id": 2, "_skillEffectType": 12000, "_phase": 2},
+            {"_id": 3, "_skillEffectType": 15000, "_phase": 1}
+        ],
+        "MasterLiveGekisouRankingScoreBonus": [
+            {"_id": 1, "_missionPattern": 1, "_count": 1, "_rank": 1, "_scoreBonusPercent": 100},
+            {"_id": 2, "_missionPattern": 1, "_count": 2, "_rank": 1, "_scoreBonusPercent": 100},
+            {"_id": 3, "_missionPattern": 1, "_count": 3, "_rank": 1, "_scoreBonusPercent": 100},
+            {"_id": 4, "_missionPattern": 3, "_count": 1, "_rank": 1, "_scoreBonusPercent": 100},
+            {"_id": 5, "_missionPattern": 3, "_count": 2, "_rank": 1, "_scoreBonusPercent": 100},
+            {"_id": 6, "_missionPattern": 3, "_count": 3, "_rank": 1, "_scoreBonusPercent": 100}
+        ]
+    })
+}
+
+#[test]
+fn multilive_completes_all_overlapping_ranges_and_recounts_retroactive_scores() {
+    let mut t = minimal_live_tables();
+    t["MasterLiveSkill"] = json!([{"_id": 1}]);
+    // 100% note score-up triggered at skill event time 120 (lands retroactively in frame 120, inside range 0).
+    t["MasterLiveSkillEffect"] = json!([{
+        "_id": 1, "_liveSkillID": 1, "_level": 1,
+        "_skillEffectType": 2000, "_effectValue": 10000, "_activationTimeSecond": 1.0
+    }]);
+    let m = master_from(t);
+    let deck = [Performer { live_skill: Some((1, 1)), ..Default::default() }];
+    let notes = [
+        LiveNote { note_id: 1, time_ms: 80, note_operate_type: 1, judgement_type: 1 },
+        LiveNote { note_id: 2, time_ms: 160, note_operate_type: 1, judgement_type: 1 },
+        LiveNote { note_id: 3, time_ms: 280, note_operate_type: 1, judgement_type: 1 },
+    ];
+    // Event at t=120 fires on frame t=240 (retroactively re-scoring note 2 at t=160 AFTER fever start).
+    let events = [(0, 120)];
+    let params = LiveParams {
+        total_power: 10_000,
+        music_level: 1,
+        converted_note_count: 3,
+        music_length_ms: 1000,
+        score_music_length_ms: None,
+        skill_target_music_type: 1,
+        assist_factor: 1.0,
+    };
+    let frames = vec![
+        PlayFrame { time_ms: 0, judged: vec![] },
+        PlayFrame { time_ms: 100, judged: vec![JudgedNote { note_id: 1, judgement: 5, judgement_time_ms: 80 }] },
+        PlayFrame { time_ms: 180, judged: vec![JudgedNote { note_id: 2, judgement: 5, judgement_time_ms: 160 }] },
+        PlayFrame { time_ms: 240, judged: vec![] },
+        PlayFrame { time_ms: 300, judged: vec![JudgedNote { note_id: 3, judgement: 5, judgement_time_ms: 280 }] },
+        PlayFrame { time_ms: 450, judged: vec![] },
+        PlayFrame { time_ms: 600, judged: vec![] },
+        PlayFrame { time_ms: 750, judged: vec![] },
+        PlayFrame { time_ms: 900, judged: vec![] },
+        PlayFrame { time_ms: 1000, judged: vec![] },
+    ];
+    let dt = vec![1.0; frames.len()];
+    let play = LivePlay { frames, base_seed: 0 };
+
+    // Part A: Two overlapping ranges with distinct 40ms end_ms score frames completing on the SAME frame.
+    // MultiLive (new_gekisou_external) queries BOTH without breaking and applies their bonuses 1 per frame;
+    // Solo breaks after the first.
+    let overlap = GekisouSetup { fevers: vec![(100, 260), (100, 300)], missions: vec![3, 3, 3] };
+    let mut solo = LiveModel::new_gekisou(&m, &deck, &notes, &events, params, &overlap).unwrap();
+    let mut multi = LiveModel::new_gekisou_external(&m, &deck, &notes, &events, params, &overlap).unwrap();
+    let mut unranked = LiveModel::new_gekisou_external(&m, &deck, &notes, &events, params, &overlap).unwrap();
+    multi.queue_gekisou_rank_confirmation(0, 1, 100).unwrap();
+    multi.queue_gekisou_rank_confirmation(1, 1, 100).unwrap();
+    solo.run_timed(&play, &dt).unwrap();
+    multi.run_timed(&play, &dt).unwrap();
+    unranked.run_timed(&play, &dt).unwrap();
+    assert_eq!(solo.gekisou_rank_bonuses().len(), 1, "Solo breaks after first completion per frame");
+    assert_eq!(multi.gekisou_rank_bonuses().len(), 2, "1.3.1 MultiLive queries every completing range");
+    assert_eq!(
+        (multi.gekisou_ranges()[0].start_score, multi.gekisou_ranges()[0].end_score),
+        (solo.gekisou_ranges()[0].start_score, solo.gekisou_ranges()[0].end_score)
+    );
+    let bonus_sum: i32 = multi.gekisou_rank_bonuses().iter().map(|&(_, _, b, _)| b).sum();
+    assert!(bonus_sum > 0);
+    assert_eq!(multi.score(), unranked.score() + bonus_sum, "both MultiLive rank bonuses must reach final score");
+
+    // Part B: Single range with late confirmation — verify LiveModel, ScoreProgram, luck_score_bounds,
+    // and luck_exact_score all agree across powers under 1.3.1 completion-time timestamp queries.
+    let single = GekisouSetup { fevers: vec![(100, 300)], missions: vec![3, 3, 3] };
+    let confirmations = [RankConfirmation { frame: 8, range: 0, rank: 1, percent: 100 }];
+    let mut base = LiveModel::new_gekisou_external(&m, &deck, &notes, &events, params, &single).unwrap();
+    base.set_rank_confirmation_timeline(&confirmations).unwrap();
+    let (program, terminal) = base.compile_score_program(&play, &dt, LiveRandom::new(0)).unwrap();
+    let base_score = terminal.score();
+    for power in [5_000, 10_000, 27_500] {
+        let p = LiveParams { total_power: power, ..params };
+        let mut fresh = LiveModel::new_gekisou_external(&m, &deck, &notes, &events, p, &single).unwrap();
+        fresh.set_rank_confirmation_timeline(&confirmations).unwrap();
+        let expected = fresh.run_timed(&play, &dt).unwrap();
+        assert_eq!(program.evaluate(power), expected, "ScoreProgram mismatch at power={power}");
+    }
+    let bounds = luck_score_bounds_with_ranking(
+        &m,
+        &deck,
+        &notes,
+        &events,
+        params,
+        &single,
+        &play,
+        &dt,
+        Some(&confirmations),
+    )
+    .unwrap();
+    assert!(bounds.final_mean.lower <= f64::from(base_score) && f64::from(base_score) <= bounds.final_mean.upper);
+    let skills = luck_skills(&m).unwrap();
+    let exact = luck_exact_score(
+        &m,
+        &skills,
+        &deck,
+        &notes,
+        &events,
+        params,
+        &single,
+        &play,
+        &dt,
+        Some(&confirmations),
+        None,
+        false,
+    )
+    .unwrap();
+    assert_eq!(exact.final_support.lower, base_score);
+    assert_eq!(exact.final_support.upper, base_score);
+}
+
+#[test]
+fn condition_5022_runtime_override_expiry_extension_phase_and_orders() {
+    let mut t = minimal_live_tables();
+    t["MasterLiveSkill"] = json!([{"_id": 1}]);
+    // Member's LiveSkill: phase 1 score-up (+100%) with 0.30s (300ms) activation time.
+    // Putting it on phase 1 lets us test that phase 1 EndFrame is observed by phase 2 condition 5022.
+    t["MasterSkillEffectSetting"] = json!([
+        {"_id": 1, "_skillEffectType": 2000, "_phase": 2},
+        {"_id": 2, "_skillEffectType": 2002, "_phase": 1},
+        {"_id": 3, "_skillEffectType": 12000, "_phase": 2},
+        {"_id": 4, "_skillEffectType": 15000, "_phase": 1}
+    ]);
+    t["MasterLiveSkillEffect"] = json!([{
+        "_id": 1, "_liveSkillID": 1, "_level": 1,
+        "_skillEffectType": 2002, "_effectValue": 0, "_activationTimeSecond": 0.3
+    }]);
+    t["MasterSkillCondition"] = json!([
+        {"_id": 10, "_conditionType": 5022, "_conditionValues": [], "_conditionTargetIDs": [], "_isPositive": true},
+        {"_id": 11, "_conditionType": 4010, "_conditionValues": [], "_conditionTargetIDs": [], "_isPositive": true}
+    ]);
+    t["MasterSkillConditionSet"] = json!([
+        {"_id": 1, "_group": 10, "_conditionIds": [10]},
+        {"_id": 2, "_group": 11, "_conditionIds": [11]}
+    ]);
+    // Support skill 1: SUSTAINED (skillTriggerType=2) on condition 5022, +100% note score-up (phase 2, act=0).
+    // Active from Step A OverrideTimeMs (ev_ms = 120) while LiveSkill is executing, ends when LiveSkill expires!
+    // Support skill 2: ONE_SHOT on 4010, effect 15000 (+200ms LiveSkill duration extension, phase 1).
+    t["MasterSupportSkillEffect"] = json!([
+        {
+            "_id": 1, "_supportSkillID": 1, "_level": 1, "_skillTriggerType": 2,
+            "_skillTriggerConditionGroup": 10, "_skillEffectType": 2000, "_effectValue": 10000, "_activationTimeSecond": 0.0
+        },
+        {
+            "_id": 2, "_supportSkillID": 2, "_level": 1, "_skillTriggerType": 1,
+            "_skillTriggerConditionGroup": 11, "_skillEffectType": 15000, "_effectValue": 200, "_activationTimeSecond": 0.0
+        }
+    ]);
+    // Gekisou skill triggered by 5022 writing 12000 (for testing exact_orders refusal).
+    t["MasterGekisouSkill"] = json!([{"_id": 9, "_gekisouMissionType": 1}]);
+    t["MasterGekisouSkillEffect"] = json!([{
+        "_id": 9, "_gekisouSkillID": 9, "_level": 1, "_skillTriggerType": 1,
+        "_skillTriggerConditionGroup": 10, "_skillEffectType": 12000, "_effectValue": 5, "_activationTimeSecond": 0.5
+    }]);
+    let m = master_from(t);
+
+    // Notes:
+    // n1 at 120ms (event time < frame 150 -> only boosted if Step A sets OverrideTimeMs=120!)
+    // n2 at 400ms (elapsed=280 <= 300 -> boosted via Step B active LiveSkill)
+    // n3 at 460ms (elapsed=340 > 300 without ext -> NOT boosted; WITH +200ms ext, 340 <= 500 -> boosted!)
+    // n4 at 660ms (elapsed=540 > 500 -> NOT boosted even with ext)
+    let notes = [
+        LiveNote { note_id: 1, time_ms: 120, note_operate_type: 1, judgement_type: 1 },
+        LiveNote { note_id: 2, time_ms: 400, note_operate_type: 1, judgement_type: 1 },
+        LiveNote { note_id: 3, time_ms: 460, note_operate_type: 1, judgement_type: 1 },
+        LiveNote { note_id: 4, time_ms: 660, note_operate_type: 1, judgement_type: 1 },
+    ];
+    let events = [(0, 120)];
+    let params = LiveParams {
+        total_power: 10_000,
+        music_level: 5,
+        converted_note_count: 4,
+        music_length_ms: 1000,
+        score_music_length_ms: None,
+        skill_target_music_type: 1,
+        assist_factor: 1.0,
+    };
+    let frames = vec![
+        PlayFrame { time_ms: 0, judged: vec![] },
+        PlayFrame { time_ms: 150, judged: vec![JudgedNote { note_id: 1, judgement: 5, judgement_time_ms: 120 }] },
+        PlayFrame { time_ms: 400, judged: vec![JudgedNote { note_id: 2, judgement: 5, judgement_time_ms: 400 }] },
+        PlayFrame { time_ms: 460, judged: vec![JudgedNote { note_id: 3, judgement: 5, judgement_time_ms: 460 }] },
+        PlayFrame { time_ms: 660, judged: vec![JudgedNote { note_id: 4, judgement: 5, judgement_time_ms: 660 }] },
+        PlayFrame { time_ms: 800, judged: vec![] },
+        PlayFrame { time_ms: 900, judged: vec![] },
+        PlayFrame { time_ms: 1000, judged: vec![] },
+    ];
+    let play = LivePlay { frames, base_seed: 0 };
+    let dt = vec![1.0; play.frames.len()];
+
+    let deck_none = [Performer { live_skill: Some((1, 1)), ..Default::default() }];
+    let deck_5022 =
+        [Performer { live_skill: Some((1, 1)), support_skills: vec![(1, 1)], ..Default::default() }];
+    let deck_5022_ext =
+        [Performer { live_skill: Some((1, 1)), support_skills: vec![(1, 1), (2, 1)], ..Default::default() }];
+
+    let run_one = |deck: &[Performer]| {
+        let mut lm = LiveModel::new(&m, deck, &notes, &events, params).unwrap();
+        lm.run(&play).unwrap()
+    };
+    let s_none = run_one(&deck_none);
+    let s_5022 = run_one(&deck_5022);
+    let s_ext = run_one(&deck_5022_ext);
+    // 10_000 * 4 / 4 = 10_000 per note.
+    // s_none: 4 unboosted notes = 40_000
+    // s_5022: n1 (Step A OverrideTimeMs=120!) + n2 (Step B active at 400ms) boosted, n3 ended in phase 1 at 460ms -> 60_000
+    // s_ext:  n1 + n2 + n3 (extended to 620ms) boosted, n4 unboosted -> 70_000
+    assert_eq!(s_none, 40_000);
+    assert_eq!(s_5022, 60_000, "5022 must boost n1 via Step A OverrideTimeMs and n2 via Step B, and end at 460ms");
+    assert_eq!(s_ext, 70_000, "15000 extension must extend 5022 Step B active window across n3");
+
+    // OrderedLive position-move invariance: moving the 5022 member from slot 0 to slot 2 must match direct build.
+    let mut five = vec![Performer::default(); 5];
+    five[0] = deck_5022[0].clone();
+    let events_slot2 = [(2, 120)];
+    let ordered = OrderedLive {
+        performers: five.clone(),
+        notes: notes.to_vec(),
+        events: events_slot2.to_vec(),
+        params,
+        gekisou: None,
+        rank_confirmations: None,
+        play: play.clone(),
+        delta_times: dt.clone(),
+        lottery_free: None,
+    };
+    let perm = vec![1, 2, 0, 3, 4]; // performer 0 placed at position 2
+    let mut ord_score = None;
+    ordered
+        .simulate_orders(&m, std::slice::from_ref(&perm), LiveRandom::new(0), |_, lm| {
+            ord_score = Some(lm.score());
+            Ok(())
+        })
+        .unwrap();
+    let direct_deck: Vec<_> = perm.iter().map(|&i| five[i].clone()).collect();
+    let mut direct = LiveModel::new(&m, &direct_deck, &notes, &events_slot2, params).unwrap();
+    assert_eq!(ord_score.unwrap(), direct.run(&play).unwrap());
+    assert_eq!(ord_score.unwrap(), 60_000);
+
+    // exact_orders refuses a Gekisou writer triggered by 5022 (position-dependent live skill).
+    let mut gk_deck = vec![Performer::default(); 5];
+    gk_deck[0] = Performer { live_skill: Some((1, 1)), gekisou_skill: Some((9, 1)), ..Default::default() };
+    let gk_setup = GekisouSetup { fevers: vec![(100, 500)], missions: vec![1, 1, 1] };
+    let skills = luck_skills(&m).unwrap();
+    let out = luck_exact_orders(
+        &m,
+        &skills,
+        &gk_deck,
+        &notes,
+        &events,
+        params,
+        &gk_setup,
+        &play,
+        &dt,
+        None,
+        &[[0, 1, 2, 3, 4]],
+        None,
+        false,
+    )
+    .unwrap();
+    assert!(
+        out.alone.as_deref().is_some_and(|s| s.contains("Gekisou state writer reads a live-skill activation")),
+        "expected splicing refusal for 5022 Gekisou writer, got alone={:?}",
+        out.alone
+    );
+}
+
+#[test]
+fn gekisou_ranking_event_point_uses_32bit_wrapping_and_bounds() {
+    let m = master_from(json!({
+        "MasterEvent": [
+            {"_id": 10, "_eventType": 1, "_gekisouLiveRankingEventPointGroup": 7}
+        ],
+        "MasterGekisouLiveRankingEventPoint": [
+            {"_id": 1, "_eventGroup": 7, "_ranking": 1, "_value": 500},
+            {"_id": 2, "_eventGroup": 7, "_ranking": 2, "_value": 50000}
+        ]
+    }));
+    assert_eq!(gekisou_ranking_event_point_value(&m, 7, 0), None);
+    assert_eq!(gekisou_ranking_event_point_value(&m, 7, -1), None);
+    assert_eq!(gekisou_ranking_event_point_value(&m, 7, 1), Some(500));
+    assert_eq!(gekisou_ranking_event_point(&m, 10, 0, 15_000, 3).unwrap(), 0);
+    assert_eq!(gekisou_ranking_event_point(&m, 10, 5, 15_000, 3).unwrap(), 0);
+    assert!(gekisou_ranking_event_point(&m, 999, 1, 0, 1).is_err());
+
+    // Normal range matches (bonus + 10000) * value * rate / 10000.
+    assert_eq!(gekisou_ranking_event_point(&m, 10, 1, 15_000, 3).unwrap(), 3_750);
+
+    // Overflow divergence from 64-bit ApplyEventBonus:
+    // (10_000 + 10_000) * 50_000 * 5 = 5_000_000_000 -> wraps in i32 to 705_032_704 -> / 10_000 = 70_503.
+    let wrapped = gekisou_ranking_event_point(&m, 10, 2, 10_000, 5).unwrap();
+    let expected_wrapped = 20_000i32.wrapping_mul(50_000).wrapping_mul(5) / 10_000;
+    assert_eq!(wrapped, expected_wrapped);
+    assert_eq!(gekisou_ranking_event_point_count(50_000, 10_000, 5), 70_503);
+    assert_ne!(wrapped, apply_event_bonus(50_000, 10_000, 5, 0));
+}
+
+#[test]
+fn mission_live_stage_resolves_missions_keeps_music_type_and_validates_deck() {
+    let m = master_from(json!({
+        "MasterLiveMusic": [{
+            "_id": 100, "_musicType": 2, "_liveScoreRankGroup": 1,
+            "_gekisouMission1": 1, "_gekisouMission2": 2, "_gekisouMission3": 3
+        }],
+        "MasterMissionLiveStage": [
+            {
+                "_id": 501, "_missionLiveChapterId": 1, "_stage": 1, "_musicId": 100,
+                "_characterIds": [1, 3], "_cardTypes": [1, 2],
+                "_liveMusicType": 4, "_gekisouMission1": 3, "_gekisouMission2": 0, "_gekisouMission3": 1
+            },
+            {
+                "_id": 502, "_missionLiveChapterId": 1, "_stage": 2, "_musicId": 100,
+                "_characterIds": [], "_cardTypes": [],
+                "_liveMusicType": 0, "_gekisouMission1": 0, "_gekisouMission2": 0, "_gekisouMission3": 0
+            }
+        ],
+        "MasterCharacter": [
+            {"_id": 1, "_bandID": 1}, {"_id": 2, "_bandID": 1}, {"_id": 3, "_bandID": 1},
+            {"_id": 4, "_bandID": 1}, {"_id": 5, "_bandID": 1}
+        ],
+        "MasterMemberCardLevel": [{"_id": 1, "_group": 1, "_level": 1}],
+        "MasterMemberCardAwake": [{"_id": 1, "_group": 1, "_awakeCount": 0}],
+        "MasterMemberCardRank": [{"_id": 1, "_group": 1, "_rank": 1}],
+        "MasterMemberCard": [
+            {"_id": 1, "_characterID": 1, "_cardType": 1, "_memberCardLevelGroup": 1, "_memberCardAwakeGroup": 1, "_memberCardRankGroup": 1},
+            {"_id": 2, "_characterID": 2, "_cardType": 2, "_memberCardLevelGroup": 1, "_memberCardAwakeGroup": 1, "_memberCardRankGroup": 1},
+            {"_id": 3, "_characterID": 3, "_cardType": 1, "_memberCardLevelGroup": 1, "_memberCardAwakeGroup": 1, "_memberCardRankGroup": 1},
+            {"_id": 4, "_characterID": 4, "_cardType": 2, "_memberCardLevelGroup": 1, "_memberCardAwakeGroup": 1, "_memberCardRankGroup": 1},
+            {"_id": 5, "_characterID": 5, "_cardType": 1, "_memberCardLevelGroup": 1, "_memberCardAwakeGroup": 1, "_memberCardRankGroup": 1},
+            {"_id": 6, "_characterID": 5, "_cardType": 3, "_memberCardLevelGroup": 1, "_memberCardAwakeGroup": 1, "_memberCardRankGroup": 1}
+        ]
+    }));
+    let resolved = Scenario::MissionStage(501).resolve(&m).unwrap();
+    assert_eq!(resolved.live_music_id, 100);
+    // MissionLiveLiveMusicData.get_MusicType ignores stage._liveMusicType (4) and keeps base (2).
+    assert_eq!(resolved.power_music.music_type, 2);
+    assert_eq!(resolved.skill_target_music_type, 2);
+    assert!(!resolved.calc_event_parameter);
+    // Per App.Runtime/App.Utility/LiveMusicUtility.GetRegulatedMusic, MissionLive runs with
+    // liveMode == SoloLive (0 != ArenaLive), so in-live Gekisou missions keep base MasterLiveMusic [1, 2, 3].
+    assert_eq!(resolved.gekisou_missions, [1, 2, 3]);
+    assert!(Scenario::MissionStage(999).resolve(&m).is_err());
+
+    let player = Player::default();
+    let mv = |id| {
+        let owned: OwnedMember = serde_json::from_value(json!({"id": id, "level": 1, "awake": 0, "rank": 1})).unwrap();
+        MemberView::resolve(&m, &player, &owned).unwrap()
+    };
+    let (m1, m2, m3, m4, m5, m6) = (mv(1), mv(2), mv(3), mv(4), mv(5), mv(6));
+    let stage = m.mission_live_stage(501).unwrap();
+    validate_mission_live_deck(stage, &[&m1, &m2, &m3, &m4, &m5]).unwrap();
+    // Missing required character 3.
+    assert!(validate_mission_live_deck(stage, &[&m1, &m2, &m4, &m5, &m5]).is_err());
+    // Forbidden card type 3 on member 6.
+    assert!(validate_mission_live_deck(stage, &[&m1, &m2, &m3, &m4, &m6]).is_err());
+    // Unrestricted stage (empty character_ids and card_types) admits any 5-member deck.
+    let open_stage = m.mission_live_stage(502).unwrap();
+    validate_mission_live_deck(open_stage, &[&m1, &m2, &m4, &m5, &m6]).unwrap();
 }

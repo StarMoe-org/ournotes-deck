@@ -4,18 +4,19 @@
 //! and Gekisou missions. `MasterChallengeMusic` and `MasterTryMusic` override power and skill target music type
 //! and enable event parameter bonuses (`SoloLiveModeExtensions.AddsEventBonusToDeckPower`).
 
-use crate::cards::SongView;
+use crate::cards::{MemberView, SongView};
 use crate::error::Error;
 use crate::live::full::GekisouSetup;
-use crate::master::{LiveMusicRow, Master};
+use crate::master::{LiveMusicRow, Master, MissionLiveStageRow};
 
-/// A live mode and its master music id(s). Challenge and Try ids belong to `MasterChallengeMusic` and
-/// `MasterTryMusic`; Arena pairs a base `MasterLiveMusic` id with either a `MasterArenaLeagueRegulation` id
-/// or an explicit Arena league rule (`ArenaCustom`).
+/// A live mode and its master music id(s). Challenge, Try and MissionStage ids belong to `MasterChallengeMusic`,
+/// `MasterTryMusic` and `MasterMissionLiveStage`; Arena pairs a base `MasterLiveMusic` id with either a
+/// `MasterArenaLeagueRegulation` id or an explicit Arena league rule (`ArenaCustom`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scenario {
     Free(i64),
     Mission(i64),
+    MissionStage(i64),
     Battle(i64),
     Arena { live_music_id: i64, regulation_id: i64 },
     ArenaCustom { live_music_id: i64, band_id: i64, music_type: i64, missions: [i64; 3] },
@@ -26,7 +27,10 @@ pub enum Scenario {
 impl Scenario {
     /// Whether this venue natively plays Gekisou ranges.
     pub fn is_gekisou(self) -> bool {
-        matches!(self, Self::Mission(_) | Self::Battle(_) | Self::Arena { .. } | Self::ArenaCustom { .. })
+        matches!(
+            self,
+            Self::Mission(_) | Self::MissionStage(_) | Self::Battle(_) | Self::Arena { .. } | Self::ArenaCustom { .. }
+        )
     }
 
     /// Whether this venue natively scores multiplayer / network room ranks (`Battle` or `Arena`).
@@ -88,10 +92,25 @@ impl Scenario {
                 let missions = [base.gekisou_mission_1, base.gekisou_mission_2, base.gekisou_mission_3];
                 (base, SongView::from_row(base), false, missions)
             }
+            Self::MissionStage(id) => {
+                let stage = master
+                    .mission_live_stage(id)
+                    .ok_or_else(|| Error::Master(format!("unknown mission live stage {id}")))?;
+                let base = music(master, stage.music_id)?;
+                // App.Runtime/App/MissionLiveLiveMusicData.get_MusicType forwards to _originalLiveMusicData
+                // (ignoring stage._liveMusicType) and keeps calc_event_parameter false.
+                // Per App.Runtime/App.Utility/LiveMusicUtility.GetRegulatedMusic, MissionLive runs with
+                // liveMode == SoloLive (0 != ArenaLive), so in-live LiveMusicScore Gekisou missions also keep
+                // base MasterLiveMusic._gekisouMission1..3 (stage._gekisouMission1..3 only drives prepare UI).
+                let missions = [base.gekisou_mission_1, base.gekisou_mission_2, base.gekisou_mission_3];
+                (base, SongView::from_row(base), false, missions)
+            }
             Self::Challenge(id) => {
                 let row =
                     master.challenge_music(id).ok_or_else(|| Error::Master(format!("unknown challenge music {id}")))?;
                 let base = music(master, row.live_music_id)?;
+                // Per App.Runtime/App.Utility/LiveMusicUtility.GetRegulatedMusic, only ArenaLive (liveMode == 3)
+                // feeds OverrideMusicData into in-live LiveMusicScore Gekisou missions; Solo/Challenge keeps base missions.
                 let missions = [base.gekisou_mission_1, base.gekisou_mission_2, base.gekisou_mission_3];
                 (base, SongView::from_challenge_row(master, row)?, true, missions)
             }
@@ -166,6 +185,31 @@ impl ResolvedScenario {
     }
 }
 
+/// Validates a 5-member deck against `MasterMissionLiveStage` formation restrictions:
+/// every character in `stage.character_ids` must be present in the deck, and if `stage.card_types`
+/// is non-empty, every member's `card_type` must belong to `stage.card_types`.
+pub fn validate_mission_live_deck(stage: &MissionLiveStageRow, members: &[&MemberView; 5]) -> Result<(), Error> {
+    for &required_character in &stage.character_ids {
+        if !members.iter().any(|m| m.character_id == required_character) {
+            return Err(Error::Input(format!(
+                "mission live stage {} requires character {required_character}",
+                stage.id
+            )));
+        }
+    }
+    if !stage.card_types.is_empty() {
+        for member in members {
+            if !stage.card_types.contains(&member.card_type) {
+                return Err(Error::Input(format!(
+                    "mission live stage {} forbids member {} card type {}",
+                    stage.id, member.id, member.card_type
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// One resolution shared by power, chart evaluation, mission setup and search.
 /// Construct a pool through `pool` so its precomputed bonuses use the same frozen event snapshot.
 #[derive(Clone, Debug)]
@@ -177,8 +221,8 @@ pub struct ResolvedContext {
     pub power_event_ids: Vec<i64>,
     pub power_snapshot_jst_ticks: Option<i64>,
     pub result_clock: Option<crate::event::EventResultClock>,
-    /// Declared network rank arrivals. They select controller score snapshots,
-    /// never the solo timestamp-query scoring path.
+    /// Declared network rank arrivals (client 1.3.1 MultiLive queries `(start_ms, end_ms)` at `Complete(7)`
+    /// for every completing range without Solo's first-completion `break`, then applies rank bonuses on confirmation).
     pub rank_confirmations: Option<Vec<crate::replay::RankConfirmation>>,
 }
 
