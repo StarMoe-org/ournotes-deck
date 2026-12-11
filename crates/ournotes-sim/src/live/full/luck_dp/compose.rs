@@ -608,7 +608,7 @@ mod tests {
             probe_transitions: Vec::new(),
             rush_transitions: Vec::new(),
             steps: vec![(0, [ProbabilityMass::ONE; 4]); 100].into(),
-            frame_queries: vec![(0, [[ProbabilityMass::ONE; 4]; 3]); 100].into(),
+            frame_queries: vec![(0, [[ProbabilityMass::ONE; 4]; 4]); 100].into(),
             probes: vec![probe],
             probe_starts: F64Interval::ZERO,
             range_moments: Vec::new(),

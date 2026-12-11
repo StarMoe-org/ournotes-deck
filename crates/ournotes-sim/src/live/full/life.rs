@@ -276,7 +276,8 @@ impl LifeController {
                         self.internal_max_life
                     };
                     let s = cmd.value.wrapping_add(life);
-                    life = if s < cap { s } else { cap };
+                    let target = if s < cap { s } else { cap };
+                    life = if life <= target { target } else { life };
                 }
             }
             GUARD_START => guard = guard.wrapping_add(1),

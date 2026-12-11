@@ -23,6 +23,8 @@ struct Spec {
     scene: String,
     music_id: i64,
     #[serde(default)]
+    regulation_id: Option<i64>,
+    #[serde(default)]
     miss_every: usize,
     #[serde(default)]
     seed: i32,
@@ -48,7 +50,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "mission" => Scenario::Mission(s.music_id),
             "battle" => Scenario::Battle(s.music_id),
             "challenge" => Scenario::Challenge(s.music_id),
-            "arena" => Scenario::Arena(s.music_id),
+            "try" => Scenario::Try(s.music_id),
+            "arena" => Scenario::Arena {
+                live_music_id: s.music_id,
+                regulation_id: s.regulation_id.ok_or("arena scene requires regulationId")?,
+            },
             _ => return Err("unknown scene".into()),
         };
         let resolved = scene.resolve(&data.master)?;

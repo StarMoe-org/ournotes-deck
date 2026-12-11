@@ -335,7 +335,9 @@ fn same_common(a: &BoundsEvent, b: &BoundsEvent) -> bool {
         }
         (E::Factor { frame, command }, E::Factor { frame: f, command: c }) => frame == f && command == c,
         (E::Potential { frame, start }, E::Potential { frame: f, start: s }) => (frame, start) == (f, s),
-        (E::Probe { frame, time_ms }, E::Probe { frame: f, time_ms: t }) => (frame, time_ms) == (f, t),
+        (E::Probe { frame, time_ms, boundary_ms }, E::Probe { frame: f, time_ms: t, boundary_ms: b }) => {
+            (frame, time_ms, boundary_ms) == (f, t, b)
+        }
         (E::Query { time_ms, to }, E::Query { time_ms: t, to: o }) => (time_ms, to) == (t, o),
         (E::Combo { frame, index, ordinary, gekisou }, E::Combo { frame: f, index: i, ordinary: o, gekisou: g }) => {
             (frame, index, ordinary.to_bits(), gekisou.to_bits()) == (f, i, o.to_bits(), g.to_bits())
@@ -374,7 +376,7 @@ fn same_calc(a: &LiveScoreCalculator, b: &LiveScoreCalculator) -> bool {
 fn all_checkers(checker: &Checker, test: &impl Fn(&Checker) -> bool) -> bool {
     test(checker)
         && match checker {
-            Checker::And { items, .. } | Checker::Or(items) => items.iter().all(|item| all_checkers(item, test)),
+            Checker::And { items, .. } | Checker::Or { items, .. } => items.iter().all(|item| all_checkers(item, test)),
             Checker::Not(inner) => all_checkers(inner, test),
             _ => true,
         }

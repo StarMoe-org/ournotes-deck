@@ -256,19 +256,20 @@ pub(crate) fn validate_play(
         return Err(Error::Input("invalid explicit simulation lengths/lifecycle frame".into()));
     }
     if let Some(ctx) = request.objective.context() {
-        if matches!(ctx.scenario, Scenario::Mission(_) | Scenario::Battle(_) | Scenario::Arena(_)) && gekisou.is_none()
+        if matches!(ctx.scenario, Scenario::Mission(_) | Scenario::Battle(_) | Scenario::Arena { .. })
+            && gekisou.is_none()
         {
             return Err(Error::Game(
-                "native Mission/Battle/Arena force Gekisou on (1.0.1-25 GetIsGekisouEnabled)".into(),
+                "native Mission/Battle/Arena force Gekisou on (1.3.1 GetIsGekisouEnabled)".into(),
             ));
         }
-        if matches!(ctx.scenario, Scenario::Battle(_) | Scenario::Arena(_)) && network.is_none() {
+        if matches!(ctx.scenario, Scenario::Battle(_) | Scenario::Arena { .. }) && network.is_none() {
             return Err(Error::Unsupported(
                 "Battle/Arena Gekisou require explicit networkConfirmations; Solo rank-1 substitution is invalid"
                     .into(),
             ));
         }
-        if !matches!(ctx.scenario, Scenario::Battle(_) | Scenario::Arena(_)) && network.is_some() {
+        if !matches!(ctx.scenario, Scenario::Battle(_) | Scenario::Arena { .. }) && network.is_some() {
             return Err(Error::Input("external confirmations are only the declared Battle/Arena adapter".into()));
         }
     } else if network.is_some() {

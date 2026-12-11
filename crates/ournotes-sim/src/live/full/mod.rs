@@ -298,7 +298,7 @@ fn approximately(a: f32, b: f32) -> bool {
 
 /// Whether a predicate reads the lottery (a LUCK rush or lot result) or draws a probability.
 fn is_lottery_predicate(checker: &Checker) -> bool {
-    matches!(checker, Checker::LuckRushPlaying(_) | Checker::LuckLotResult { .. } | Checker::Probability(_))
+    matches!(checker, Checker::LuckRushPlaying { .. } | Checker::LuckLotResult { .. } | Checker::Probability(_))
 }
 
 /// The bit of a performance position in a position mask (none outside `0..32`).

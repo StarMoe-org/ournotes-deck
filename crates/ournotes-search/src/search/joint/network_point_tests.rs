@@ -243,6 +243,7 @@ fn negative_network_score_none_reward_is_in_ep_and_cp_caps() {
         holding_event_ids: vec![7],
         consumed_count: 0,
         local_events: vec![event::LocalEvent { event_id: 7, points: 0, challenge_points: 0, added: Vec::new() }],
+        extra_event_point: 0,
     };
     assert_eq!(event::battle_score_rank(&master, 1, -1, 1), event::RANK_NONE);
     assert_eq!(event::battle_score_rank(&master, 1, 0, 1), event::RANK_D);

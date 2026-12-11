@@ -34,7 +34,7 @@ pub(crate) struct ResiduePlan {
     pub(crate) kept: std::collections::BTreeMap<i32, ClassResidues>,
     /// Notes read by a score query of their own play frame, by the frame's time: per phase in the order of
     /// [`LuckDpCertifiedResult::frame_queries`], the state where that entry takes its weights.
-    pub(crate) queries: std::collections::BTreeMap<i32, [ClassResidues; 3]>,
+    pub(crate) queries: std::collections::BTreeMap<i32, [ClassResidues; 4]>,
 }
 
 /// The law of the residue of `plan`'s sum: the mass of each residue below the modulus. The propagation reads its own
@@ -108,11 +108,19 @@ impl<M: Mass> Hooks<M> for ResidueReads<'_, M> {
     /// Reads the notes of the plan that the score queries of the frame at `time`, repeated `repeat` times, read from
     /// the state of `dp`; true once every read point of the plan was met.
     fn queries(&mut self, dp: &mut Dp<'_, M>, time: i32, repeat: u32) -> Result<bool, Error> {
-        let Some(&[before, at, skills]) = self.plan.queries.get(&time) else { return Ok(false) };
+        let Some(&[before, at, skills, after_probe]) = self.plan.queries.get(&time) else { return Ok(false) };
         if repeat != 1 || !self.queries.insert(time) {
             return Err(Error::Unsupported("LUCK residue law: a query frame is read twice".into()));
         }
-        self.read(dp, &[(Phase::BeforeFrame, before), (Phase::AtFrame, at), (Phase::BeforeSkills, skills)])
+        self.read(
+            dp,
+            &[
+                (Phase::BeforeFrame, before),
+                (Phase::AtFrame, at),
+                (Phase::BeforeSkills, skills),
+                (Phase::AfterProbe, after_probe),
+            ],
+        )
     }
 
     /// Takes the masses by residue of the states of `dp`.

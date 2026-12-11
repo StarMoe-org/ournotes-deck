@@ -131,6 +131,10 @@ pub(super) fn condition_skill(
         Some(script) => factory.luck_group(gid, k, script),
         None => factory.group(gid, k),
     };
+    let group_reset = |gid| match luck {
+        Some(script) => factory.luck_group_for_reset(gid, k, script),
+        None => factory.group_for_reset(gid, k),
+    };
     rs.sort_by_key(|r| r.id);
     let mut effects = Vec::with_capacity(rs.len());
     let mut release_groups = Vec::with_capacity(rs.len());
@@ -142,7 +146,7 @@ pub(super) fn condition_skill(
         let effect_id = r.id.wrapping_mul(100).wrapping_add(skill_type * 10).wrapping_add(k as i64);
         let trigger = group(r.trigger_group)?;
         let condition = group(r.condition_group)?;
-        let reset = if r.execute_limit > 0 { group(r.reset_group)? } else { None };
+        let reset = if r.execute_limit > 0 { group_reset(r.reset_group)? } else { None };
         let cumulative = if r.trigger_type == ONE_SHOT || r.trigger_type == SUSTAINED {
             factory.cumulative(r.cumulative_id, k)?
         } else {

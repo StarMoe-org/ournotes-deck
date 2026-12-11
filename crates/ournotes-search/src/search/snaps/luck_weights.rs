@@ -161,9 +161,14 @@ impl<'l> LuckLaws<'l> {
                 if state != Some(key) {
                     state = Some(key);
                     let masses = step.checked_sub(1).map_or(&before, |index| &law.steps[index].1);
+                    let early_reads: [[ProbabilityMass; 4]; 2];
                     let reads: &[[ProbabilityMass; 4]] = match read {
-                        Some((true, reads)) => &reads[..1],
-                        Some((false, reads)) => &reads[1..],
+                        Some((true, reads)) => {
+                            // `time < frame_time`: either `BeforeFrame` (0) or `AfterProbe` (3, on LUCK S_END in 1.3.1).
+                            early_reads = [reads[0], reads[3]];
+                            &early_reads
+                        }
+                        Some((false, reads)) => &reads[1..3],
                         None => &[],
                     };
                     reads_at.clear();
@@ -293,7 +298,7 @@ mod tests {
     /// A law with the class masses `tenths / 10` of its steps and of its judging frames' score queries.
     fn timed(
         steps: Vec<(i32, [u64; 4])>,
-        queries: Vec<(i32, [[u64; 4]; 3])>,
+        queries: Vec<(i32, [[u64; 4]; 4])>,
         probe: bool,
         probe_transitions: Vec<u8>,
         starts: f64,
@@ -330,10 +335,10 @@ mod tests {
     #[test]
     fn a_note_reads_the_query_of_its_own_frame_on_its_side_of_the_frame_time() {
         // A judging frame at 10 whose query reads Rush only before its time, neither at it after the skill
-        // boundary, and probe only at it before the boundary.
+        // boundary, probe only at it before the boundary, and neither after an early probe boundary.
         let laws = [timed(
             vec![(0, [10, 0, 0, 0])],
-            vec![(10, [[0, 0, 10, 0], [10, 0, 0, 0], [0, 10, 0, 0]])],
+            vec![(10, [[0, 0, 10, 0], [10, 0, 0, 0], [0, 10, 0, 0], [10, 0, 0, 0]])],
             true,
             Vec::new(),
             0.0,
@@ -352,6 +357,17 @@ mod tests {
             assert!((1.0..1.0 + 1e-9).contains(&luck) && probe_luck < 1e-9, "{luck} {probe_luck}");
         }
         assert!((1.0..1.0 + 1e-9).contains(&weights[2].1), "{:?}", weights[2]);
+        // An early note (`time < frame_time`) also covers `AfterProbe` (phase 3).
+        let after_probe_laws = [timed(
+            vec![(0, [10, 0, 0, 0])],
+            vec![(10, [[10, 0, 0, 0], [10, 0, 0, 0], [10, 0, 0, 0], [0, 10, 0, 0]])],
+            true,
+            Vec::new(),
+            0.0,
+        )];
+        let weights = LuckLaws::new(&after_probe_laws).unwrap().weights(&[(5, 2.0, true), (10, 2.0, true)]);
+        assert!((1.0..1.0 + 1e-9).contains(&weights[0].1), "early note must cover AfterProbe: {:?}", weights[0]);
+        assert!(weights[1].1 < 1e-9, "at-frame note does not read AfterProbe: {:?}", weights[1]);
     }
 
     #[test]
@@ -359,7 +375,7 @@ mod tests {
         // Rush only from 0, a query at 10 that reads probe only before its time, then neither from 11.
         let laws = [timed(
             vec![(0, [0, 0, 10, 0]), (11, [10, 0, 0, 0])],
-            vec![(10, [[0, 10, 0, 0], [0, 0, 10, 0], [0, 0, 10, 0]])],
+            vec![(10, [[0, 10, 0, 0], [0, 0, 10, 0], [0, 0, 10, 0], [0, 0, 10, 0]])],
             true,
             Vec::new(),
             0.0,

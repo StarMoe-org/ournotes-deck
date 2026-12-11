@@ -271,7 +271,7 @@ impl IncrementalCalculator {
         }
     }
 
-    pub(super) fn bounds_potential_skills(&mut self, time_ms: i32) {
+    pub(super) fn bounds_potential_skills(&mut self, time_ms: i32, boundary_ms: i32) {
         if self.bounds_trace.is_none() {
             return;
         }
@@ -279,7 +279,7 @@ impl IncrementalCalculator {
         if let Some(trace) = &mut self.bounds_trace
             && !trace.probes.is_empty()
         {
-            trace.events.push(BoundsEvent::Probe { frame, time_ms });
+            trace.events.push(BoundsEvent::Probe { frame, time_ms, boundary_ms });
         }
     }
 

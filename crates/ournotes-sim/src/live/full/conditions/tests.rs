@@ -78,31 +78,46 @@ fn failed_not_preserves_other_and_counters_and_or_hit_count() {
                 Checker::ElapsedTime { period: 1000, elapsed: 700, previous: 0 },
             ],
             resettable: vec![true, true],
+            override_ms: None,
+            override_end_ms: None,
         };
         assert_eq!(c.check(ctx).unwrap(), (false, 0));
         if let Checker::And { items, .. } = c {
             assert!(matches!(items[1], Checker::ElapsedTime { elapsed: 700, .. }));
         }
-        let mut c = Checker::Or(vec![Checker::Not(Box::new(Checker::Fixed(true))), Checker::Probability(2.0)]);
+        let mut c = Checker::Or {
+            items: vec![Checker::Not(Box::new(Checker::Fixed(true))), Checker::Probability(2.0)],
+            override_ms: None,
+            override_end_ms: None,
+        };
         assert_eq!(c.check(ctx).unwrap(), (true, 1));
         assert_eq!(c.override_time(), None);
     });
 }
 
 #[test]
-fn a_combination_reports_no_override_time_of_its_items() {
+fn a_combination_captures_max_override_time_of_its_items() {
     with_life(1000, |ctx| {
         ctx.judged = &[(1, 5, 300)];
         let judged = || Checker::NoteJudgementMatch { kind: 1000, targets: vec![5], override_ms: None };
         let mut lone = judged();
         assert_eq!(lone.check(ctx).unwrap(), (true, 1));
         assert_eq!(lone.override_time(), Some(300));
-        let mut and = Checker::And { items: vec![judged(), Checker::Fixed(true)], resettable: vec![false, false] };
+        let mut and = Checker::And {
+            items: vec![judged(), Checker::Fixed(true)],
+            resettable: vec![false, false],
+            override_ms: None,
+            override_end_ms: None,
+        };
         assert_eq!(and.check(ctx).unwrap(), (true, 1));
-        assert_eq!(and.override_time(), None);
-        let mut or = Checker::Or(vec![judged(), Checker::Fixed(false)]);
+        assert_eq!(and.override_time(), Some(300));
+        let mut or = Checker::Or {
+            items: vec![judged(), Checker::Fixed(false)],
+            override_ms: None,
+            override_end_ms: None,
+        };
         assert_eq!(or.check(ctx).unwrap(), (true, 1));
-        assert_eq!(or.override_time(), None);
+        assert_eq!(or.override_time(), Some(300));
     });
 }
 
@@ -255,6 +270,8 @@ fn failed_and_resets_life_delta_to_the_current_life() {
             Checker::Fixed(false),
         ],
         resettable: vec![true, false],
+        override_ms: None,
+        override_end_ms: None,
     };
     // The counting check fails first, so the remainder survives.
     assert_eq!(with_life(1040, |ctx| c.check(ctx)).unwrap(), (false, 0));

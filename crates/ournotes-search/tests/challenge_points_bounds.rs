@@ -316,8 +316,8 @@ fn challenge_nonmonotone_and_missing_reward_bounds_preserve_full_canonical_k5() 
 #[test]
 fn challenge_wrapping_reward_falls_back_and_matches_full_exhaustive_without_claiming_a_bound() {
     let mut synth = fixture();
-    set_column(&mut synth, "MasterChallengeLiveEventPoint", &mut |row| row["_value"] = json!(100_000));
-    // 3 * 100000 * (10000 + five member bonuses + a Snap bonus) exceeds signed i32.
+    // In 1.3.1 ApplyEventBonus computes in 64-bit; choose a value whose 64-bit intermediate overflows i64.
+    set_column(&mut synth, "MasterChallengeLiveEventPoint", &mut |row| row["_value"] = json!(i64::MAX / 1000));
     let result =
         compare_full_k5(&synth, Scenario::Challenge(CHALLENGE), Metric::ClientEventPoints { event_id: EVENT }, false);
     assert!(!result.telemetry.environment.bounds.compiled);

@@ -491,7 +491,7 @@ struct CurveRecord {
     probe_transitions: Vec<u8>,
     rush_transitions: Vec<u16>,
     steps: Vec<(i32, [Interval; 4])>,
-    frame_queries: Vec<(i32, [[Interval; 4]; 3])>,
+    frame_queries: Vec<(i32, [[Interval; 4]; 4])>,
     probes: Vec<bool>,
     probe_starts: Interval,
     range_moments: Vec<(Interval, [Interval; 4])>,
@@ -551,7 +551,9 @@ impl Record for LuckDpCertifiedResult {
         let frame_queries = stored
             .frame_queries
             .into_iter()
-            .map(|(time, [inside, after, before])| Some((time, [joint(inside)?, joint(after)?, joint(before)?])))
+            .map(|(time, [inside, after, before, after_probe])| {
+                Some((time, [joint(inside)?, joint(after)?, joint(before)?, joint(after_probe)?]))
+            })
             .collect::<Option<Vec<_>>>()?;
         let range_moments = stored
             .range_moments
@@ -640,7 +642,7 @@ mod tests {
                 .into(),
             frame_queries: vec![(
                 12,
-                [[ProbabilityMass::ONE, ProbabilityMass::ZERO, ProbabilityMass::ZERO, ProbabilityMass::ZERO]; 3],
+                [[ProbabilityMass::ONE, ProbabilityMass::ZERO, ProbabilityMass::ZERO, ProbabilityMass::ZERO]; 4],
             )]
             .into(),
             probes: vec![false, true],

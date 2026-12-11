@@ -383,7 +383,7 @@ impl LiveModel {
             {
                 let si = pool.available.pop_front().ok_or_else(|| Error::Game("live skill pool is empty".into()))?;
                 let s = &mut self.live[si];
-                s.trigger = TriggerResult { is_trigger: true, time_ms };
+                s.trigger = TriggerResult { is_trigger: true, time_ms, end_time_ms: None };
                 // Execute calls Stay, not UpdateEndFrame: counters and checker state survive.
                 for e in &mut s.effects {
                     e.state.state = STAY;
@@ -480,10 +480,31 @@ impl LiveModel {
         }
         self.enabled_live.retain(|&si| self.live[si].parent_state != STAY);
         self.life.sync_current_life(t)?;
-        self.score.bounds_potential_skills(t);
-        // An untimed sustained score-up that ends at or after the music length files its end there.
-        if self.music_length_ms > 0 && self.music_length_ms < t {
-            self.score.bounds_potential_skills(self.music_length_ms);
+        let luck_end_ms = self.gk.as_ref().and_then(|g| {
+            let active_luck = g.ctrl.current_playing_index >= 0 && {
+                let cur = g.ctrl.current_playing_index as usize;
+                g.ctrl.ranges[cur].mission == gekisou::M_LUCK
+                    && matches!(g.ctrl.states[cur].state, gekisou::S_START | gekisou::S_PLAYING)
+            };
+            if active_luck {
+                return None;
+            }
+            g.ctrl
+                .state_updates
+                .iter()
+                .rev()
+                .find(|&&i| g.ctrl.ranges[i].mission == gekisou::M_LUCK && g.ctrl.states[i].state == gekisou::S_END)
+                .map(|&i| g.ctrl.ranges[i].end_ms)
+        });
+        if let Some(end_ms) = luck_end_ms {
+            let probe_time = engine::clamp_music(end_ms.wrapping_add(1), self.music_length_ms);
+            self.score.bounds_potential_skills(probe_time, t);
+        } else {
+            self.score.bounds_potential_skills(t, t);
+            // An untimed sustained score-up that ends at or after the music length files its end there.
+            if self.music_length_ms > 0 && self.music_length_ms < t {
+                self.score.bounds_potential_skills(self.music_length_ms, t);
+            }
         }
         let info = self.gk.as_ref().map(|g| &g.ctrl as &dyn GekisouComboInfo);
         self.score.calculate(t, &self.combo, info)?;

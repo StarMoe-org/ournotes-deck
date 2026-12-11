@@ -309,8 +309,14 @@ pub enum Scene {
     Arena {
         #[serde(rename = "musicId")]
         music_id: i64,
+        #[serde(rename = "arenaLeagueRegulationId")]
+        regulation_id: i64,
     },
     Challenge {
+        #[serde(rename = "musicId")]
+        music_id: i64,
+    },
+    Try {
         #[serde(rename = "musicId")]
         music_id: i64,
     },
@@ -321,8 +327,9 @@ impl Scene {
             Self::Free { music_id } => Scenario::Free(music_id),
             Self::Mission { music_id } => Scenario::Mission(music_id),
             Self::Battle { music_id } => Scenario::Battle(music_id),
-            Self::Arena { music_id } => Scenario::Arena(music_id),
+            Self::Arena { music_id, regulation_id } => Scenario::Arena { live_music_id: music_id, regulation_id },
             Self::Challenge { music_id } => Scenario::Challenge(music_id),
+            Self::Try { music_id } => Scenario::Try(music_id),
         }
     }
 }

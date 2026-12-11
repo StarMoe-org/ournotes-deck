@@ -114,7 +114,7 @@ fn fixture_with(
 ) -> (DeckData, Roster) {
     let mut master = synthetic_master(members, snaps, characters);
     edit(&mut master);
-    for table in ["MasterLiveMusic", "MasterArenaMusic"] {
+    for table in ["MasterLiveMusic", "MasterArenaLeagueRegulation"] {
         set_column(&mut master, table, &mut |row| {
             row["_gekisouMission1"] = json!(if luck { 2 } else { 1 });
             row["_gekisouMission2"] = json!(3);
@@ -161,7 +161,8 @@ pub(super) fn request(data: &DeckData, scene: &str, stream: bool, metric: Value)
     let gekisou = scene != "free";
     let mut wire = joint_request_json(scene, gekisou, metric);
     if scene == "arena" {
-        wire["scenario"]["musicId"] = json!(80);
+        wire["scenario"]["musicId"] = json!(10);
+        wire["scenario"]["arenaLeagueRegulationId"] = json!(80);
     }
     if matches!(scene, "battle" | "arena") {
         wire["networkConfirmations"] = json!([
@@ -179,7 +180,7 @@ pub(super) fn request(data: &DeckData, scene: &str, stream: bool, metric: Value)
             let chart_data = data.data_chart(SCORE_ID).unwrap();
             let scenario = match scene {
                 "battle" => Scenario::Battle(10),
-                "arena" => Scenario::Arena(80),
+                "arena" => Scenario::Arena { live_music_id: 10, regulation_id: 80 },
                 _ => Scenario::Mission(10),
             };
             let setup = scenario.resolve(&data.master).unwrap().gekisou_setup(&chart_data.fevers);

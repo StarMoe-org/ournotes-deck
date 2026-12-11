@@ -89,10 +89,18 @@ pub(crate) fn score_payoff(metric: &Metric, score: i32, final_life: Option<i32>)
     }
 }
 
-/// The points a step multiplier pays at one event bonus, `(bonus + 10000) * multiplier / 10000`, in the same order
-/// a played Live pays it. Callers certify that the native intermediates stay inside the supported range.
+/// The points a step multiplier pays at one event bonus plus flat `extra` (1.3.1 `ApplyEventBonus`),
+/// `min((bonus + 10000) * multiplier / 10000 + extra, i32::MAX)`. Callers certify that the native intermediates stay
+/// inside the supported nonwrapping range.
+pub(crate) fn points_payoff_with_extra(bonus: i64, multiplier: i64, extra: i32) -> i128 {
+    let scaled = i128::from(multiplier) * i128::from(bonus + 10000) / 10000;
+    (scaled + i128::from(extra)).min(i128::from(i32::MAX))
+}
+
+/// The points a step multiplier pays at one event bonus with zero flat extra.
+#[allow(dead_code)]
 pub(crate) fn points_payoff(bonus: i64, multiplier: i64) -> i128 {
-    i128::from(multiplier) * i128::from(bonus + 10000) / 10000
+    points_payoff_with_extra(bonus, multiplier, 0)
 }
 
 pub(crate) fn arithmetic() -> Error {

@@ -374,10 +374,12 @@ pub(crate) fn objective_song<'c>(
         if matches!(objective.as_ref(), Objective::SkipScore { .. })
             && !matches!(
                 context.scenario,
-                ournotes_sim::scenario::Scenario::Free(_) | ournotes_sim::scenario::Scenario::Challenge(_)
+                ournotes_sim::scenario::Scenario::Free(_)
+                    | ournotes_sim::scenario::Scenario::Challenge(_)
+                    | ournotes_sim::scenario::Scenario::Try(_)
             )
         {
-            return Err(Error::Input("client skip is only verified for Free and Challenge".into()));
+            return Err(Error::Input("client skip is only verified for Free, Challenge and Try".into()));
         }
         if matches!(
             (objective.as_ref(), context.result_clock),

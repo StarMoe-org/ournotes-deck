@@ -451,9 +451,11 @@ row!(
 );
 
 row!(
-    /// `MasterLiveMusic` (the columns the power and score code read).
+    /// `MasterLiveMusic` (the columns the power, score and Try mission code read).
     LiveMusicRow {
         id: i64 = "_id",
+        #[serde(deserialize_with = "null_vec")]
+        band_ids: Vec<i64> = "_bandIDs",
         music_type: i64 = "_musicType",
         #[serde(deserialize_with = "null_vec")]
         best_music_tag_ids: Vec<i64> = "_bestMusicTagIDs",
@@ -482,18 +484,51 @@ row!(
 );
 
 row!(
-    /// `MasterArenaMusic` (the columns used to resolve a live).
-    ArenaMusicRow {
+    /// `MasterArenaLeagueRegulation` (1.3.1 Arena live regulation overriding music type and Gekisou missions).
+    ArenaLeagueRegulationRow {
         id: i64 = "_id",
-        group: i64 = "_group",
-        term: i64 = "_term",
-        live_music_id: i64 = "_liveMusicId",
+        league_id: i64 = "_leagueId",
         live_music_type: i64 = "_liveMusicType",
         gekisou_mission_1: i64 = "_gekisouMission1",
         gekisou_mission_2: i64 = "_gekisouMission2",
         gekisou_mission_3: i64 = "_gekisouMission3",
-        type_bonus_rate: i64 = "_typeBonusRate",
-        best_music_tag_bonus_rate: i64 = "_bestMusicTagBonusRate",
+        start_at: Option<String> = "_startAt",
+        end_at: Option<String> = "_endAt",
+    }
+);
+
+row!(
+    /// `MasterTryMusic` (1.3.1 Try event song entry overriding music type).
+    TryMusicRow {
+        id: i64 = "_id",
+        event_id: i64 = "_eventId",
+        live_music_id: i64 = "_liveMusicId",
+        live_music_type: i64 = "_liveMusicType",
+    }
+);
+
+row!(
+    /// `MasterTryMission` (1.3.1 Try event mission metadata and song filter condition).
+    TryMissionRow {
+        id: i64 = "_id",
+        event_id: i64 = "_eventId",
+        mission_type: i64 = "_missionType",
+        level: i64 = "_level",
+        try_type: i64 = "_tryType",
+        achievement_count: i64 = "_achievementCount",
+        value: i64 = "_value",
+        is_ex: bool = "_isEx",
+        is_try_music_only: bool = "_isTryMusicOnly",
+        is_assist_disallowed: bool = "_isAssistDisallowed",
+        live_music_type: i64 = "_liveMusicType",
+        use_music_difficulty: bool = "_useMusicDifficulty",
+        music_difficulty: i64 = "_musicDifficulty",
+        music_level: i64 = "_musicLevel",
+        notes_judgement: i64 = "_notesJudgement",
+        band_id: i64 = "_bandId",
+        music_id: i64 = "_musicId",
+        reward_event_point: i64 = "_rewardEventPoint",
+        priority: i64 = "_priority",
     }
 );
 
@@ -625,6 +660,7 @@ row!(
         challenge_live_event_point_group: i64 = "_challengeLiveEventPointGroup",
         live_event_reward_group: i64 = "_liveEventRewardGroup",
         challenge_live_event_reward_group: i64 = "_challengeLiveEventRewardGroup",
+        gekisou_live_ranking_event_point_group: i64 = "_gekisouLiveRankingEventPointGroup",
     }
 );
 
@@ -749,7 +785,9 @@ pub struct Master {
     pub live_skill_effects: Vec<LiveSkillEffectRow>,
     pub live_musics: Vec<LiveMusicRow>,
     pub challenge_musics: Vec<ChallengeMusicRow>,
-    pub arena_musics: Vec<ArenaMusicRow>,
+    pub arena_league_regulations: Vec<ArenaLeagueRegulationRow>,
+    pub try_musics: Vec<TryMusicRow>,
+    pub try_missions: Vec<TryMissionRow>,
     pub live_music_scores: Vec<LiveMusicScoreRow>,
     pub note_parameters: Vec<NoteParameterRow>,
     pub judgement_parameters: Vec<JudgementParameterRow>,
@@ -800,7 +838,9 @@ struct Index {
     gekisou_support_skill: HashMap<i64, usize>,
     live_music: HashMap<i64, usize>,
     challenge_music: HashMap<i64, usize>,
-    arena_music: HashMap<i64, usize>,
+    arena_league_regulation: HashMap<i64, usize>,
+    try_music: HashMap<i64, usize>,
+    try_mission: HashMap<i64, usize>,
     live_music_score: HashMap<i64, usize>,
     band: HashMap<i64, usize>,
     event: HashMap<i64, usize>,
@@ -836,7 +876,9 @@ pub const TABLES: &[&str] = &[
     "MasterLiveSkillEffect",
     "MasterLiveMusic",
     "MasterChallengeMusic",
-    "MasterArenaMusic",
+    "MasterArenaLeagueRegulation",
+    "MasterTryMusic",
+    "MasterTryMission",
     "MasterLiveMusicScore",
     "MasterLiveNoteParameter",
     "MasterLiveJudgementParameter",
@@ -923,7 +965,12 @@ impl Master {
             live_skill_effects: parse_table("MasterLiveSkillEffect", get("MasterLiveSkillEffect"))?,
             live_musics: parse_table("MasterLiveMusic", get("MasterLiveMusic"))?,
             challenge_musics: parse_table("MasterChallengeMusic", get("MasterChallengeMusic"))?,
-            arena_musics: parse_table("MasterArenaMusic", get("MasterArenaMusic"))?,
+            arena_league_regulations: parse_table(
+                "MasterArenaLeagueRegulation",
+                get("MasterArenaLeagueRegulation"),
+            )?,
+            try_musics: parse_table("MasterTryMusic", get("MasterTryMusic"))?,
+            try_missions: parse_table("MasterTryMission", get("MasterTryMission"))?,
             live_music_scores: parse_table("MasterLiveMusicScore", get("MasterLiveMusicScore"))?,
             note_parameters: parse_table("MasterLiveNoteParameter", get("MasterLiveNoteParameter"))?,
             judgement_parameters: parse_table("MasterLiveJudgementParameter", get("MasterLiveJudgementParameter"))?,
@@ -1025,7 +1072,13 @@ impl Master {
             gekisou_support_skill: index_by("MasterGekisouSupportSkill", &self.gekisou_support_skills, |r| r.id)?,
             live_music: index_by("MasterLiveMusic", &self.live_musics, |r| r.id)?,
             challenge_music: index_by("MasterChallengeMusic", &self.challenge_musics, |r| r.id)?,
-            arena_music: index_by("MasterArenaMusic", &self.arena_musics, |r| r.id)?,
+            arena_league_regulation: index_by(
+                "MasterArenaLeagueRegulation",
+                &self.arena_league_regulations,
+                |r| r.id,
+            )?,
+            try_music: index_by("MasterTryMusic", &self.try_musics, |r| r.id)?,
+            try_mission: index_by("MasterTryMission", &self.try_missions, |r| r.id)?,
             live_music_score: index_by("MasterLiveMusicScore", &self.live_music_scores, |r| r.id)?,
             band: index_by("MasterBand", &self.bands, |r| r.id)?,
             event: index_by("MasterEvent", &self.events, |r| r.id)?,
@@ -1092,8 +1145,16 @@ impl Master {
         self.index.challenge_music.get(&id).map(|&i| &self.challenge_musics[i])
     }
 
-    pub fn arena_music(&self, id: i64) -> Option<&ArenaMusicRow> {
-        self.index.arena_music.get(&id).map(|&i| &self.arena_musics[i])
+    pub fn arena_league_regulation(&self, id: i64) -> Option<&ArenaLeagueRegulationRow> {
+        self.index.arena_league_regulation.get(&id).map(|&i| &self.arena_league_regulations[i])
+    }
+
+    pub fn try_music(&self, id: i64) -> Option<&TryMusicRow> {
+        self.index.try_music.get(&id).map(|&i| &self.try_musics[i])
+    }
+
+    pub fn try_mission(&self, id: i64) -> Option<&TryMissionRow> {
+        self.index.try_mission.get(&id).map(|&i| &self.try_missions[i])
     }
 
     pub fn live_music_score(&self, id: i64) -> Option<&LiveMusicScoreRow> {

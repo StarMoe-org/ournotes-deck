@@ -62,11 +62,11 @@ pub(super) fn score_id(data: &DeckData, issues: &mut Issues, music_id: i64, diff
 pub(super) fn complete_stream(
     data: &DeckData,
     kind: GoalKind,
-    scene_id: i64,
+    scene: ournotes_sim::scenario::Scenario,
     score_id: i64,
     stream: &JudgementStream,
 ) -> Result<(), Error> {
-    use ournotes_sim::{live::skip::is_judgement_note, scenario::Scenario};
+    use ournotes_sim::live::skip::is_judgement_note;
     let chart = data.chart(score_id)?;
     let dc = data.data_chart(score_id).ok_or_else(|| Error::Input("chart is absent".into()))?;
     stream.to_live_play()?;
@@ -82,11 +82,6 @@ pub(super) fn complete_stream(
     let mut last =
         chart.notes.iter().map(|n| n.time_ms).chain(chart.skill_events.iter().map(|e| e.time_ms)).max().unwrap_or(0);
     if kind.gekisou() {
-        let scene = match kind {
-            GoalKind::BattleLive => Scenario::Battle(scene_id),
-            GoalKind::ArenaLive => Scenario::Arena(scene_id),
-            _ => Scenario::Mission(scene_id),
-        };
         let setup = scene.resolve(&data.master)?.gekisou_setup(&dc.fevers);
         stream.check_just(&chart, &dc.judgement_types, &JustRule::new(&data.master, &setup)?)?;
         last = last.max(dc.fevers.iter().map(|p| p.1).max().unwrap_or(0));
@@ -120,8 +115,9 @@ pub(super) fn parse_request(data: &DeckData, w: RequestWire, issues: &mut Issues
     };
     for (name, present) in [
         ("musicId", g.music_id.is_some()),
-        ("arenaMusicId", g.arena_music_id.is_some()),
+        ("arenaLeagueRegulationId", g.arena_league_regulation_id.is_some()),
         ("challengeMusicId", g.challenge_music_id.is_some()),
+        ("tryMusicId", g.try_music_id.is_some()),
         ("difficulty", g.difficulty.is_some()),
         ("rank", g.rank.is_some()),
         ("accuracy", g.accuracy.is_some()),
@@ -133,11 +129,18 @@ pub(super) fn parse_request(data: &DeckData, w: RequestWire, issues: &mut Issues
         }
     }
     let challenge_skip = kind == GoalKind::Skip && g.challenge_music_id.is_some();
-    if kind == GoalKind::Skip && g.music_id.is_some() && g.challenge_music_id.is_some() {
-        issues.add("goal.challengeMusicId", "input", "skip musicId and challengeMusicId are mutually exclusive");
+    let try_skip = kind == GoalKind::Skip && g.try_music_id.is_some();
+    if kind == GoalKind::Skip
+        && usize::from(g.music_id.is_some())
+            + usize::from(g.challenge_music_id.is_some())
+            + usize::from(g.try_music_id.is_some())
+            > 1
+    {
+        let path = if g.challenge_music_id.is_some() { "goal.challengeMusicId" } else { "goal.tryMusicId" };
+        issues.add(path, "input", "skip musicId, challengeMusicId and tryMusicId are mutually exclusive");
     }
 
-    // The base song, and the scene id of arena and challenge lives.
+    // The base song and resolved scene.
     let id_of = |issues: &mut Issues, path: &str, id: Option<i64>, known: bool, what: &str| match id {
         None => {
             issues.add(path, "input", "the goal needs this field");
@@ -150,27 +153,45 @@ pub(super) fn parse_request(data: &DeckData, w: RequestWire, issues: &mut Issues
         Some(id) => Some(id),
     };
     let music = |id: Option<i64>| id.is_some_and(|id| master.live_music(id).is_some());
-    let (scene_id, base) = match kind {
+    let (parsed_scene, base): (Option<Scene>, Option<i64>) = match kind {
         GoalKind::ArenaLive => {
-            let row = g.arena_music_id.and_then(|id| master.arena_music(id));
-            let id = id_of(issues, "goal.arenaMusicId", g.arena_music_id, row.is_some(), "arena music");
-            (id, row.map(|r| r.live_music_id))
+            let music_id = id_of(issues, "goal.musicId", g.music_id, music(g.music_id), "live music");
+            let reg_known =
+                g.arena_league_regulation_id.is_some_and(|id| master.arena_league_regulation(id).is_some());
+            let reg_id = id_of(
+                issues,
+                "goal.arenaLeagueRegulationId",
+                g.arena_league_regulation_id,
+                reg_known,
+                "arena league regulation",
+            );
+            (music_id.zip(reg_id).map(|(music_id, regulation_id)| Scene::Arena { music_id, regulation_id }), music_id)
         }
         GoalKind::ChallengeLive | GoalKind::Skip if kind == GoalKind::ChallengeLive || challenge_skip => {
             let row = g.challenge_music_id.and_then(|id| master.challenge_music(id));
             let id = id_of(issues, "goal.challengeMusicId", g.challenge_music_id, row.is_some(), "challenge music");
-            (id, row.map(|r| r.live_music_id))
+            (id.map(|music_id| Scene::Challenge { music_id }), row.map(|r| r.live_music_id))
+        }
+        GoalKind::TryLive | GoalKind::Skip if kind == GoalKind::TryLive || try_skip => {
+            let row = g.try_music_id.and_then(|id| master.try_music(id));
+            let id = id_of(issues, "goal.tryMusicId", g.try_music_id, row.is_some(), "try music");
+            (id.map(|music_id| Scene::Try { music_id }), row.map(|r| r.live_music_id))
         }
         GoalKind::Power => match g.music_id {
             Some(id) if !music(Some(id)) => {
                 issues.add("goal.musicId", "input", format!("live music {id} is not in the deck data"));
                 (None, None)
             }
-            id => (id, id),
+            id => (None, id),
         },
         _ => {
             let id = id_of(issues, "goal.musicId", g.music_id, music(g.music_id), "live music");
-            (id, id)
+            let scene = id.map(|music_id| match kind {
+                GoalKind::BattleLive => Scene::Battle { music_id },
+                GoalKind::MissionLive => Scene::Mission { music_id },
+                _ => Scene::Free { music_id },
+            });
+            (scene, id)
         }
     };
     let score = match kind {
@@ -185,7 +206,9 @@ pub(super) fn parse_request(data: &DeckData, w: RequestWire, issues: &mut Issues
         if g.accuracy.is_some() {
             issues.add("goal.accuracy", "input", "accuracy and explicit play are mutually exclusive");
         }
-        if let Some((policy, echo)) = play::parse(data, kind, scene_id, score, raw, issues) {
+        if let Some((policy, echo)) =
+            play::parse(data, kind, parsed_scene.as_ref().map(Scene::scenario), score, raw, issues)
+        {
             explicit_play = Some(policy);
             play_echo = Some(echo);
         }
@@ -402,6 +425,8 @@ pub(super) fn parse_request(data: &DeckData, w: RequestWire, issues: &mut Issues
                     }
                     None => MultiplayerScorePolicy::SameScore { players: i64::from(room.players) },
                 }),
+                skip_score_rank: c.skip_score_rank,
+                extra_event_point: c.extra_event_point,
             });
         }
     }
@@ -428,10 +453,12 @@ pub(super) fn parse_request(data: &DeckData, w: RequestWire, issues: &mut Issues
     }
     let time_limit_ms = w.limits.and_then(|l| l.time_limit_ms);
 
-    let (Some(metric), Some(scene_id)) = (metric, scene_id.or(if kind == GoalKind::Power { Some(0) } else { None }))
-    else {
+    let Some(metric) = metric else {
         return None;
     };
+    if kind != GoalKind::Power && parsed_scene.is_none() {
+        return None;
+    }
     if kind.live() && accuracy.is_none() && explicit_play.is_none() {
         return None;
     }
@@ -450,24 +477,8 @@ pub(super) fn parse_request(data: &DeckData, w: RequestWire, issues: &mut Issues
         GoalKind::Power => {
             (Execution::Power { music_id: base, event_parameter: g.event_parameter.unwrap_or(false) }, None)
         }
-        GoalKind::Skip => (
-            Execution::Skip { score_id: score.expect("checked") },
-            Some(if challenge_skip {
-                Scene::Challenge { music_id: scene_id }
-            } else {
-                Scene::Free { music_id: base_id }
-            }),
-        ),
-        _ => {
-            let scene = match kind {
-                GoalKind::BattleLive => Scene::Battle { music_id: scene_id },
-                GoalKind::MissionLive => Scene::Mission { music_id: scene_id },
-                GoalKind::ArenaLive => Scene::Arena { music_id: scene_id },
-                GoalKind::FreeLive => Scene::Free { music_id: scene_id },
-                _ => Scene::Challenge { music_id: scene_id },
-            };
-            (Execution::Live { score_id: score.expect("checked"), gekisou: kind.gekisou(), play }, Some(scene))
-        }
+        GoalKind::Skip => (Execution::Skip { score_id: score.expect("checked") }, parsed_scene),
+        _ => (Execution::Live { score_id: score.expect("checked"), gekisou: kind.gekisou(), play }, parsed_scene),
     };
 
     let mut goal = json!({"kind": kind.name()});
@@ -478,10 +489,10 @@ pub(super) fn parse_request(data: &DeckData, w: RequestWire, issues: &mut Issues
         }
         _ => {
             goal["musicId"] = json!(base_id);
-            match kind {
-                GoalKind::ArenaLive => goal["arenaMusicId"] = json!(scene_id),
-                GoalKind::ChallengeLive => goal["challengeMusicId"] = json!(scene_id),
-                GoalKind::Skip if challenge_skip => goal["challengeMusicId"] = json!(scene_id),
+            match &scenario {
+                Some(Scene::Arena { regulation_id, .. }) => goal["arenaLeagueRegulationId"] = json!(regulation_id),
+                Some(Scene::Challenge { music_id }) => goal["challengeMusicId"] = json!(music_id),
+                Some(Scene::Try { music_id }) => goal["tryMusicId"] = json!(music_id),
                 _ => {}
             }
             goal["difficulty"] = json!(g.difficulty);

@@ -324,6 +324,7 @@ impl<'a> SnapLive<'a> {
         if let Some(sc) = &sched {
             env.gk = Some(GkEnv {
                 missions: sc.ranges.iter().map(|r| r.mission).collect(),
+                ends: sc.ranges.iter().any(|r| r.f_end.is_some()),
                 completes: sc.ranges.iter().any(|r| r.f_complete.is_some()),
                 breaks: reached.iter().any(|r| r.iter().any(|&j| j == 1 || j == 2)),
             });
@@ -547,17 +548,22 @@ impl<'a> SnapLive<'a> {
         // with Gekisou on: the Gekisou combo, luck and rank bonus factors of each entry (chart-time order)
         let gkf = match (&sched, &setup.gk) {
             (Some(sc), Some(_)) => {
-                // the trigger kinds of the Gekisou score rows whose trigger time can precede the frame's
-                let kinds = |ty: i64| {
-                    all_rows().filter(|r| r.gk && matches!(r.effect_type, 2000 | 2001 | 2004)).any(|r| {
-                        env.sets.get(&r.trigger).is_some_and(|v| {
-                            v.iter()
-                                .flat_map(|s| s.iter())
-                                .any(|&c| master.skill_condition(c).is_some_and(|x| x.condition_type == ty))
+                // the trigger/release kinds of score rows whose effective timestamp can precede the frame's
+                let has_kind = |pred: fn(i64) -> bool| {
+                    all_rows().filter(|r| matches!(r.effect_type, 2000 | 2001 | 2004)).any(|r| {
+                        [r.trigger, r.release].into_iter().any(|gid| {
+                            env.sets.get(&gid).is_some_and(|v| {
+                                v.iter()
+                                    .flat_map(|s| s.iter())
+                                    .any(|&c| master.skill_condition(c).is_some_and(|x| pred(x.condition_type)))
+                            })
                         })
                     })
                 };
-                let overrides = (kinds(7020), kinds(7005));
+                let overrides = (
+                    has_kind(|ty| matches!(ty, 7010 | 7020)),
+                    has_kind(|ty| (7001..=7007).contains(&ty)),
+                );
                 // each allowed member's Gekisou combo bonus windows, one list per distinct list over its classes
                 let member_cb: Vec<Vec<Vec<ComboBonusRow>>> = members
                     .iter()

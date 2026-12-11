@@ -20,11 +20,12 @@ enum Reward {
 pub(super) struct PointRoute {
     reward: Reward,
     rate: i64,
+    extra: i32,
 }
 
 impl PointRoute {
-    /// `request` comes from `ResolvedContext::event_request`, which verifies the selected Challenge song's event
-    /// and result clock. Normal routes retain the existing one-held-event bound domain. ChallengePlayed settles
+    /// `request` comes from `ResolvedContext::event_request`, which verifies the selected Challenge/Try song's event
+    /// and result clock. Normal/Try routes retain the existing one-held-event bound domain. ChallengePlayed settles
     /// its selected event independently of the holding-event list, but still needs that event's local counter.
     pub(super) fn compile(
         master: &Master,
@@ -36,7 +37,7 @@ impl PointRoute {
         if !request.local_events.iter().any(|local| local.event_id == event_id) {
             return Err(unavailable("PT bound requires the target local event"));
         }
-        let (reward, rate) = match request.route {
+        let (reward, rate, extra) = match request.route {
             EventResultRoute::NormalPlayed => {
                 if request.holding_event_ids != [event_id] {
                     return Err(unavailable("PT bound requires one held normal-played event"));
@@ -44,6 +45,17 @@ impl PointRoute {
                 (
                     Reward::Normal { group: ev.live_event_point_group, challenge_points },
                     event::boost_bonus(master, i64::from(request.consumed_count))?[4],
+                    if challenge_points { 0 } else { request.extra_event_point },
+                )
+            }
+            EventResultRoute::TryPlayed { event_id: selected } => {
+                if request.holding_event_ids != [event_id] {
+                    return Err(unavailable("PT bound requires one held try-played event"));
+                }
+                (
+                    Reward::Normal { group: ev.live_event_point_group, challenge_points },
+                    event::boost_bonus(master, i64::from(request.consumed_count))?[4],
+                    if !challenge_points && selected == event_id { request.extra_event_point } else { 0 },
                 )
             }
             EventResultRoute::ChallengePlayed { event_id: selected } => {
@@ -58,18 +70,29 @@ impl PointRoute {
                 (
                     Reward::ChallengeEvent { group: ev.challenge_live_event_point_group },
                     event::challenge_point_bonus(master, i64::from(request.consumed_count))?[4],
+                    0,
                 )
             }
-            EventResultRoute::NormalSkip | EventResultRoute::ChallengeSkip { .. } => {
+            EventResultRoute::NormalSkip
+            | EventResultRoute::ChallengeSkip { .. }
+            | EventResultRoute::TrySkip { .. } => {
                 return Err(unavailable("joint played PT bound does not cover a Skip result route"));
             }
         };
-        Ok(Self { reward, rate })
+        if extra < 0 {
+            return Err(unavailable("negative extra event point requires exhaustive fallback"));
+        }
+        Ok(Self { reward, rate, extra })
     }
 
     /// Preserve the native i64 master value. The parent bound checks casts and every product before using it.
     pub(super) fn rate(&self) -> i64 {
         self.rate
+    }
+
+    /// Flat post-bonus event PT (`ComputeEventPointGain`) for this route and target event.
+    pub(super) fn extra(&self) -> i32 {
+        self.extra
     }
 
     pub(super) fn value_at_rank(&self, master: &Master, rank: i64) -> Result<i64, Error> {
@@ -149,6 +172,7 @@ mod tests {
             holding_event_ids: vec![7],
             consumed_count: 400,
             local_events: vec![LocalEvent { event_id: 7, points: 100, challenge_points: 250, added: Vec::new() }],
+            extra_event_point: 0,
         }
     }
 

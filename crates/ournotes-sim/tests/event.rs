@@ -69,14 +69,17 @@ fn band_key_needs_a_band_and_rank_must_exist() {
 }
 
 #[test]
-fn points_wrap_like_the_client() {
-    // 100 % bonus, rate 50 (ten boosts at 5 each), 2148 points: (20000 * 50 * 2148) exceeds 2^31 and wraps
-    let wrapped = live_event_point(10000, 50, 2148);
-    assert_eq!(wrapped, (20000i32.wrapping_mul(50).wrapping_mul(2148)) / 10000);
-    assert!(wrapped < 0);
+fn points_use_64bit_saturated_bonus_arithmetic() {
+    // 1.3.1 EventPointBonusCalculator.ApplyEventBonus computes in Int64 and saturates to Int32.MaxValue.
+    // 100 % bonus, rate 50, 2148 points: 2148 * 20000 * 50 / 10000 = 214_800 (no 32-bit wrap).
+    assert_eq!(live_event_point(10000, 50, 2148), 214_800);
     assert_eq!(live_event_point(10000, 50, 2147), 214_700);
     assert_eq!(live_event_point(2550, 5, 1200), 7530);
     assert_eq!(challenge_live_event_point_count(2550, 5, 1200), 7530);
+    // Flat extra (tryPoint + rankingPoint) is added post-bonus and saturates at i32::MAX.
+    assert_eq!(compute_event_point_gain(1000, 10000, 5, 300, 500), 10_800);
+    assert_eq!(apply_event_bonus(i64::from(i32::MAX), 10000, 5, 0), i32::MAX);
+    assert_eq!(apply_event_bonus(100, 10000, 1, i32::MAX), i32::MAX);
     assert_eq!(add_event_point_count(5, 0), 5);
     assert_eq!(as_percentage(2599), 25);
     assert_eq!(as_percentage(-1), -1);
@@ -215,6 +218,7 @@ fn event_preview_has_no_cross_sample_mutations() {
         holding_event_ids: vec![1],
         consumed_count: 200,
         local_events: vec![LocalEvent { event_id: 1, challenge_points: 300, ..LocalEvent::default() }],
+        extra_event_point: 0,
     };
     let a = preview_client_event_points(&m, &request, &[], Some(&[]), RANK_D).unwrap();
     let b = preview_client_event_points(&m, &request, &[], Some(&[]), RANK_D).unwrap();
@@ -234,6 +238,7 @@ fn challenge_point_preview_is_earned_delta_and_ignores_deck_event_bonus() {
         holding_event_ids: vec![1],
         consumed_count: 0,
         local_events: vec![LocalEvent { event_id: 1, challenge_points: i32::MAX, ..LocalEvent::default() }],
+        extra_event_point: 0,
     };
     let plain = preview_client_event_points(&m, &request, &[], Some(&[]), RANK_D).unwrap();
     assert_eq!(plain.challenge_points_for(1), 3);
@@ -270,12 +275,19 @@ fn single_result_point_payoffs_are_independent_of_initial_balances() {
         let mut request = EventPointRequest {
             route,
             holding_event_ids: vec![1],
-            consumed_count: if matches!(route, EventResultRoute::NormalPlayed | EventResultRoute::NormalSkip) {
+            consumed_count: if matches!(
+                route,
+                EventResultRoute::NormalPlayed
+                    | EventResultRoute::NormalSkip
+                    | EventResultRoute::TryPlayed { .. }
+                    | EventResultRoute::TrySkip { .. }
+            ) {
                 0
             } else {
                 200
             },
             local_events: vec![LocalEvent { event_id: 1, ..LocalEvent::default() }],
+            extra_event_point: 0,
         };
         let zero = preview_client_event_points(&m, &request, &[], Some(&[]), RANK_D).unwrap();
         for balance in [i32::MIN, -1, 200, i32::MAX] {
@@ -297,6 +309,7 @@ fn challenge_skip_preview_debits_even_when_event_ended() {
         holding_event_ids: vec![],
         consumed_count: 200,
         local_events: vec![LocalEvent { event_id: 1, challenge_points: 300, ..LocalEvent::default() }],
+        extra_event_point: 0,
     };
     let out = preview_client_event_points(&m, &request, &[], Some(&[]), RANK_D).unwrap();
     assert_eq!(out.points_for(1), 0);

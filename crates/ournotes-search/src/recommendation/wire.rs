@@ -32,9 +32,11 @@ pub(super) struct GoalWire {
     #[serde(default)]
     pub(super) music_id: Option<i64>,
     #[serde(default)]
-    pub(super) arena_music_id: Option<i64>,
+    pub(super) arena_league_regulation_id: Option<i64>,
     #[serde(default)]
     pub(super) challenge_music_id: Option<i64>,
+    #[serde(default)]
+    pub(super) try_music_id: Option<i64>,
     #[serde(default)]
     pub(super) difficulty: Option<String>,
     #[serde(default)]
@@ -116,6 +118,10 @@ pub(super) struct EventContextWire {
     pub(super) multiplayer_ranks: Option<Vec<MultiplayerRankInput>>,
     #[serde(default)]
     pub(super) multiplayer_result_panel: Option<MultiplayerResultPanelInput>,
+    #[serde(default)]
+    pub(super) skip_score_rank: Option<i64>,
+    #[serde(default)]
+    pub(super) extra_event_point: i32,
 }
 
 #[derive(Deserialize)]

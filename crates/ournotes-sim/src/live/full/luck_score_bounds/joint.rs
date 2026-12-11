@@ -175,10 +175,10 @@ struct Joint<'s> {
     ready: usize,
     started: bool,
     lottery_frames: Vec<i32>,
-    /// The next skill boundary's play frame, the play frame of the latest boundary and its time.
+    /// The next skill boundary's play frame, the play frame of the latest boundary and its `(boundary_ms, probe_ms)`.
     boundary: usize,
     last_probe: Option<usize>,
-    skills_at: i32,
+    probe_at: Option<(i32, i32)>,
     /// The latest play frame time whose lotteries completed.
     probability_ready: i32,
     ranks: Ranks<'s>,
@@ -225,7 +225,7 @@ impl<'s> Joint<'s> {
             lottery_frames: Vec::new(),
             boundary: 0,
             last_probe: None,
-            skills_at: i32::MIN,
+            probe_at: None,
             probability_ready: i32::MIN,
             ranks: Ranks::new(schedule, enclosures),
             queries: 0,
@@ -298,15 +298,16 @@ impl<'s> Joint<'s> {
                 }
             }
             BoundsEvent::Potential { frame, start: false } => self.lottery_frames.push(frame as i32),
-            BoundsEvent::Probe { frame, time_ms } => {
+            BoundsEvent::Probe { frame, time_ms, boundary_ms } => {
                 let frame_times = &schedule.frame_times;
-                // One boundary per play frame; a frame after music end files its clamped inverse at music end.
-                let index = if frame_times.get(self.boundary) == Some(&time_ms) {
+                // One boundary per play frame; a frame after music end may also file its clamped inverse at music end.
+                let index = if frame_times.get(self.boundary) == Some(&boundary_ms) {
                     self.boundary += 1;
                     self.boundary - 1
                 } else if time_ms == schedule.music_length_ms
                     && self.boundary > 0
-                    && frame_times[self.boundary - 1] > time_ms
+                    && frame_times[self.boundary - 1] == boundary_ms
+                    && boundary_ms > time_ms
                 {
                     self.boundary - 1
                 } else {
@@ -336,7 +337,7 @@ impl<'s> Joint<'s> {
                     })?;
                 }
                 self.last_probe = Some(index);
-                self.skills_at = frame_times[index];
+                self.probe_at = Some((boundary_ms, time_ms));
             }
             BoundsEvent::Combo { frame, index, ordinary, gekisou } => {
                 self.combos.insert((frame, index), (ordinary, gekisou));
@@ -519,7 +520,7 @@ impl<'s> Joint<'s> {
     /// lotteries of those notes are drawn: a state whose lottery changed the Rush in the frame so far filed its first
     /// Rush command at `time` or earlier.
     fn read(&mut self, view: &mut JointView<'_, '_>, time: i32, phase: Phase) -> Result<(), Error> {
-        if phase == Phase::BeforeFrame
+        if matches!(phase, Phase::BeforeFrame | Phase::AfterProbe)
             && let Some(place) = self.filing_place(view, time)?
         {
             self.relabel(view, |flags, head| {
@@ -601,7 +602,7 @@ impl<'s> Joint<'s> {
         let mut reads = Vec::new();
         for (at, pending) in self.pending.iter().enumerate().filter(|(_, pending)| pending.frame <= to) {
             let read =
-                class_read(frame_times, self.probability_ready, self.skills_at, time_ms, pending.command.time_ms)?;
+                class_read(frame_times, self.probability_ready, self.probe_at, time_ms, pending.command.time_ms)?;
             reads.push((
                 at,
                 match read {
@@ -610,7 +611,7 @@ impl<'s> Joint<'s> {
                     }
                     ClassRead::Kept(_) => None,
                     ClassRead::Query { phase, .. } => {
-                        Some([Phase::BeforeFrame, Phase::AtFrame, Phase::BeforeSkills][phase])
+                        Some([Phase::BeforeFrame, Phase::AtFrame, Phase::BeforeSkills, Phase::AfterProbe][phase])
                     }
                 },
             ));

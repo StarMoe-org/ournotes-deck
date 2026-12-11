@@ -163,9 +163,10 @@ fn range_start_release_timers_keep_exact_rankings_and_order_caps() {
         if act == 0.004 {
             assert!(holds_longer(&outcomes[2], &outcomes[0]));
         }
-        // A release in the frame at 160, where the 100 ms timer first expires, files 160 instead of 150.
+        // In 1.3.1 a 1030 release carries OverrideTimeMs = note.time_ms (155), NOT frame time 160, so the
+        // buff ends at 155 instead of covering the note at 155 (scoring equal to the 100 ms timer ending at 150).
         if act == 0.1 {
-            assert!(holds_longer(&outcomes[3], &outcomes[0]));
+            assert_eq!(outcomes[3].results, outcomes[0].results);
         }
     }
 }

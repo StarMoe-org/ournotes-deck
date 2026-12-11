@@ -47,15 +47,16 @@ impl Pattern {
         Some(Self { accuracy: Accuracy { great_fraction: great?, just_fraction: just? }, miss_every: miss_every? })
     }
 
-    fn expand(self, data: &DeckData, kind: GoalKind, scene_id: i64, score_id: i64) -> Result<JudgementStream, Error> {
+    fn expand(
+        self,
+        data: &DeckData,
+        kind: GoalKind,
+        scene: Scenario,
+        score_id: i64,
+    ) -> Result<JudgementStream, Error> {
         let chart = data.chart(score_id)?;
         let dc = data.data_chart(score_id).ok_or_else(|| Error::Input("chart is absent".into()))?;
         let rule = if kind.gekisou() {
-            let scene = match kind {
-                GoalKind::BattleLive => Scenario::Battle(scene_id),
-                GoalKind::ArenaLive => Scenario::Arena(scene_id),
-                _ => Scenario::Mission(scene_id),
-            };
             let setup = scene.resolve(&data.master)?.gekisou_setup(&dc.fevers);
             Some(JustRule::new(&data.master, &setup)?)
         } else {
@@ -77,7 +78,7 @@ impl Pattern {
 pub(super) fn parse(
     data: &DeckData,
     kind: GoalKind,
-    scene_id: Option<i64>,
+    scene: Option<Scenario>,
     score_id: Option<i64>,
     raw: &Value,
     issues: &mut Issues,
@@ -85,7 +86,7 @@ pub(super) fn parse(
     let (stream, mut echo, path) = match raw.get("kind").and_then(Value::as_str) {
         Some("pattern") => {
             let pattern = Pattern::parse(raw, kind, issues)?;
-            let stream = match pattern.expand(data, kind, scene_id?, score_id?) {
+            let stream = match pattern.expand(data, kind, scene?, score_id?) {
                 Ok(stream) => stream,
                 Err(error) => {
                     issues.0.push(super::issue("goal.play", error));
@@ -119,8 +120,8 @@ pub(super) fn parse(
             return None;
         }
     };
-    if let (Some(scene_id), Some(score_id)) = (scene_id, score_id)
-        && let Err(error) = super::complete_stream(data, kind, scene_id, score_id, &stream)
+    if let (Some(scene), Some(score_id)) = (scene, score_id)
+        && let Err(error) = super::complete_stream(data, kind, scene, score_id, &stream)
     {
         issues.0.push(super::issue(path, error));
         return None;
@@ -153,8 +154,9 @@ mod tests {
             "MasterLiveMusic":[{"_id":10,"_expertID":1004,"_gekisouMission1":3,
                 "_gekisouMission2":1,"_gekisouMission3":1}],
             "MasterLiveMusicScore":[{"_id":1004,"_level":20}],
-            "MasterArenaMusic":[{"_id":20,"_liveMusicId":10,"_gekisouMission1":3}],
-            "MasterChallengeMusic":[{"_id":30,"_liveMusicId":10}]
+            "MasterArenaLeagueRegulation":[{"_id":20,"_leagueId":1,"_gekisouMission1":3}],
+            "MasterChallengeMusic":[{"_id":30,"_liveMusicId":10}],
+            "MasterTryMusic":[{"_id":40,"_eventId":8,"_liveMusicId":10}]
         });
         let texts: Vec<_> = tables
             .as_object()
@@ -191,12 +193,13 @@ mod tests {
     #[test]
     fn pattern_matches_native_accuracy_then_overrides_every_nth_judged_note() {
         let data = data();
-        for (kind, id, just) in [
-            (GoalKind::FreeLive, 10, 0.0),
-            (GoalKind::ChallengeLive, 30, 0.0),
-            (GoalKind::MissionLive, 10, 0.5),
-            (GoalKind::BattleLive, 10, 0.5),
-            (GoalKind::ArenaLive, 20, 0.5),
+        for (kind, scene, just) in [
+            (GoalKind::FreeLive, Scenario::Free(10), 0.0),
+            (GoalKind::ChallengeLive, Scenario::Challenge(30), 0.0),
+            (GoalKind::TryLive, Scenario::Try(40), 0.0),
+            (GoalKind::MissionLive, Scenario::Mission(10), 0.5),
+            (GoalKind::BattleLive, Scenario::Battle(10), 0.5),
+            (GoalKind::ArenaLive, Scenario::Arena { live_music_id: 10, regulation_id: 20 }, 0.5),
         ] {
             let chart = data.chart(1004).unwrap();
             let dc = data.data_chart(1004).unwrap();
@@ -218,7 +221,7 @@ mod tests {
             for every in [0, 1, 2, 6, u64::MAX] {
                 let mut issues = Issues(vec![]);
                 let (policy, echo) =
-                    parse(&data, kind, Some(id), Some(1004), &pattern(0.4, just, every), &mut issues).unwrap();
+                    parse(&data, kind, Some(scene), Some(1004), &pattern(0.4, just, every), &mut issues).unwrap();
                 assert!(issues.0.is_empty(), "{:?}", issues.0);
                 let PlayPolicy::Stream { stream } = policy else { panic!("expanded once to stream") };
                 let mut expected = base.clone();

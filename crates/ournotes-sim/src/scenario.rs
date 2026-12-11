@@ -1,21 +1,24 @@
-//! The music and event-parameter inputs selected by each player-deck live mode.
+//! The music and event-parameter inputs selected by each player-deck live mode (client 1.3.1).
 //!
-//! The song used for power and the source of Gekisou missions are separate inputs. Challenge music overrides
-//! power but not missions; arena music overrides missions but multiplayer power still uses the base song.
+//! `ArenaLiveMusicData` (from `MasterArenaLeagueRegulation`) overrides power music type, skill target music type
+//! and Gekisou missions. `MasterChallengeMusic` and `MasterTryMusic` override power and skill target music type
+//! and enable event parameter bonuses (`SoloLiveModeExtensions.AddsEventBonusToDeckPower`).
 
 use crate::cards::SongView;
 use crate::error::Error;
 use crate::live::full::GekisouSetup;
 use crate::master::{LiveMusicRow, Master};
 
-/// A live mode and its master music id. Arena and challenge ids belong to their own music tables.
+/// A live mode and its master music id(s). Challenge and Try ids belong to `MasterChallengeMusic` and
+/// `MasterTryMusic`; Arena pairs a base `MasterLiveMusic` id with a `MasterArenaLeagueRegulation` id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scenario {
     Free(i64),
     Mission(i64),
     Battle(i64),
-    Arena(i64),
+    Arena { live_music_id: i64, regulation_id: i64 },
     Challenge(i64),
+    Try(i64),
 }
 
 /// Resolved inputs to deck power and the live simulator. These do not decide server-awarded rewards.
@@ -26,7 +29,7 @@ pub struct ResolvedScenario {
     /// The parameter view used by both slot bonuses and leader-skill conditions.
     pub power_music: SongView,
     pub calc_event_parameter: bool,
-    /// Skill condition 4012: Challenge uses its literal type, including zero; Arena uses base.
+    /// Skill condition 4012 (`PlayTargetMusicType`) resolved music type.
     pub skill_target_music_type: i64,
     /// The three resolved mission slots, before selecting the chart's fever ranges.
     pub gekisou_missions: [i64; 3],
@@ -38,39 +41,50 @@ fn music(master: &Master, id: i64) -> Result<&LiveMusicRow, Error> {
 
 impl Scenario {
     pub fn resolve(self, master: &Master) -> Result<ResolvedScenario, Error> {
-        let (base, challenge, arena) = match self {
-            Self::Free(id) | Self::Mission(id) | Self::Battle(id) => (music(master, id)?, None, None),
+        let (base, power_music, calc_event_parameter, mut missions) = match self {
+            Self::Free(id) | Self::Mission(id) | Self::Battle(id) => {
+                let base = music(master, id)?;
+                let missions = [base.gekisou_mission_1, base.gekisou_mission_2, base.gekisou_mission_3];
+                (base, SongView::from_row(base), false, missions)
+            }
             Self::Challenge(id) => {
                 let row =
                     master.challenge_music(id).ok_or_else(|| Error::Master(format!("unknown challenge music {id}")))?;
-                (music(master, row.live_music_id)?, Some(row), None)
+                let base = music(master, row.live_music_id)?;
+                let missions = [base.gekisou_mission_1, base.gekisou_mission_2, base.gekisou_mission_3];
+                (base, SongView::from_challenge_row(master, row)?, true, missions)
             }
-            Self::Arena(id) => {
-                let row = master.arena_music(id).ok_or_else(|| Error::Master(format!("unknown arena music {id}")))?;
-                (music(master, row.live_music_id)?, None, Some(row))
+            Self::Try(id) => {
+                let row = master.try_music(id).ok_or_else(|| Error::Master(format!("unknown try music {id}")))?;
+                let base = music(master, row.live_music_id)?;
+                let missions = [base.gekisou_mission_1, base.gekisou_mission_2, base.gekisou_mission_3];
+                (base, SongView::from_try_row(master, row)?, true, missions)
+            }
+            Self::Arena { live_music_id, regulation_id } => {
+                let base = music(master, live_music_id)?;
+                let reg = master
+                    .arena_league_regulation(regulation_id)
+                    .ok_or_else(|| Error::Master(format!("unknown arena league regulation {regulation_id}")))?;
+                let mut missions = [base.gekisou_mission_1, base.gekisou_mission_2, base.gekisou_mission_3];
+                for (slot, over) in
+                    missions.iter_mut().zip([reg.gekisou_mission_1, reg.gekisou_mission_2, reg.gekisou_mission_3])
+                {
+                    if over != 0 {
+                        *slot = over;
+                    }
+                }
+                (base, SongView::from_arena_regulation(base, reg), false, missions)
             }
         };
-        let mut missions = [base.gekisou_mission_1, base.gekisou_mission_2, base.gekisou_mission_3];
-        if let Some(row) = arena {
-            for (base, over) in
-                missions.iter_mut().zip([row.gekisou_mission_1, row.gekisou_mission_2, row.gekisou_mission_3])
-            {
-                if over != 0 {
-                    *base = over;
-                }
-            }
-        }
-        let skill_target_music_type = challenge.map_or(base.music_type, |r| r.music_type);
+        let skill_target_music_type = power_music.music_type;
         if !matches!(skill_target_music_type, 0..=5 | 99) {
             return Err(Error::Game(format!("ToSkillTargetType rejects music type {skill_target_music_type}")));
         }
+        let _ = &mut missions;
         Ok(ResolvedScenario {
             live_music_id: base.id,
-            power_music: match challenge {
-                Some(row) => SongView::from_challenge_row(master, row)?,
-                None => SongView::from_row(base),
-            },
-            calc_event_parameter: challenge.is_some(),
+            power_music,
+            calc_event_parameter,
             skill_target_music_type,
             gekisou_missions: missions,
         })
@@ -245,6 +259,17 @@ pub struct EventPayoffInput {
     pub multiplayer_result_panel: Option<MultiplayerResultPanelInput>,
     /// Declared room model, evaluated separately for each terminal local score.
     pub multiplayer_score_policy: Option<MultiplayerScorePolicy>,
+    /// 1.3.1 server-supplied Skip score rank (`LiveSkipRewardApplier.ResolveSkipScoreRank`).
+    /// `None` or `Some(0)` falls back to `MasterParameter["live_skip_result_score_rank"]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_score_rank: Option<i64>,
+    /// Flat post-bonus event PT (`tryPoint + rankingPoint`) added on played boost routes.
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub extra_event_point: i32,
+}
+
+fn is_zero_i32(v: &i32) -> bool {
+    *v == 0
 }
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
@@ -354,6 +379,17 @@ impl ResolvedContext {
                 )));
             }
         }
+        if let Scenario::Try(id) = self.scenario {
+            let selected = master
+                .try_music(id)
+                .ok_or_else(|| Error::Master(format!("unknown try music {id}")))?
+                .event_id;
+            if selected != target_event_id {
+                return Err(Error::Input(format!(
+                    "try music {id} belongs to event {selected}, not target event {target_event_id}"
+                )));
+            }
+        }
         let clock = self.result_clock.ok_or_else(|| {
             Error::Input("event payoff requires a separate resultClock; power capture time is not a result time".into())
         })?;
@@ -383,11 +419,17 @@ impl ResolvedContext {
             (Scenario::Challenge(_), EventResultClock::Skip { .. }) => {
                 EventResultRoute::ChallengeSkip { event_id: target_event_id }
             }
+            (Scenario::Try(_), EventResultClock::Played { .. }) => {
+                EventResultRoute::TryPlayed { event_id: target_event_id }
+            }
+            (Scenario::Try(_), EventResultClock::Skip { .. }) => {
+                EventResultRoute::TrySkip { event_id: target_event_id }
+            }
             (Scenario::Free(_), EventResultClock::Skip { .. }) => EventResultRoute::NormalSkip,
             (_, EventResultClock::Played { .. }) => EventResultRoute::NormalPlayed,
-            _ => return Err(Error::Input("skip event route is verified only for Free and Challenge".into())),
+            _ => return Err(Error::Input("skip event route is verified only for Free, Challenge and Try".into())),
         };
-        if matches!(self.scenario, Scenario::Battle(_) | Scenario::Arena(_))
+        if matches!(self.scenario, Scenario::Battle(_) | Scenario::Arena { .. })
             && input.multiplayer_ranks.is_none()
             && input.multiplayer_result_panel.is_none()
             && input.multiplayer_score_policy.is_none()
@@ -425,6 +467,7 @@ impl ResolvedContext {
             holding_event_ids: crate::event::holding_event_ids(&windows, clock),
             consumed_count: input.consumed_count,
             local_events: input.local_events.clone(),
+            extra_event_point: input.extra_event_point,
         })
     }
 
@@ -439,14 +482,16 @@ impl ResolvedContext {
         let group = music(master, self.resolved.live_music_id)?.live_score_rank_group;
         let rank = if matches!(
             *route,
-            crate::event::EventResultRoute::NormalSkip | crate::event::EventResultRoute::ChallengeSkip { .. }
+            crate::event::EventResultRoute::NormalSkip
+                | crate::event::EventResultRoute::ChallengeSkip { .. }
+                | crate::event::EventResultRoute::TrySkip { .. }
         ) {
-            // Skip first resolves its EXP row from the computed score. That lookup can fail before the fixed
-            // result rank is parsed. Counter rewards then always read the configured out-rank, even on parse
-            // failure (None). EXP's success-dependent override is a separate path.
+            // Skip first resolves its EXP row from the computed score. That lookup can fail before the skip
+            // result rank is resolved. 1.3.1 ResolveSkipScoreRank prefers serverScoreRank (2..=7) and falls back
+            // to MasterParameter["live_skip_result_score_rank"] when serverScoreRank is absent or 0.
             crate::event::score_rank(master, group, i64::from(final_score))?;
-            crate::event::skip_result_rank(master)?.rank
-        } else if matches!(self.scenario, Scenario::Battle(_) | Scenario::Arena(_)) {
+            crate::event::resolve_skip_score_rank(master, input.skip_score_rank)?.rank
+        } else if matches!(self.scenario, Scenario::Battle(_) | Scenario::Arena { .. }) {
             if let Some(policy) = &input.multiplayer_score_policy {
                 let (total, count) = policy.total_and_count(final_score)?;
                 crate::event::battle_score_rank(master, group, i64::from(total), count)

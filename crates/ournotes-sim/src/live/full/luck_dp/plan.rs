@@ -58,7 +58,7 @@ pub(super) fn chance<M: Mass>(checker: &Checker, life: i32) -> Option<M> {
         Checker::And { items, .. } => {
             items.iter().try_fold(M::ONE, |p, item| chance(item, life).map(|q| p.multiply(q)))
         }
-        Checker::Or(items) => items
+        Checker::Or { items, .. } => items
             .iter()
             .try_fold(M::ONE, |p, item| chance::<M>(item, life).map(|q| p.multiply(q.complement())))
             .map(M::complement),
@@ -73,7 +73,7 @@ pub(crate) fn fixed_condition(checker: &Checker) -> Option<bool> {
         Checker::And { items, .. } => {
             items.iter().try_fold(true, |value, item| fixed_condition(item).map(|next| value && next))
         }
-        Checker::Or(items) => {
+        Checker::Or { items, .. } => {
             items.iter().try_fold(false, |value, item| fixed_condition(item).map(|next| value || next))
         }
         _ => None,
@@ -84,13 +84,17 @@ fn has_probability(checker: &Checker) -> bool {
     match checker {
         Checker::Probability(_) => true,
         Checker::Not(inner) => has_probability(inner),
-        Checker::And { items, .. } | Checker::Or(items) => items.iter().any(has_probability),
+        Checker::And { items, .. } | Checker::Or { items, .. } => items.iter().any(has_probability),
         _ => false,
     }
 }
 
-fn complete(checker: Option<&Checker>) -> bool {
-    matches!(checker, Some(Checker::RangeComplete))
+fn range_end_release(checker: Option<&Checker>) -> bool {
+    matches!(checker, Some(Checker::RangeComplete { detect_state: S_END, .. }))
+}
+
+fn range_complete_reset(checker: Option<&Checker>) -> bool {
+    matches!(checker, Some(Checker::RangeComplete { detect_state: S_COMPLETE, .. }))
 }
 
 fn luck_missions(missions: &[i64]) -> bool {
@@ -190,7 +194,7 @@ pub(super) fn compile<M: Mass>(
             let playing = matches!(effect.trigger.as_ref(), Some(Checker::RangePlaying { missions, .. }) if luck_missions(missions));
             let miss = matches!(effect.trigger.as_ref(), Some(Checker::LuckLotResult { target: 0, .. }));
             let critical = matches!(effect.trigger.as_ref(), Some(Checker::LuckLotResult { target: 3, .. }));
-            let rush = matches!(effect.trigger.as_ref(), Some(Checker::LuckRushPlaying(_)));
+            let rush = matches!(effect.trigger.as_ref(), Some(Checker::LuckRushPlaying { .. }));
             if row.effect_type == 11002 && !collect_moments {
                 continue;
             }
@@ -200,7 +204,7 @@ pub(super) fn compile<M: Mass>(
                     let sustained = playing
                         && effect.trigger_type == SUSTAINED
                         && effect.act == 0.0
-                        && (release.is_none() || complete(release));
+                        && (release.is_none() || range_end_release(release));
                     if !(timed || sustained)
                         || !matches!(probability, 0.0 | 1.0)
                         || effect.condition.as_ref().is_some_and(has_probability)
@@ -215,7 +219,7 @@ pub(super) fn compile<M: Mass>(
                 11003 if start => {
                     if effect.trigger_type != ONE_SHOT
                         || effect.act != 0.0
-                        || !complete(release)
+                        || !range_end_release(release)
                         || effect.execute_limit != 0
                         || effect.reset.is_some()
                     {
@@ -230,7 +234,7 @@ pub(super) fn compile<M: Mass>(
                 11005 if start => {
                     if effect.trigger_type != ONE_SHOT
                         || effect.act != 0.0
-                        || !complete(release)
+                        || !range_end_release(release)
                         || row.effect_limit_count != 1
                         || effect.execute_limit != 0
                         || effect.reset.is_some()
@@ -247,9 +251,9 @@ pub(super) fn compile<M: Mass>(
                 11003 if miss => {
                     if effect.trigger_type != ONE_SHOT
                         || effect.act != 0.0
-                        || !complete(release)
+                        || !range_end_release(release)
                         || effect.execute_limit != 1
-                        || !complete(effect.reset.as_ref())
+                        || !range_complete_reset(effect.reset.as_ref())
                         || !matches!(probability, 0.0 | 1.0)
                         || effect.condition.as_ref().is_some_and(|checker| fixed_condition(checker).is_none())
                     {
@@ -264,7 +268,7 @@ pub(super) fn compile<M: Mass>(
                         || effect.act != 0.0
                         || effect.execute_limit != 0
                         || effect.reset.is_some()
-                        || !(release.is_none() || complete(release))
+                        || !(release.is_none() || range_end_release(release))
                     {
                         return Err(fail("an unknown range-start bonus-point shape"));
                     }

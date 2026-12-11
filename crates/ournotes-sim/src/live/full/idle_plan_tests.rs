@@ -129,8 +129,12 @@ fn composite_reset_and_sustained_observers_are_not_admitted() {
     let mut sustained = effect(1, 2, Checker::Fixed(false));
     sustained.trigger_type = SUSTAINED;
     assert!(IdleTriggerPlan::compile(&[sustained]).is_none());
-    let composite =
-        Checker::And { items: vec![Checker::Probability(0.5), Checker::Fixed(false)], resettable: vec![false, false] };
+    let composite = Checker::And {
+        items: vec![Checker::Probability(0.5), Checker::Fixed(false)],
+        resettable: vec![false, false],
+        override_ms: None,
+        override_end_ms: None,
+    };
     assert!(IdleTriggerPlan::compile(&[effect(1, 2, composite)]).is_none());
     assert!(IdleTriggerPlan::compile(&[effect(1, 2, Checker::Not(Box::new(Checker::Fixed(true))))]).is_none());
 }

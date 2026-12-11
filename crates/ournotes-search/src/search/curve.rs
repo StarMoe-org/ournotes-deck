@@ -1,15 +1,15 @@
 //! The shape of a score-dependent payoff: how far one order's payoff steps with its score, and the score cap the
 //! step is read at.
 use crate::search::bonus::unavailable;
-use crate::search::reward::points_payoff;
+use crate::search::reward::points_payoff_with_extra;
 use ournotes_sim::Error;
 
 /// One step of a played Live's per-order payoff, from its lowest score on.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Step {
-    /// Event or challenge points `multiplier * (bonus + 10000) / 10000`, the multiplier being the rate times the
-    /// largest reward value at or below the step's score (challenge points read no card bonus).
-    Points(i64),
+    /// Event or challenge points `min(multiplier * (bonus + 10000) / 10000 + extra, i32::MAX)`, the multiplier being
+    /// the rate times the largest reward value at or below the step's score (challenge points read no card bonus).
+    Points { multiplier: i64, extra: i32 },
     /// A score target: reached (1) or not (0).
     Target(bool),
 }
@@ -41,7 +41,7 @@ impl ScoreSteps {
         // The joint bound's compilation proved the native products nonwrapping up to the largest bonus.
         match at.checked_sub(1).map(|i| self.steps[i].1) {
             None => Err(unavailable("score cap below the lowest step")),
-            Some(Step::Points(multiplier)) => Ok(points_payoff(bonus, multiplier)),
+            Some(Step::Points { multiplier, extra }) => Ok(points_payoff_with_extra(bonus, multiplier, extra)),
             Some(Step::Target(reached)) => Ok(i128::from(reached)),
         }
     }
@@ -49,7 +49,7 @@ impl ScoreSteps {
     /// The largest multiplier of any step; it only orders the members a search visits.
     pub(crate) fn largest_step(&self) -> f64 {
         self.steps.iter().fold(0.0, |best, &(_, step)| match step {
-            Step::Points(multiplier) => best.max(multiplier as f64),
+            Step::Points { multiplier, .. } => best.max(multiplier as f64),
             Step::Target(_) => best,
         })
     }

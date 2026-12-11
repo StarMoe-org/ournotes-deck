@@ -19,10 +19,11 @@ pub(crate) enum BoundsEvent {
         frame: usize,
         start: bool,
     },
-    /// A possible probe filing at this frame time: every probe row may switch on or off here.
+    /// A possible probe filing at `time_ms` in `frame`, belonging to the skill boundary of play frame `boundary_ms`.
     Probe {
         frame: usize,
         time_ms: i32,
+        boundary_ms: i32,
     },
     Query {
         time_ms: i32,

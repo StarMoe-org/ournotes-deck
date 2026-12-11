@@ -231,9 +231,13 @@ fn probe_boundary_guard_requires_every_late_transition_to_stay_off_and_all_nativ
         transitions: 0,
     };
     let mut trace = BoundsTrace {
-        events: [0, 100, 200, 300, 200]
+        events: [(0, 0), (100, 100), (200, 200), (300, 300), (200, 300)]
             .into_iter()
-            .map(|time_ms| BoundsEvent::Probe { frame: get_frame(time_ms) as usize, time_ms })
+            .map(|(time_ms, boundary_ms)| BoundsEvent::Probe {
+                frame: get_frame(time_ms) as usize,
+                time_ms,
+                boundary_ms,
+            })
             .collect(),
         queries: 0,
         frames: 100,
@@ -261,11 +265,11 @@ fn probe_boundary_guard_requires_every_late_transition_to_stay_off_and_all_nativ
     curve.probe_transitions.push(1);
     trace.events.pop();
     assert!(check_probe_music_boundary(&frame_times, &curve, 200, true, &trace).is_err());
-    trace.events.push(BoundsEvent::Probe { frame: 0, time_ms: 200 });
+    trace.events.push(BoundsEvent::Probe { frame: 0, time_ms: 200, boundary_ms: 300 });
     assert!(check_probe_music_boundary(&frame_times, &curve, 200, true, &trace).is_err());
     trace.events.pop();
-    trace.events.push(BoundsEvent::Probe { frame: get_frame(200) as usize, time_ms: 200 });
-    trace.events.push(BoundsEvent::Probe { frame: get_frame(200) as usize, time_ms: 200 });
+    trace.events.push(BoundsEvent::Probe { frame: get_frame(200) as usize, time_ms: 200, boundary_ms: 300 });
+    trace.events.push(BoundsEvent::Probe { frame: get_frame(200) as usize, time_ms: 200, boundary_ms: 300 });
     assert!(check_probe_music_boundary(&frame_times, &curve, 200, true, &trace).is_err());
     // An absent probe set has no probe lifetime to invert; ordinary commands keep their own admission.
     trace.probes.clear();

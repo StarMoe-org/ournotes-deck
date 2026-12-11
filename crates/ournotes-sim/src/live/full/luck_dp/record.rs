@@ -544,6 +544,7 @@ fn record_frame(
     let current = controller.current_playing_index;
     let target = controller.dp_playing_range_index();
     let current_luck = current >= 0 && ranges[current as usize].2 == M_LUCK;
+    let current_luck_active = current_luck && matches!(states(current as usize), S_START | S_PLAYING);
     let gate = updates.iter().any(|&i| ranges[i].2 == M_LUCK) || current_luck;
     let (mut active, mut active_luck) = (0usize, false);
     for (range, state) in controller.states.iter().enumerate() {
@@ -557,6 +558,22 @@ fn record_frame(
     }
     let start =
         updates.iter().find_map(|&range| (ranges[range].2 == M_LUCK && states(range) == S_START).then_some(range));
+    let end_ms = updates
+        .iter()
+        .rev()
+        .find(|&&i| ranges[i].2 == M_LUCK && states(i) == S_END)
+        .map(|&i| ranges[i].1);
+    let end = end_ms.is_some();
+    let probe_ms = match end_ms {
+        Some(end_ms) if !current_luck_active => {
+            let probe = engine::clamp_music(end_ms.wrapping_add(1), model.music_length_ms);
+            if (model.music_length_ms <= 0 || frame.time_ms <= model.music_length_ms) && probe <= previous_frame {
+                return Err(Error::Unsupported("LUCK DP: a Luck range ends before the previous frame".into()));
+            }
+            probe
+        }
+        _ => frame.time_ms,
+    };
     let complete = updates.iter().any(|&i| ranges[i].2 == M_LUCK && states(i) == S_COMPLETE);
     let finish = updates.iter().any(|&i| ranges[i].2 == M_LUCK && states(i) == S_FINISH);
     if finish && updates.iter().any(|&i| states(i) == S_START) {
@@ -580,12 +597,14 @@ fn record_frame(
     }
     let recorded = NativeFrame {
         time_ms: frame.time_ms,
+        probe_ms,
         repeat: 1,
         start,
+        end,
         complete,
         finish,
         gate,
-        current_luck,
+        current_luck_active,
         target,
         phase_life,
         notes: out.notes.len(),
@@ -653,12 +672,14 @@ pub(super) fn file_hits<M: Mass>(
         pending_from = frame.pending;
         out.push_frame(Frame {
             time_ms: frame.time_ms,
+            probe_ms: frame.probe_ms,
             repeat: frame.repeat,
             start: frame.start,
+            end: frame.end,
             complete: frame.complete,
             finish: frame.finish,
             gate: frame.gate,
-            current_luck: frame.current_luck,
+            current_luck_active: frame.current_luck_active,
             target: frame.target,
             notes: frame.notes,
             actions: out.actions.len(),
@@ -693,14 +714,16 @@ pub(super) struct Skeleton {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct NativeFrame {
     pub(super) time_ms: i32,
+    pub(super) probe_ms: i32,
     pub(super) repeat: u32,
     /// The Luck range that starts in this frame.
     pub(super) start: Option<usize>,
+    pub(super) end: bool,
     pub(super) complete: bool,
     pub(super) finish: bool,
     pub(super) gate: bool,
-    /// Whether the current playing range is a Luck range.
-    pub(super) current_luck: bool,
+    /// Whether the current playing range is a Luck range in `Start` or `Playing`.
+    pub(super) current_luck_active: bool,
     pub(super) target: i32,
     /// The life each phase's actions read.
     pub(super) phase_life: [i32; 2],
@@ -711,7 +734,7 @@ pub(super) struct NativeFrame {
 
 impl NativeFrame {
     pub(super) fn quiet(&self, notes_from: usize) -> bool {
-        self.notes == notes_from && self.start.is_none() && !self.complete && !self.finish
+        self.notes == notes_from && self.start.is_none() && !self.end && !self.complete && !self.finish
     }
 }
 
@@ -726,8 +749,8 @@ impl Skeleton {
             if previous.quiet(previous_notes)
                 && frame.quiet(previous.notes)
                 && previous.repeat < u32::MAX
-                && (previous.gate, previous.current_luck, previous.target, previous.phase_life)
-                    == (frame.gate, frame.current_luck, frame.target, frame.phase_life)
+                && (previous.gate, previous.current_luck_active, previous.target, previous.phase_life)
+                    == (frame.gate, frame.current_luck_active, frame.target, frame.phase_life)
                 && self.pending[previous_pending..previous.pending] == self.pending[previous.pending..frame.pending]
             {
                 self.pending.truncate(previous.pending);

@@ -8,7 +8,7 @@
 //! without Gekisou; the lottery result condition (7000) never hits there.
 
 use super::Performer;
-use super::gekisou::{Controller, M_ALL, M_LUCK, S_COMPLETE, S_FINISH, S_PLAYING, S_START};
+use super::gekisou::{Controller, M_ALL, M_LUCK, S_COMPLETE, S_END, S_FINISH, S_PLAYING, S_START};
 use super::life::LifeController;
 use crate::error::Error;
 use crate::live::random::{LiveRandom, SKILL};
@@ -91,8 +91,14 @@ pub(crate) enum Checker {
     And {
         items: Vec<Checker>,
         resettable: Vec<bool>,
+        override_ms: Option<i32>,
+        override_end_ms: Option<i32>,
     },
-    Or(Vec<Checker>),
+    Or {
+        items: Vec<Checker>,
+        override_ms: Option<i32>,
+        override_end_ms: Option<i32>,
+    },
     Not(Box<Checker>),
     /// Life at the frame time `>= value` (`None`: the condition has no value).
     LifeAtLeast(Option<i64>),
@@ -180,16 +186,23 @@ pub(crate) enum Checker {
         triggered: Vec<usize>,
         override_ms: Option<i32>,
     },
-    /// A range completed this frame.
-    RangeComplete,
-    /// A range of a target mission is active (started, not yet complete).
+    /// A range ended (`S_END`, with `override_ms = end_ms + 1`) or completed (`S_COMPLETE`, execute-limit reset).
+    RangeComplete {
+        detect_state: u8,
+        override_ms: Option<i32>,
+    },
+    /// A range of a target mission is active (started, not yet ended).
     RangePlaying {
         missions: Vec<i64>,
         active: Vec<(usize, i64)>,
         override_ms: Option<i32>,
+        override_end_ms: Option<i32>,
     },
     /// The playing luck range is in a rush.
-    LuckRushPlaying(bool),
+    LuckRushPlaying {
+        rush: bool,
+        override_end_ms: Option<i32>,
+    },
 }
 
 fn mission_ok(missions: &[i64], mission: i64) -> bool {
@@ -243,7 +256,7 @@ impl Checker {
     pub(crate) fn any(&self, f: &dyn Fn(&Checker) -> bool) -> bool {
         f(self)
             || match self {
-                Checker::And { items, .. } | Checker::Or(items) => items.iter().any(|c| c.any(f)),
+                Checker::And { items, .. } | Checker::Or { items, .. } => items.iter().any(|c| c.any(f)),
                 Checker::Not(inner) => inner.any(f),
                 _ => false,
             }
@@ -261,7 +274,7 @@ impl Checker {
             Checker::LifeAtMost(Some(value)) => same(*value, |life, value| life <= value),
             Checker::LifeGreater(Some(value)) => same(*value, |life, value| life > value),
             Checker::LifeLess(Some(value)) => same(*value, |life, value| life < value),
-            Checker::And { items, .. } | Checker::Or(items) => {
+            Checker::And { items, .. } | Checker::Or { items, .. } => {
                 items.iter_mut().for_each(|item| item.fold_life((low, high)));
                 None
             }
@@ -282,7 +295,7 @@ impl Checker {
         match self {
             Checker::Fixed(b) => *b,
             Checker::And { items, .. } => items.iter().all(Checker::may_hold),
-            Checker::Or(items) => items.iter().any(Checker::may_hold),
+            Checker::Or { items, .. } => items.iter().any(Checker::may_hold),
             Checker::Not(inner) => !matches!(**inner, Checker::Fixed(true)),
             _ => true,
         }
@@ -299,10 +312,12 @@ impl Checker {
         )
     }
 
-    /// The trigger time override of the last check, if any.
+    /// The trigger / release time override of the last check, if any.
     pub(crate) fn override_time(&self) -> Option<i32> {
         match self {
-            Checker::NoteJudgementMatch { override_ms, .. }
+            Checker::And { override_ms, .. }
+            | Checker::Or { override_ms, .. }
+            | Checker::NoteJudgementMatch { override_ms, .. }
             | Checker::NoteJudgementCount { override_ms, .. }
             | Checker::LuckLotResult { override_ms, .. }
             | Checker::ComboAtLeast { override_ms, .. }
@@ -310,8 +325,20 @@ impl Checker {
             | Checker::JustAtLeast { override_ms, .. }
             | Checker::GkJustEdge { override_ms, .. }
             | Checker::RangeStart { override_ms, .. }
+            | Checker::RangeComplete { override_ms, .. }
             | Checker::RangePlaying { override_ms, .. } => *override_ms,
             Checker::Not(inner) => inner.override_time(),
+            _ => None,
+        }
+    }
+
+    /// The end-time override of the last failed trigger check, if any (`ISkillConditionChecker.OverrideEndTimeMs`).
+    pub(crate) fn override_end_time(&self) -> Option<i32> {
+        match self {
+            Checker::And { override_end_ms, .. }
+            | Checker::Or { override_end_ms, .. }
+            | Checker::RangePlaying { override_end_ms, .. }
+            | Checker::LuckRushPlaying { override_end_ms, .. } => *override_end_ms,
             _ => None,
         }
     }
@@ -324,7 +351,9 @@ impl Checker {
                     *k = to as i32;
                 }
             }
-            Checker::And { items, .. } | Checker::Or(items) => items.iter_mut().for_each(|c| c.move_positions(map)),
+            Checker::And { items, .. } | Checker::Or { items, .. } => {
+                items.iter_mut().for_each(|c| c.move_positions(map))
+            }
             Checker::Not(inner) => inner.move_positions(map),
             _ => {}
         }
@@ -338,7 +367,10 @@ impl Checker {
                 *previous = ctx.frame_time;
             }
             Checker::SnapGekisouStart { previous } => *previous = -1,
-            Checker::And { items, .. } | Checker::Or(items) => {
+            Checker::And { items, override_ms, override_end_ms, .. }
+            | Checker::Or { items, override_ms, override_end_ms } => {
+                *override_ms = None;
+                *override_end_ms = None;
                 for item in items {
                     item.reset(ctx)?;
                 }
@@ -368,11 +400,16 @@ impl Checker {
                 triggered.clear();
                 *override_ms = None;
             }
-            Checker::RangePlaying { active, override_ms, .. } => {
+            Checker::RangeComplete { override_ms, .. } => *override_ms = None,
+            Checker::RangePlaying { active, override_ms, override_end_ms, .. } => {
                 active.clear();
                 *override_ms = None;
+                *override_end_ms = None;
             }
-            Checker::LuckRushPlaying(rush) => *rush = false,
+            Checker::LuckRushPlaying { rush, override_end_ms } => {
+                *rush = false;
+                *override_end_ms = None;
+            }
             _ => {}
         }
         Ok(())

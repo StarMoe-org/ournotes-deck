@@ -139,7 +139,10 @@ fn check_formation_condition(
         3000 => members.iter().any(|m| matches_any_target(m, Some(ts))),
         4012 => match music {
             None => false,
-            Some(mu) => ts.iter().any(|t| t.live_music_type != 0 && t.live_music_type == mu.music_type),
+            Some(mu) => ts.iter().any(|t| {
+                t.live_music_type != 0
+                    && (mu.music_type == crate::calc::MUSIC_TYPE_ALL || t.live_music_type == mu.music_type)
+            }),
         },
         3001 => members.iter().all(|m| matches_any_target(m, Some(ts))),
         _ => true,

@@ -126,13 +126,11 @@ fn curve(
             let challenge_points = matches!(metric, Metric::ClientChallengePoints { .. });
             let q = context.event_request(master, input, event_id)?;
             let challenge = match q.route {
-                EventResultRoute::NormalSkip => false,
+                EventResultRoute::NormalSkip | EventResultRoute::TrySkip { .. } => false,
                 EventResultRoute::ChallengeSkip { event_id: target } if target == event_id => true,
-                _ => return Err(unavailable("requires NormalSkip or matching ChallengeSkip")),
+                _ => return Err(unavailable("requires NormalSkip, TrySkip or matching ChallengeSkip")),
             };
-            // Native Skip uses Enum.TryParse's result even on failure (NONE = 0).
-            // Its EXP parse-success behavior does not change the EP/CP rank.
-            let rank = event::skip_result_rank(master)?.rank;
+            let rank = event::resolve_skip_score_rank(master, input.skip_score_rank)?.rank;
             let rate = if challenge {
                 event::challenge_point_bonus(master, i64::from(q.consumed_count))?[4]
             } else {
@@ -167,11 +165,11 @@ fn curve(
         Metric::RankedEventItems { event_id, resource_type, resource_id } if skip => {
             let q = context.event_request(master, input, event_id)?;
             let challenge = match q.route {
-                EventResultRoute::NormalSkip => false,
+                EventResultRoute::NormalSkip | EventResultRoute::TrySkip { .. } => false,
                 EventResultRoute::ChallengeSkip { event_id: selected } if selected == event_id => true,
                 _ => return Err(unavailable("ranked Skip items require a matching Skip route")),
             };
-            let rank = event::skip_result_rank(master)?.rank;
+            let rank = event::resolve_skip_score_rank(master, input.skip_score_rank)?.rank;
             if !q.holding_event_ids.contains(&event_id) {
                 return Ok((event::EVENT_ITEM, None, Curve::Constant(0)));
             }

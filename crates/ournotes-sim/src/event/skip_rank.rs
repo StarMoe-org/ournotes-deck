@@ -42,6 +42,18 @@ pub fn skip_result_rank(master: &Master) -> Result<SkipResultRank, Error> {
     Ok(parse_result_rank(&row.value))
 }
 
+/// 1.3.1 `LiveSkipRewardApplier.ResolveSkipScoreRank`:
+/// - When `server_score_rank` is `Some(r)` with `r != 0`: accepts `2..=7` (`D..=SS`) directly;
+///   any other nonzero rank logs an error and returns `FAILED` (`rank = 0, parsed = false`).
+/// - When `server_score_rank` is `None` or `Some(0)`: falls back to `MasterParameter["live_skip_result_score_rank"]`.
+pub fn resolve_skip_score_rank(master: &Master, server_score_rank: Option<i64>) -> Result<SkipResultRank, Error> {
+    match server_score_rank {
+        None | Some(0) => skip_result_rank(master),
+        Some(rank) if (2..=7).contains(&rank) => Ok(SkipResultRank::parsed(rank as i32)),
+        Some(_) => Ok(SkipResultRank::FAILED),
+    }
+}
+
 /// Case-sensitive enum names (comma-separated names combine with bitwise OR), or one signed decimal Int32
 /// token. Undefined numeric values also succeed: TryParse does not require a declared name or reward row.
 fn parse_result_rank(value: &str) -> SkipResultRank {

@@ -21,16 +21,23 @@ pub(super) fn nonnegative_i32(value: i64) -> Result<i64, Error> {
     }
 }
 
-/// Audit the native order `value * (bonus + 10000) * rate / 10000`.
-/// The first product must fit even when the final rate is zero.
-pub(super) fn point_product(value: i64, bonus: i64, rate: i64) -> Result<i128, Error> {
-    nonnegative_i32(value)?;
+/// Audit the 1.3.1 native `ApplyEventBonus` order: `min((long)(bonus + 10000) * value * rate / 10000 + extra, i32::MAX)`.
+/// `bonus + 10000` must fit in Int32 (nonwrapping), and the 64-bit product and flat addition must not overflow Int64.
+pub(super) fn point_product_with_extra(value: i64, bonus: i64, rate: i64, extra: i32) -> Result<i128, Error> {
+    if value < 0 || rate < 0 || extra < 0 {
+        return Err(unavailable("negative value, rate or extra event point"));
+    }
     nonnegative_i32(bonus)?;
-    nonnegative_i32(rate)?;
     let base = nonnegative_i32(bonus.checked_add(10000).ok_or_else(|| unavailable("bonus overflow"))?)?;
-    let first = nonnegative_i32(value.checked_mul(base).ok_or_else(|| unavailable("first product overflow"))?)?;
-    let last = nonnegative_i32(first.checked_mul(rate).ok_or_else(|| unavailable("second product overflow"))?)?;
-    Ok(i128::from(last / 10000))
+    let first = base.checked_mul(value).ok_or_else(|| unavailable("first product overflow"))?;
+    let last = first.checked_mul(rate).ok_or_else(|| unavailable("second product overflow"))?;
+    let total = (last / 10000).checked_add(i64::from(extra)).ok_or_else(|| unavailable("extra event point overflow"))?;
+    Ok(i128::from(total.min(i64::from(i32::MAX))))
+}
+
+/// Audit the 1.3.1 native `ApplyEventBonus` with zero flat extra.
+pub(super) fn point_product(value: i64, bonus: i64, rate: i64) -> Result<i128, Error> {
+    point_product_with_extra(value, bonus, rate, 0)
 }
 
 /// Challenge-point earnings have no event bonus or 10000-scale intermediate.
@@ -88,10 +95,15 @@ mod tests {
 
     #[test]
     fn native_intermediate_wrapping_is_refused_even_at_zero_rate() {
-        assert!(point_product(i64::from(i32::MAX), 0, 0).is_err());
+        // 1.3.1 uses 64-bit intermediate multiplication in ApplyEventBonus and saturates at i32::MAX;
+        // bonus + 10000 is still 32-bit, and 64-bit intermediate overflow is still refused.
+        assert_eq!(point_product(i64::from(i32::MAX), 0, 0).unwrap(), 0);
+        assert_eq!(point_product(i64::from(i32::MAX), 0, 2).unwrap(), i128::from(i32::MAX));
+        assert!(point_product(i64::MAX, 0, 0).is_err());
         assert!(point_product(1, i64::from(i32::MAX), 0).is_err());
-        assert!(point_product(1, 0, i64::from(i32::MAX)).is_err());
         assert!(point_product(-1, 0, 1).is_err());
+        assert!(point_product_with_extra(100, 0, 1, -1).is_err());
+        assert_eq!(point_product_with_extra(100, 20000, 1, 50).unwrap(), 350);
         assert_eq!(point_product(100, 20000, 0).unwrap(), 0);
         assert_eq!(challenge_product(i64::from(i32::MAX), 1).unwrap(), i128::from(i32::MAX));
         assert_eq!(challenge_product(i64::from(i32::MAX), 0).unwrap(), 0);

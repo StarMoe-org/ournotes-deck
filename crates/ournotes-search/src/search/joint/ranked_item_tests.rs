@@ -170,7 +170,8 @@ fn other_terms_read_a_team_bonus_at_most_the_largest_one() {
 
 #[test]
 fn every_rank_checks_native_products_before_resource_filtering_or_zero_rate() {
-    for count in [-1, i64::from(i32::MAX), 1i64 << 32] {
+    // In 1.3.1 ApplyEventBonus uses 64-bit intermediate products; negative values and 64-bit overflows are refused.
+    for count in [-1, i64::MAX / 100] {
         for rate in [0, 3] {
             let mut data = fixture();
             set_column(&mut data, "MasterLiveEventReward", &mut |row| {
@@ -184,7 +185,7 @@ fn every_rank_checks_native_products_before_resource_filtering_or_zero_rate() {
             compile(&data, (0, 9), true).unwrap();
         }
     }
-    for rate in [-1, i64::from(i32::MAX), 1i64 << 32] {
+    for rate in [-1, i64::MAX / 10000] {
         let mut data = fixture();
         set_column(&mut data, "MasterLiveMusicBoostBonus", &mut |row| row["_liveMusicRewardRate"] = json!(rate));
         assert!(compile(&data, (0, 30), true).is_err());

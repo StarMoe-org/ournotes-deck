@@ -34,8 +34,8 @@ with snap skills over the native member-order roots of the finite law in --seed-
 plays the live with Gekisou on.
 objectives: --objective power|score|client-event-points|ranked-event-items [--event-id ID]
 ranked items also require --resource-type ID --resource-id ID; the exact result grade selects its reward
-scenario options: --scenario free|mission|battle|arena|challenge --scenario-music ID --context FILE
---scenario-music is the special row ID for arena/challenge; --score always denotes the base chart.
+scenario options: --scenario free|mission|battle|arena|challenge|try --scenario-music ID [--scenario-regulation ID] --context FILE
+--scenario-music is the special row ID for challenge/try and the base liveMusicId for free/mission/battle/arena; arena also requires --scenario-regulation ID; --score always denotes the base chart.
 --context uses explicit powerSnapshot.eventIds and separate resultClock normalized DateTime ticks.
 chart-stats measures every chart on the whole-live simulation (ournotes-deck.chart-stats/3): nominal Gekisou
 expectations and score-up weights, range weights for fixed ranks, the Perfect play's scores and deterministic
@@ -168,6 +168,7 @@ fn run(args: &[String]) -> Result<serde_json::Value, String> {
     let mut roster = None;
     let mut scenario_name = None;
     let mut scenario_music = None;
+    let mut scenario_regulation = None;
     let mut context_file = None;
     let mut score = None;
     let mut play = None;
@@ -193,6 +194,9 @@ fn run(args: &[String]) -> Result<serde_json::Value, String> {
             "--roster" => roster = Some(val()?),
             "--scenario" => scenario_name = Some(val()?),
             "--scenario-music" => scenario_music = Some(val()?.parse::<i64>().map_err(|e| e.to_string())?),
+            "--scenario-regulation" => {
+                scenario_regulation = Some(val()?.parse::<i64>().map_err(|e| e.to_string())?)
+            }
             "--context" => context_file = Some(val()?),
             "--score" => score = Some(val()?.parse::<i64>().map_err(|e| e.to_string())?),
             "--play" => play = Some(val()?),
@@ -244,8 +248,11 @@ fn run(args: &[String]) -> Result<serde_json::Value, String> {
     };
     let data = DeckData::from_path(data.ok_or("--data is required")?).map_err(|e| e.to_string())?;
     let roster = Roster::from_json(&read(&roster.ok_or("--roster is required")?)?).map_err(|e| e.to_string())?;
-    if scenario_name.is_none() && scenario_music.is_some() {
-        return Err("--scenario-music requires --scenario".into());
+    if scenario_name.is_none() && (scenario_music.is_some() || scenario_regulation.is_some()) {
+        return Err("--scenario-music and --scenario-regulation require --scenario".into());
+    }
+    if scenario_name.as_deref() != Some("arena") && scenario_regulation.is_some() {
+        return Err("--scenario-regulation applies only to --scenario arena".into());
     }
     let objective_name = objective_name.as_deref().unwrap_or(if cmd == "power" { "power" } else { "score" });
     if !matches!(objective_name, "power" | "score" | "client-event-points" | "ranked-event-items") {
@@ -285,14 +292,19 @@ fn run(args: &[String]) -> Result<serde_json::Value, String> {
     let selected_scenario = match scenario_name.as_deref() {
         Some(name) => {
             let id = scenario_music
-                .ok_or("--scenario requires --scenario-music ID (special-table ID for arena/challenge)")?;
+                .ok_or("--scenario requires --scenario-music ID (special-table ID for challenge/try)")?;
             Some(match name {
                 "free" => Scenario::Free(id),
                 "mission" => Scenario::Mission(id),
                 "battle" => Scenario::Battle(id),
-                "arena" => Scenario::Arena(id),
+                "arena" => Scenario::Arena {
+                    live_music_id: id,
+                    regulation_id: scenario_regulation
+                        .ok_or("--scenario arena requires --scenario-regulation ID")?,
+                },
                 "challenge" => Scenario::Challenge(id),
-                _ => return Err(format!("unknown scenario {name:?}; expected free|mission|battle|arena|challenge")),
+                "try" => Scenario::Try(id),
+                _ => return Err(format!("unknown scenario {name:?}; expected free|mission|battle|arena|challenge|try")),
             })
         }
         None if cmd != "power" => Some(Scenario::Free(
@@ -374,8 +386,7 @@ fn run(args: &[String]) -> Result<serde_json::Value, String> {
         "baseLiveMusicId":ctx.resolved.live_music_id, "scoreId":ctx.score_id,
         "chartAsset": ctx.score_id.and_then(|id| data.data_chart(id)).map(|c| json!({"key":c.asset_key,"sha256":c.asset_sha256})),
         "powerMusic": {"id":ctx.resolved.power_music.id,"musicType":ctx.resolved.power_music.music_type,
-            "bestMusicTagIds":ctx.resolved.power_music.best_music_tag_ids,
-            "typeBonusRate":ctx.resolved.power_music.type_bonus_rate,"tagBonusRate":ctx.resolved.power_music.tag_bonus_rate},
+            "bestMusicTagIds":ctx.resolved.power_music.best_music_tag_ids},
         "calcEventParameter":ctx.resolved.calc_event_parameter,
         "skillTargetMusicType":ctx.resolved.skill_target_music_type,
         "gekisouMissions":ctx.resolved.gekisou_missions,"fevers":ctx.gekisou.fevers,

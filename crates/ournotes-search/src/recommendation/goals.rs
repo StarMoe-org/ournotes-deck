@@ -29,23 +29,26 @@ pub enum GoalKind {
     BattleLive,
     /// Mission live (Gekisou on, solo rank rule).
     MissionLive,
-    /// Arena live (Gekisou on; missions and attribute from the arena row).
+    /// Arena live (Gekisou on; base music combined with a 1.3.1 Arena league regulation).
     ArenaLive,
     /// Free live (Gekisou off).
     FreeLive,
     /// Challenge live (Gekisou off; attribute and event parameters from the challenge row).
     ChallengeLive,
+    /// Try live (Gekisou off; attribute and event parameters from the Try row).
+    TryLive,
     Skip,
     Power,
 }
 
 impl GoalKind {
-    pub(super) const ALL: [GoalKind; 7] = [
+    pub(super) const ALL: [GoalKind; 8] = [
         GoalKind::BattleLive,
         GoalKind::MissionLive,
         GoalKind::ArenaLive,
         GoalKind::FreeLive,
         GoalKind::ChallengeLive,
+        GoalKind::TryLive,
         GoalKind::Skip,
         GoalKind::Power,
     ];
@@ -57,6 +60,7 @@ impl GoalKind {
             GoalKind::ArenaLive => "arenaLive",
             GoalKind::FreeLive => "freeLive",
             GoalKind::ChallengeLive => "challengeLive",
+            GoalKind::TryLive => "tryLive",
             GoalKind::Skip => "skip",
             GoalKind::Power => "power",
         }
@@ -75,9 +79,10 @@ impl GoalKind {
         match self {
             GoalKind::BattleLive => &["musicId", "difficulty", "rank", "accuracy", "play"],
             GoalKind::MissionLive | GoalKind::FreeLive => &["musicId", "difficulty", "accuracy", "play"],
-            GoalKind::ArenaLive => &["arenaMusicId", "difficulty", "rank", "accuracy", "play"],
+            GoalKind::ArenaLive => &["musicId", "arenaLeagueRegulationId", "difficulty", "rank", "accuracy", "play"],
             GoalKind::ChallengeLive => &["challengeMusicId", "difficulty", "accuracy", "play"],
-            GoalKind::Skip => &["musicId", "challengeMusicId", "difficulty"],
+            GoalKind::TryLive => &["tryMusicId", "difficulty", "accuracy", "play"],
+            GoalKind::Skip => &["musicId", "challengeMusicId", "tryMusicId", "difficulty"],
             GoalKind::Power => &["musicId", "eventParameter"],
         }
     }
@@ -106,8 +111,8 @@ impl GoalKind {
     /// `"eventParameter"` (when the power goal asks for event parameters).
     pub(super) fn reads_event_ids(self) -> Value {
         match self {
-            GoalKind::ChallengeLive => json!(true),
-            GoalKind::Skip => json!("challengeMusicId"),
+            GoalKind::ChallengeLive | GoalKind::TryLive => json!(true),
+            GoalKind::Skip => json!(["challengeMusicId", "tryMusicId"]),
             GoalKind::Power => json!("eventParameter"),
             _ => json!(false),
         }
@@ -119,7 +124,12 @@ pub fn support(kind: GoalKind, metric: &str) -> Support {
     match (kind, metric) {
         (GoalKind::Power, "power") => Support::Proven,
         (
-            GoalKind::BattleLive | GoalKind::ArenaLive | GoalKind::FreeLive | GoalKind::MissionLive | GoalKind::Skip,
+            GoalKind::BattleLive
+            | GoalKind::ArenaLive
+            | GoalKind::FreeLive
+            | GoalKind::MissionLive
+            | GoalKind::TryLive
+            | GoalKind::Skip,
             "challengePoints",
         ) => Support::Proven,
         (
@@ -128,6 +138,7 @@ pub fn support(kind: GoalKind, metric: &str) -> Support {
             | GoalKind::FreeLive
             | GoalKind::MissionLive
             | GoalKind::ChallengeLive
+            | GoalKind::TryLive
             | GoalKind::Skip,
             "score" | "scoreAtLeast" | "cappedScore" | "eventPoints",
         ) => Support::Proven,
@@ -137,6 +148,7 @@ pub fn support(kind: GoalKind, metric: &str) -> Support {
             | GoalKind::FreeLive
             | GoalKind::MissionLive
             | GoalKind::ChallengeLive
+            | GoalKind::TryLive
             | GoalKind::Skip,
             "eventItems",
         ) => Support::Proven,
@@ -145,7 +157,8 @@ pub fn support(kind: GoalKind, metric: &str) -> Support {
             | GoalKind::ArenaLive
             | GoalKind::FreeLive
             | GoalKind::MissionLive
-            | GoalKind::ChallengeLive,
+            | GoalKind::ChallengeLive
+            | GoalKind::TryLive,
             "scoreAndLife",
         ) => Support::Proven,
         _ => Support::Unsupported,

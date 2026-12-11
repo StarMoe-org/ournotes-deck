@@ -264,7 +264,7 @@ pub(super) struct RushProbes {
 impl RushProbes {
     fn new() -> Self {
         Self {
-            probes: std::array::from_fn(|_| Checker::LuckRushPlaying(false)),
+            probes: std::array::from_fn(|_| Checker::LuckRushPlaying { rush: false, override_end_ms: None }),
             masks: std::array::from_fn(|_| Vec::new()),
             runs: [RunCounter::default(); 4],
         }

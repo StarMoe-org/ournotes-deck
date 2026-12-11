@@ -141,7 +141,7 @@ pub(super) enum ClassRead {
 pub(super) fn class_read(
     frame_times: &[i32],
     probability_ready: i32,
-    skills_at: i32,
+    probe_at: Option<(i32, i32)>,
     query_ms: i32,
     note_ms: i32,
 ) -> Result<ClassRead, Error> {
@@ -153,12 +153,12 @@ pub(super) fn class_read(
     if previous > probability_ready || note_ms <= previous || note_ms > query_ms {
         return Err(refuse("a score snapshot reads a note outside its frame's lottery state"));
     }
-    let phase = if note_ms < query_ms {
-        0
-    } else if skills_at == query_ms {
-        1
-    } else {
-        2
+    let after_probe = matches!(probe_at, Some((boundary_ms, probe_ms)) if boundary_ms == query_ms && note_ms >= probe_ms);
+    let phase = match (note_ms < query_ms, after_probe) {
+        (true, false) => 0,
+        (false, true) => 1,
+        (false, false) => 2,
+        (true, true) => 3,
     };
     Ok(ClassRead::Query { query_ms, phase })
 }
@@ -168,11 +168,11 @@ pub(super) fn query_mass(
     curve: &LuckDpCertifiedResult,
     frame_times: &[i32],
     probability_ready: i32,
-    skills_at: i32,
+    probe_at: Option<(i32, i32)>,
     query_ms: i32,
     note_ms: i32,
 ) -> Result<[ProbabilityMass; 4], Error> {
-    match class_read(frame_times, probability_ready, skills_at, query_ms, note_ms)? {
+    match class_read(frame_times, probability_ready, probe_at, query_ms, note_ms)? {
         ClassRead::Kept(time) => Ok(kept_mass(curve, time)),
         // A law without lottery steps or query probabilities ([`no_lottery`]) keeps every note in class 00.
         ClassRead::Query { .. } if curve.steps.is_empty() && curve.frame_queries.is_empty() => Ok(NO_LOTTERY),
@@ -1335,8 +1335,8 @@ pub(super) fn evaluate_schedule(
     // Play frames whose lotteries have completed, and the lottery filing places of the current play frame.
     let mut ready = 0usize;
     let mut lottery_frames = Vec::new();
-    // The next skill boundary's play frame, and the time of the latest skill boundary.
-    let (mut boundary, mut skills_at) = (0usize, i32::MIN);
+    // The next skill boundary's play frame, and the `(boundary_ms, probe_ms)` of the latest probe filing.
+    let (mut boundary, mut probe_at) = (0usize, None::<(i32, i32)>);
     // The filed rank bonuses: frame, coefficient offset and each order's bonus; the bonus the next query files.
     let mut fixed = Vec::<Bonus>::new();
     let mut pending = None::<(i32, Vec<(F64Interval, I32Interval)>)>;
@@ -1366,19 +1366,23 @@ pub(super) fn evaluate_schedule(
                 }
             }
             BoundsEvent::Potential { frame, start: false } => lottery_frames.push(*frame as i32),
-            BoundsEvent::Probe { frame, time_ms } => {
-                // One boundary per play frame; a frame after music end files its clamped inverse at music end.
-                let index = if frame_times.get(boundary) == Some(time_ms) {
+            BoundsEvent::Probe { frame, time_ms, boundary_ms } => {
+                // One boundary per play frame; a frame after music end may also file its clamped inverse at music end.
+                let index = if frame_times.get(boundary) == Some(boundary_ms) {
                     boundary += 1;
                     boundary - 1
-                } else if *time_ms == schedule.music_length_ms && boundary > 0 && frame_times[boundary - 1] > *time_ms {
+                } else if *time_ms == schedule.music_length_ms
+                    && boundary > 0
+                    && frame_times[boundary - 1] == *boundary_ms
+                    && *boundary_ms > *time_ms
+                {
                     boundary - 1
                 } else {
                     return Err(refuse("a probe filing is not at a native skill boundary"));
                 };
                 let follows = probability.rush_transitions[index] & RUSH_PROBE != 0;
                 replay.probe(*frame, *time_ms, probability.probe_transitions[index], follows)?;
-                skills_at = frame_times[index];
+                probe_at = Some((*boundary_ms, *time_ms));
             }
             BoundsEvent::Combo { frame, index, ordinary, gekisou } => {
                 combos.insert((*frame, *index), (*ordinary, *gekisou));
@@ -1493,7 +1497,7 @@ pub(super) fn evaluate_schedule(
                             law,
                             frame_times,
                             probability_ready,
-                            skills_at,
+                            probe_at,
                             *time_ms,
                             note.time_ms,
                         )?);
@@ -1517,7 +1521,7 @@ pub(super) fn evaluate_schedule(
                     // `query_mass` took its probabilities above.
                     let mut notes = Vec::new();
                     for &(_, ref note, at) in filed.iter().filter(|&&(frame, _, _)| frame as i32 <= *to) {
-                        let read = class_read(frame_times, probability_ready, skills_at, *time_ms, note.time_ms)?;
+                        let read = class_read(frame_times, probability_ready, probe_at, *time_ms, note.time_ms)?;
                         let buckets = measured_notes[at]
                             .classes
                             .iter()

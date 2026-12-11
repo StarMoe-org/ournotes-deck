@@ -15,7 +15,12 @@ fn request(scene: (&str, i64, bool), metric: Value, mixed: bool) -> Recommendati
     let (kind, music, gekisou) = scene;
     let explicit_life = metric["kind"] == "scoreAndLifeAtLeast";
     let mut wire = joint_request_json(kind, gekisou, metric);
-    wire["scenario"]["musicId"] = json!(music);
+    if kind == "arena" {
+        wire["scenario"]["musicId"] = json!(10);
+        wire["scenario"]["arenaLeagueRegulationId"] = json!(music);
+    } else {
+        wire["scenario"]["musicId"] = json!(music);
+    }
     wire["context"]["eventPayoff"]["consumedCount"] = json!(if kind == "challenge" { 201 } else { 1 });
     if matches!(kind, "battle" | "arena") {
         wire["networkConfirmations"] = json!(

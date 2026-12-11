@@ -109,6 +109,7 @@ pub(super) struct Env<'a> {
 #[derive(Clone, Debug)]
 pub(super) struct GkEnv {
     pub(super) missions: Vec<i64>,
+    pub(super) ends: bool,
     pub(super) completes: bool,
     pub(super) breaks: bool,
 }
@@ -201,7 +202,7 @@ impl Env<'_> {
                         g.any_of(&ms)
                     }
                     7012 => g.completes && v0.unwrap_or(1) >= 1,
-                    7013 => g.completes,
+                    7013 => g.ends || g.completes,
                     _ => g.has(MISSION_LUCK),
                 };
                 Out { yes, no: true, impure: false }

@@ -120,16 +120,18 @@ pub(super) struct GkFrames {
     pub(super) gate: [Vec<bool>; 3],
     /// The playing range of each frame, if any.
     pub(super) current: Vec<Option<usize>>,
-    /// The frames in which some range turns Start (per range) and in which some range turns Complete.
+    /// The frames in which some range turns Start (per range), End, and Complete.
     pub(super) start: Vec<Option<usize>>,
+    pub(super) range_end: Vec<bool>,
     pub(super) complete: Vec<bool>,
     pub(super) ranges: Vec<RangeFacts>,
     pub(super) states: Vec<Vec<u8>>,
     /// The earliest trigger time of a row started in each frame: the frame before last (a range start), the chart
-    /// time of a note judged in the frame (a judgement count), the start of a range in play (its combo).
+    /// time of a note judged in the frame (a judgement count), the start of a range in play (its combo), or a range
+    /// end (`end + 1` on `S_END` in 1.3.1).
     pub(super) wlo: Vec<i64>,
-    /// The first frame from each frame on in which some range turns Complete.
-    pub(super) next_complete: Vec<Option<usize>>,
+    /// The first frame from each frame on in which some range turns End.
+    pub(super) next_end: Vec<Option<usize>>,
     /// Frame index and raw judgement of each stream entry, in processing order.
     pub(super) ent: Vec<(usize, i32)>,
     /// Optional whole-pool certificate of count-threshold trigger frames and
@@ -147,6 +149,7 @@ impl GkFrames {
         order.sort_by_key(|&r| (sc.ranges[r].f_start, r));
         let mut current = vec![None; nf];
         let mut gate: [Vec<bool>; 3] = std::array::from_fn(|_| vec![false; nf]);
+        let mut range_end = vec![false; nf];
         let mut complete = vec![false; nf];
         for f in 0..nf {
             let mut c = None;
@@ -165,6 +168,9 @@ impl GkFrames {
                 if st(f, r) != prev(f, r) {
                     if let Some(g) = gate.get_mut((sc.ranges[r].mission - 1) as usize) {
                         g[f] = true;
+                    }
+                    if st(f, r) == RS_END {
+                        range_end[f] = true;
                     }
                     if st(f, r) == RS_COMPLETE {
                         complete[f] = true;
@@ -185,26 +191,30 @@ impl GkFrames {
                 if (RS_START..=RS_END).contains(&st(f, r)) {
                     lo = lo.min(rf.start as i64);
                 }
+                if st(f, r) == RS_END {
+                    lo = lo.min(rf.end as i64 + 1);
+                }
             }
             wlo[f] = lo;
         }
         for e in entries {
             wlo[e.0] = wlo[e.0].min(e.1.time_ms as i64);
         }
-        let mut next_complete = vec![None; nf + 3];
+        let mut next_end = vec![None; nf + 3];
         for f in (0..nf).rev() {
-            next_complete[f] = if complete[f] { Some(f) } else { next_complete[f + 1] };
+            next_end[f] = if range_end[f] { Some(f) } else { next_end[f + 1] };
         }
         GkFrames {
             times: frames.to_vec(),
             gate,
             current,
             start: sc.ranges.iter().map(|r| r.f_start).collect(),
+            range_end,
             complete,
             ranges: sc.ranges.clone(),
             states: sc.states.clone(),
             wlo,
-            next_complete,
+            next_end,
             ent: entries.iter().map(|e| (e.0, e.2)).collect(),
             combo_triggers: None,
         }
@@ -218,8 +228,26 @@ impl GkFrames {
         }
     }
 
+    /// Latest effective end timestamp a command filed in frame `f` can carry in 1.3.1:
+    /// either `times[f]`, or `r.end + 1` for a range transitioning into `RS_END` at frame `f`
+    /// (`7013`, `7020`, `7021` `OverrideEndTimeMs`).
+    pub(super) fn end_time_at(&self, f: usize) -> i64 {
+        let mut t = self.times[f] as i64;
+        for r in &self.ranges {
+            if r.f_end == Some(f) {
+                t = t.max(r.end as i64 + 1);
+            }
+        }
+        t
+    }
+
+    pub(super) fn end_time_at_idx(&self, frame: i64) -> i64 {
+        usize::try_from(frame).ok().filter(|&i| i < self.times.len()).map_or(i64::MAX, |i| self.end_time_at(i))
+    }
+
     /// The frames in which a positive condition can hold (`None`: any frame).
-    pub(super) fn cond_frames(&self, env: &Env, cid: i64, gate: i64) -> Option<Vec<bool>> {
+    /// When `is_reset` is true, 7013 detects `RS_COMPLETE` (1.3.1 execute-limit reset); otherwise it detects `RS_END`.
+    pub(super) fn cond_frames(&self, env: &Env, cid: i64, gate: i64, is_reset: bool) -> Option<Vec<bool>> {
         let c = env.master.skill_condition(cid)?;
         if !c.is_positive {
             return None;
@@ -290,7 +318,7 @@ impl GkFrames {
             // Rank is latched into the next frame and may arrive after Complete. Dropping its one-shot latch
             // and packet timing only widens the trigger envelope; never substitute RangeComplete (7013).
             7012 => out.fill(c.condition_values.first().copied().unwrap_or(1) >= 1),
-            7013 => out.clone_from(&self.complete),
+            7013 => out.clone_from(if is_reset { &self.complete } else { &self.range_end }),
             7005 => {
                 let threshold = *c.condition_values.first()?;
                 for f in 0..nf {
@@ -417,7 +445,7 @@ impl GkFrames {
                 continue;
             }
             let Some(start) = first(r, RS_START) else { continue };
-            let released = [first(r, RS_COMPLETE), first(r, RS_FINISH)]
+            let released = [first(r, RS_END), first(r, RS_COMPLETE), first(r, RS_FINISH)]
                 .into_iter()
                 .flatten()
                 .find(|&f| self.gate_open(gate, f))
@@ -429,13 +457,13 @@ impl GkFrames {
 
     /// The frames in which a condition group can hold (`None`: any frame): the union over its sets of the
     /// intersection over their conditions.
-    pub(super) fn group_frames(&self, env: &Env, gid: i64, gate: i64) -> Option<Vec<bool>> {
+    pub(super) fn group_frames(&self, env: &Env, gid: i64, gate: i64, is_reset: bool) -> Option<Vec<bool>> {
         let sets = env.sets.get(&gid)?;
         let mut any: Option<Vec<bool>> = Some(vec![false; self.times.len()]);
         for s in sets {
             let mut and: Option<Vec<bool>> = None;
             for &cid in s.iter() {
-                if let Some(v) = self.cond_frames(env, cid, gate) {
+                if let Some(v) = self.cond_frames(env, cid, gate, is_reset) {
                     and = Some(match and {
                         None => v,
                         Some(a) => a.iter().zip(&v).map(|(x, y)| *x && *y).collect(),
@@ -459,14 +487,14 @@ impl GkFrames {
     /// its trigger is possible.
     pub(super) fn starts(&self, env: &Env, r: &Row) -> (Vec<usize>, Vec<bool>) {
         let nf = self.times.len();
-        let p = self.group_frames(env, r.trigger, r.gate).unwrap_or_else(|| vec![true; nf]);
+        let p = self.group_frames(env, r.trigger, r.gate, false).unwrap_or_else(|| vec![true; nf]);
         let s = (0..nf).filter(|&f| p[f] && self.gate_open(r.gate, f)).collect();
         (s, p)
     }
 
-    /// The first frame from `f` on in which some range turns Complete.
-    pub(super) fn completion_from(&self, f: usize) -> Option<usize> {
-        self.next_complete.get(f).copied().flatten()
+    /// The first frame from `f` on in which some range turns End (1.3.1 7013 release state).
+    pub(super) fn end_from(&self, f: usize) -> Option<usize> {
+        self.next_end.get(f).copied().flatten()
     }
 
     /// `end_of` for each start frame `s` (frames where the trigger is possible: `p`).
@@ -506,7 +534,7 @@ impl GkFrames {
     /// and the index of the last frame whose judgements its conversion can see.
     pub(super) fn end_of(&self, env: &Env, r: &Row, f: usize, p: &[bool], fail: Option<Option<usize>>) -> (i64, i64) {
         let nf = self.times.len();
-        let at = |x: Option<usize>| x.map_or((i64::MAX, i64::MAX), |i| (self.times[i] as i64, i as i64));
+        let at = |x: Option<usize>| x.map_or((i64::MAX, i64::MAX), |i| (self.end_time_at(i), i as i64));
         if r.trigger_type == 2 {
             // a sustained effect ends in the first open-gate frame whose trigger fails
             let x = match fail {
@@ -523,8 +551,8 @@ impl GkFrames {
             (release_frame_end(&self.times, self.times[f], f, r.act), release_register_end(&self.times, f, r.act))
         };
         if r.release != 0 && Self::released_on_complete(env, r) {
-            // the release is asked from the second frame after the start on
-            let rel = at(self.completion_from(f + 2));
+            // the release is asked from the second frame after the start on; in 1.3.1 7013 release fires on RS_END
+            let rel = at(self.end_from(f + 2));
             return (timed.0.min(rel.0), timed.1.min(rel.1));
         }
         timed
@@ -638,12 +666,12 @@ pub(super) fn gk_row_timing(env: &Env, r: &Row) -> GkRowWin {
     let win = windows(&spans);
     let win_starts: Vec<Rc<RampStarts>> =
         groups.iter().map(|c| Rc::new(RampStarts::new(c.iter().map(|&i| (spans[i].0, s[i])).collect()))).collect();
-    // the frame that processes an end (`end_of`) files it
+    // the frame that processes an end (`end_of`) files it; in 1.3.1 another command in that frame may carry `r.end + 1`
     let filed_spans: Vec<(i64, i64)> = spans
         .iter()
         .zip(&ends)
         .map(|(&(a, b), e)| {
-            let filed = frame_time(&g.times, e.1);
+            let filed = g.end_time_at_idx(e.1).max(b);
             debug_assert!(filed >= b, "an end is filed no earlier than its time");
             (a, filed)
         })
@@ -689,28 +717,26 @@ fn components(spans: &[(i64, i64)]) -> Vec<Vec<usize>> {
     out.into_iter().map(|x| x.1).collect()
 }
 
-/// Whether a trigger group triggers at the time of the frame that checks it. The simulation drops the conditions of
-/// type 0, combines the rest of a set with an AND and two or more non-empty sets with an OR; neither combination
-/// reports a trigger time of its own, so only a group of one set with one remaining condition can carry an earlier
-/// one.
+/// Whether a trigger group always triggers at the time of the frame that checks it.
+/// In 1.3.1 `AndConditionChecker` and `OrConditionChecker` propagate the maximum `OverrideTimeMs` of their positive
+/// children (`CaptureOverrideTimeMs`), so a group is frame-timed only when every condition in every set is known
+/// never to emit a trigger-time override (type 0, negated conditions, or non-overriding condition types).
 pub(super) fn frame_timed(env: &Env, group: i64) -> bool {
     let Some(sets) = env.sets.get(&group) else { return false };
-    let (mut nonempty, mut widest) = (0usize, 0usize);
     for s in sets {
-        let mut n = 0usize;
         for &cid in s.iter() {
-            match env.master.skill_condition(cid) {
-                None => return false,
-                Some(c) if c.condition_type == 0 => {}
-                Some(_) => n += 1,
+            let Some(c) = env.master.skill_condition(cid) else { return false };
+            if c.is_positive
+                && !matches!(
+                    c.condition_type,
+                    0 | 2000..=2006 | 3000..=3005 | 4000..=4012 | 5000 | 7011 | 7012 | 7021 | 8000
+                )
+            {
+                return false;
             }
         }
-        if n > 0 {
-            nonempty += 1;
-            widest = widest.max(n);
-        }
     }
-    nonempty >= 2 || widest >= 2
+    true
 }
 
 /// The 4010 checker has no time override and can fire only on this performer's event frames.
@@ -764,7 +790,7 @@ pub(super) fn gk_budget_uncached(env: &Env, r: &Row, w: &GkRowWin) -> Option<f64
         let periods = if r.reset == 0 {
             usize::from(!w.starts.is_empty())
         } else {
-            match g.group_frames(env, r.reset, r.gate) {
+            match g.group_frames(env, r.reset, r.gate, true) {
                 None => w.starts.len(),
                 Some(rs) => {
                     let (mut n, mut period, mut last, mut si) = (0usize, 0usize, None, 0usize);
@@ -869,6 +895,7 @@ pub(super) fn release_frame_end(frames: &[i32], exec: i32, i0: usize, act: f32) 
 }
 
 /// The time of play frame `frame`, `i64::MAX` past the play (as `end_of` reports an end no frame processes).
+#[cfg(test)]
 pub(super) fn frame_time(frames: &[i32], frame: i64) -> i64 {
     usize::try_from(frame).ok().and_then(|i| frames.get(i)).map_or(i64::MAX, |&t| t as i64)
 }
@@ -1053,6 +1080,7 @@ mod count_hit_tests {
                 mission: MISSION_COMBO,
                 pct: 0,
                 f_start: Some(0),
+                f_end: None,
                 f_complete: None,
                 f_finish: None,
             }],
@@ -1087,16 +1115,17 @@ mod count_hit_tests {
     }
 
     #[test]
-    fn only_a_lone_condition_can_trigger_before_its_frame() {
+    fn compound_groups_propagate_override_time_in_1_3_1() {
         let master = master();
         let env = env(&master);
-        // an AND of a counter and a fixed condition, and an OR of two sets, trigger at the frame time
-        assert!(frame_timed(&env, 1));
-        assert!(frame_timed(&env, 2));
-        // one condition, also once the conditions of type 0 and the sets they empty are dropped, keeps its own time
-        assert!(!frame_timed(&env, 4));
+        // In 1.3.1, AND/OR combinations propagate OverrideTimeMs from positive overriding leaves (1030).
+        assert!(!frame_timed(&env, 1));
+        assert!(!frame_timed(&env, 2));
         assert!(!frame_timed(&env, 8));
         assert!(!frame_timed(&env, 10));
+        // Only groups with no positive overriding leaves (5000, negated 1030) are frame-timed.
+        assert!(frame_timed(&env, 4));
+        assert!(frame_timed(&env, 5));
     }
 
     fn env(master: &Master) -> Env<'_> {
@@ -1145,6 +1174,7 @@ mod count_hit_tests {
                     mission: MISSION_COMBO,
                     pct: 0,
                     f_start: Some(s),
+                    f_end: None,
                     f_complete: (c < 6).then_some(c),
                     f_finish: (f < 6).then_some(f),
                 })

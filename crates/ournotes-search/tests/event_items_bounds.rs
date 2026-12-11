@@ -64,7 +64,11 @@ fn fixture() -> Synth {
         "MasterChallengeMusic",
         json!([{"_id":CHALLENGE,"_eventId":EVENT,"_liveMusicId":10,"_musicType":1}]),
     );
-    replace_table(&mut synth, "MasterArenaMusic", json!([{"_id":ARENA,"_liveMusicId":10,"_liveMusicType":1}]));
+    replace_table(
+        &mut synth,
+        "MasterArenaLeagueRegulation",
+        json!([{"_id":ARENA,"_leagueId":1,"_liveMusicType":1}]),
+    );
     replace_table(
         &mut synth,
         "MasterEvent",
@@ -152,7 +156,7 @@ fn input(scenario: Scenario, skip: bool) -> ContextInput {
         "eventPayoff":{
             "consumedCount":if matches!(scenario, Scenario::Challenge(_)) { 400 } else { 1 },
             "eventWindows":[{"eventId":EVENT,"startJstTicks":90,"endJstTicks":110}],
-            "multiplayerScorePolicy":if matches!(scenario, Scenario::Battle(_) | Scenario::Arena(_)) {
+            "multiplayerScorePolicy":if matches!(scenario, Scenario::Battle(_) | Scenario::Arena { .. }) {
                 json!({"kind":"sameScore","players":5})
             } else { Value::Null }
         }
@@ -174,7 +178,7 @@ fn request(master: &Master, context: &ResolvedContext, k: usize, skip: bool) -> 
     let objective = if skip {
         Objective::SkipScore { score_id: 1004, chart }
     } else {
-        let multiplayer = matches!(context.scenario, Scenario::Battle(_) | Scenario::Arena(_));
+        let multiplayer = matches!(context.scenario, Scenario::Battle(_) | Scenario::Arena { .. });
         let stream = if multiplayer {
             let rule = JustRule::new(master, &context.gekisou).unwrap();
             JudgementStream::theoretical_best_gekisou(&chart, &judgement_types, &rule).unwrap()
@@ -210,7 +214,7 @@ fn run(
 ) -> Result<RecommendationOutcome, ournotes_sim::Error> {
     let master = synth.master();
     let owned = roster(&mut Rng::new(7102), &master);
-    let multiplayer = matches!(scenario, Scenario::Battle(_) | Scenario::Arena(_));
+    let multiplayer = matches!(scenario, Scenario::Battle(_) | Scenario::Arena { .. });
     let fevers = if multiplayer { vec![(160, 320)] } else { Vec::new() };
     // Frame 48 is 800 ms on the theoretical 60 Hz clock, after the declared COMBO range.
     let network = multiplayer.then(|| vec![RankConfirmation { frame: 48, range: 0, rank: 1, percent: 25 }]);
@@ -251,7 +255,12 @@ fn compare(synth: &Synth, scenario: Scenario, input: &ContextInput, skip: bool) 
 
 #[test]
 fn played_item_steps_match_complete_domains_with_interior_peaks_and_other_resources() {
-    for scenario in [Scenario::Free(10), Scenario::Challenge(CHALLENGE), Scenario::Battle(10), Scenario::Arena(ARENA)] {
+    for scenario in [
+        Scenario::Free(10),
+        Scenario::Challenge(CHALLENGE),
+        Scenario::Battle(10),
+        Scenario::Arena { live_music_id: 10, regulation_id: ARENA },
+    ] {
         let mut synth = fixture();
         let input = input(scenario, false);
         let scores = run(&synth, scenario, &input, false, &Metric::Score, TEAMS, Strategy::Exhaustive).unwrap();

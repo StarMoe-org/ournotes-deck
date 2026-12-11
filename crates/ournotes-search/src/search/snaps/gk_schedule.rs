@@ -41,9 +41,10 @@ pub(super) struct RangeFacts {
     pub(super) mission: i64,
     /// Rank bonus percent (a solo player is rank 1).
     pub(super) pct: i64,
-    /// The first play frame in which the range is in the state Start (its fever turned on), Complete (its rank bonus
-    /// is confirmed there) and Finish.
+    /// The first play frame in which the range is in the state Start (its fever turned on), End (its fever ended),
+    /// Complete (its rank bonus is confirmed there) and Finish.
     pub(super) f_start: Option<usize>,
+    pub(super) f_end: Option<usize>,
     pub(super) f_complete: Option<usize>,
     pub(super) f_finish: Option<usize>,
 }
@@ -92,6 +93,7 @@ impl Schedule {
                 mission,
                 pct,
                 f_start: first(RS_START),
+                f_end: first(RS_END),
                 f_complete: first(RS_COMPLETE),
                 f_finish: first(RS_FINISH),
             });

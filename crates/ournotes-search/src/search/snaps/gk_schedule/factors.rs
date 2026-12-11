@@ -294,6 +294,12 @@ impl GkFactors {
             }
             if by_playing {
                 lo = lo.min(if f >= 2 { frames[f - 2] } else { i32::MIN });
+                for r in ranges.iter().filter(|r| r.f_start == Some(f)) {
+                    lo = lo.min(r.start);
+                }
+            }
+            for r in ranges.iter().filter(|r| r.f_end == Some(f)) {
+                lo = lo.min(r.end.saturating_add(1));
             }
             if by_combo && let Some(t) = current[f].and_then(|r| lc[r]) {
                 lo = lo.min(t);

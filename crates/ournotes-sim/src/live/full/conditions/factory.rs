@@ -70,7 +70,12 @@ impl<'a> Factory<'a> {
         self.deck.get(k)
     }
 
+    #[cfg(test)]
     pub(super) fn one(&self, cid: i64, k: usize) -> Result<Option<Checker>, Error> {
+        self.one_with(cid, k, false)
+    }
+
+    fn one_with(&self, cid: i64, k: usize, is_execute_limit_reset: bool) -> Result<Option<Checker>, Error> {
         let m = self.master;
         let c = m.skill_condition(cid).ok_or_else(|| Error::Master(format!("unknown skill condition {cid}")))?;
         let v0 = c.condition_values.first().copied();
@@ -128,7 +133,8 @@ impl<'a> Factory<'a> {
             4012 => {
                 let mut hit = false;
                 for i in 0..targets.len() {
-                    if target(i)?.live_music_type == self.skill_target_music_type {
+                    let mt = target(i)?.live_music_type;
+                    if mt != 0 && (self.skill_target_music_type == crate::calc::MUSIC_TYPE_ALL || mt == self.skill_target_music_type) {
                         hit = true;
                         break;
                     }
@@ -188,9 +194,17 @@ impl<'a> Factory<'a> {
             7012 => Checker::GkReachRank { threshold: v0.unwrap_or(1) as i32, triggered: false },
             7005 => Checker::ComboAtLeast { threshold: v0.ok_or_else(no_value)?, override_ms: None },
             7010 => Checker::RangeStart { missions: missions()?, triggered: Vec::new(), override_ms: None },
-            7013 => Checker::RangeComplete,
-            7020 => Checker::RangePlaying { missions: missions()?, active: Vec::new(), override_ms: None },
-            7021 => Checker::LuckRushPlaying(false),
+            7013 => Checker::RangeComplete {
+                detect_state: if is_execute_limit_reset { S_COMPLETE } else { S_END },
+                override_ms: None,
+            },
+            7020 => Checker::RangePlaying {
+                missions: missions()?,
+                active: Vec::new(),
+                override_ms: None,
+                override_end_ms: None,
+            },
+            7021 => Checker::LuckRushPlaying { rush: false, override_end_ms: None },
             t => return Err(Error::Unsupported(format!("skill condition type {t}"))),
         };
         Ok(Some(if c.is_positive { ch } else { Checker::Not(Box::new(ch)) }))
@@ -198,7 +212,12 @@ impl<'a> Factory<'a> {
 
     /// The checker of a condition group (`None` for group 0 or a group without a non-empty set).
     pub(crate) fn group(&self, gid: i64, k: usize) -> Result<Option<Checker>, Error> {
-        self.group_from(gid, |cid| self.one(cid, k))
+        self.group_from(gid, |cid| self.one_with(cid, k, false))
+    }
+
+    /// The checker of an execute-limit reset condition group (7013 detects `Complete` instead of `RangeEndFrame`).
+    pub(crate) fn group_for_reset(&self, gid: i64, k: usize) -> Result<Option<Checker>, Error> {
+        self.group_from(gid, |cid| self.one_with(cid, k, true))
     }
 
     pub(crate) fn luck_group(
@@ -206,6 +225,25 @@ impl<'a> Factory<'a> {
         gid: i64,
         k: usize,
         script: &crate::live::full::luck::SharedScript,
+    ) -> Result<Option<Checker>, Error> {
+        self.luck_group_with(gid, k, script, false)
+    }
+
+    pub(crate) fn luck_group_for_reset(
+        &self,
+        gid: i64,
+        k: usize,
+        script: &crate::live::full::luck::SharedScript,
+    ) -> Result<Option<Checker>, Error> {
+        self.luck_group_with(gid, k, script, true)
+    }
+
+    fn luck_group_with(
+        &self,
+        gid: i64,
+        k: usize,
+        script: &crate::live::full::luck::SharedScript,
+        is_execute_limit_reset: bool,
     ) -> Result<Option<Checker>, Error> {
         self.group_from(gid, |cid| {
             let row = self
@@ -226,7 +264,7 @@ impl<'a> Factory<'a> {
                     };
                     Ok(Some(if row.is_positive { checker } else { Checker::Not(Box::new(checker)) }))
                 }
-                0 | 7000 | 7010 | 7013 | 7020 | 7021 => self.one(cid, k),
+                0 | 7000 | 7010 | 7013 | 7020 | 7021 => self.one_with(cid, k, is_execute_limit_reset),
                 ty => Err(Error::Unsupported(format!("LUCK replay condition {ty}"))),
             }
         })
@@ -253,14 +291,14 @@ impl<'a> Factory<'a> {
                 1 => ors.push(items.pop().expect("one item")),
                 _ => {
                     let resettable = items.iter().map(Checker::count_resettable).collect();
-                    ors.push(Checker::And { items, resettable });
+                    ors.push(Checker::And { items, resettable, override_ms: None, override_end_ms: None });
                 }
             }
         }
         Ok(match ors.len() {
             0 => None,
             1 => ors.pop(),
-            _ => Some(Checker::Or(ors)),
+            _ => Some(Checker::Or { items: ors, override_ms: None, override_end_ms: None }),
         })
     }
 

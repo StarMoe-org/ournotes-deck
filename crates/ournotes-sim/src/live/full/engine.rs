@@ -106,9 +106,20 @@ pub(crate) struct FrameInput {
 pub(crate) struct TriggerResult {
     pub is_trigger: bool,
     pub time_ms: i32,
+    pub end_time_ms: Option<i32>,
 }
 
-const NO_TRIGGER: TriggerResult = TriggerResult { is_trigger: false, time_ms: 0 };
+const NO_TRIGGER: TriggerResult = TriggerResult { is_trigger: false, time_ms: 0, end_time_ms: None };
+
+#[inline]
+pub(super) fn clamp_music(time_ms: i32, music_length_ms: i32) -> i32 {
+    if music_length_ms > 0 && music_length_ms <= time_ms { music_length_ms } else { time_ms }
+}
+
+#[inline]
+fn finish_frame_time_ms(inp: FrameInput, trigger: TriggerResult) -> i32 {
+    trigger.end_time_ms.unwrap_or(inp.time_ms)
+}
 
 /// The checkers an effect update may ask.
 pub(crate) struct UpdateCheckers<'c> {
@@ -144,7 +155,7 @@ pub(crate) fn effect_update(
             let t = inp.time_ms;
             if finish_frame {
                 st.state = END_FRAME;
-                st.finish_ms = t;
+                st.finish_ms = finish_frame_time_ms(inp, trigger);
             } else if checkers.release.is_some() {
                 st.state = EXECUTING;
             } else {
@@ -160,9 +171,12 @@ pub(crate) fn effect_update(
             Ok(true)
         }
         EXECUTING => {
-            let released = match checkers.release {
-                None => false,
-                Some(c) => c.check(ctx)?.0,
+            let (released, release_override) = match checkers.release {
+                None => (false, None),
+                Some(c) => {
+                    let hit = c.check(ctx)?.0;
+                    (hit, if hit { c.override_time() } else { None })
+                }
             };
             let dur = act * 1000f32 + st.extended_ms;
             let elapsed = inp.time_ms.wrapping_sub(st.execute_ms) as f32;
@@ -171,8 +185,13 @@ pub(crate) fn effect_update(
                 return Ok(false);
             }
             st.state = END_FRAME;
-            let mut finish =
-                if !released && !finish_frame { st.execute_ms.wrapping_add(ceil_to_i32(dur)) } else { inp.time_ms };
+            let mut finish = if released {
+                release_override.unwrap_or(if finish_frame { finish_frame_time_ms(inp, trigger) } else { inp.time_ms })
+            } else if finish_frame {
+                finish_frame_time_ms(inp, trigger)
+            } else {
+                st.execute_ms.wrapping_add(ceil_to_i32(dur))
+            };
             if inp.music_length_ms > 0 && inp.music_length_ms <= finish {
                 finish = inp.music_length_ms;
             }
@@ -247,6 +266,17 @@ impl EffectUpdater {
             }
         }
         Ok(r)
+    }
+
+    /// 1.3.1 `SkillEffectUpdater.UpdateCumulativeValueOnly`: refreshes cumulative count when present and returns
+    /// whether a cumulative condition is attached.
+    fn update_cumulative_only(&mut self, ctx: &mut CheckCtx) -> Result<bool, Error> {
+        if let Some(c) = self.cumulative.as_mut() {
+            self.state.cumulative_count = c.update_count(ctx)?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
     }
 }
 
@@ -576,7 +606,7 @@ impl ConditionSkillUpdater {
                         return Err(e);
                     }
                 };
-            self.cache.fill(open.then_some(TriggerResult { is_trigger: false, time_ms: inp.time_ms }));
+            self.cache.fill(open.then_some(TriggerResult { is_trigger: false, time_ms: inp.time_ms, end_time_ms: None }));
             self.idle_frame = true;
         } else if !self.trigger_checked && self.executing.is_empty() {
             let closed = inp.is_live_finished
@@ -644,7 +674,11 @@ impl ConditionSkillUpdater {
                     None => NO_TRIGGER,
                     Some(c) => {
                         let (hit, _) = c.check(ctx)?;
-                        TriggerResult { is_trigger: hit, time_ms: c.override_time().unwrap_or(inp.time_ms) }
+                        TriggerResult {
+                            is_trigger: hit,
+                            time_ms: c.override_time().unwrap_or(inp.time_ms),
+                            end_time_ms: if hit { None } else { c.override_end_time() },
+                        }
                     }
                 };
                 self.cache[e] = Some(tr);
@@ -686,7 +720,7 @@ impl ConditionSkillUpdater {
             }
             let (limited, eid) = (ef.execute_limit > 0, ef.effect_id);
             let u = self.stacks[e].pop().expect("non-empty stack");
-            self.update_one(u, inp, TriggerResult { is_trigger: true, time_ms: tr.time_ms }, false, ctx)?;
+            self.update_one(u, inp, TriggerResult { is_trigger: true, time_ms: tr.time_ms, end_time_ms: None }, false, ctx)?;
             self.executing.push(u);
             updated.push(u);
             if limited {
@@ -759,6 +793,7 @@ impl ConditionSkillUpdater {
                 let trigger = TriggerResult {
                     is_trigger: fresh == Some(u),
                     time_ms: if fresh == Some(u) { tr.time_ms } else { inp.time_ms },
+                    end_time_ms: None,
                 };
                 if self.update_one(u, inp, trigger, false, ctx)? {
                     updated.push(u);
@@ -775,7 +810,7 @@ impl ConditionSkillUpdater {
             // Unlike the untimed path, forced end returns the updater to the queue immediately.
             // Its EndFrame state survives there until a later Update, not an implicit Stay/reset.
             for &u in &s.executing {
-                self.update_one(u, inp, NO_TRIGGER, true, ctx)?;
+                self.update_one(u, inp, tr, true, ctx)?;
                 updated.push(u);
                 s.queue.push_back(u);
             }
@@ -815,21 +850,36 @@ impl ConditionSkillUpdater {
                 }
                 s.enabled = true;
             }
-            if let Some(c) = self.effects[e].condition.as_mut()
-                && !c.check(ctx)?.0
-            {
+            let cond_ok = match self.effects[e].condition.as_mut() {
+                Some(c) => c.check(ctx)?.0,
+                None => true,
+            };
+            if cond_ok {
+                if cur.is_none() {
+                    let c = s.queue.pop_front().ok_or_else(|| Error::Game("sustained effect queue is empty".into()))?;
+                    s.current = Some(c);
+                    if self.update_one(
+                        c,
+                        inp,
+                        TriggerResult { is_trigger: true, time_ms: execute_ms, end_time_ms: None },
+                        false,
+                        ctx,
+                    )? {
+                        return Ok(Some(c));
+                    }
+                    return Ok(None);
+                }
+            } else if cur.is_none() {
                 return Ok(None);
             }
-            if cur.is_none() {
-                let c = s.queue.pop_front().ok_or_else(|| Error::Game("sustained effect queue is empty".into()))?;
-                s.current = Some(c);
-                if self.update_one(c, inp, TriggerResult { is_trigger: true, time_ms: execute_ms }, false, ctx)? {
-                    return Ok(Some(c));
-                }
+            if let Some(c) = cur
+                && self.updaters[c].update_cumulative_only(ctx)?
+            {
+                return Ok(Some(c));
             }
         } else {
             if let Some(c) = cur {
-                self.update_one(c, inp, NO_TRIGGER, true, ctx)?;
+                self.update_one(c, inp, tr, true, ctx)?;
                 s.enabled = false;
                 return Ok(Some(c));
             }

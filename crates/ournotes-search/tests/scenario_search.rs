@@ -27,7 +27,7 @@ fn fixture() -> Synth {
     }
     s.tables.extend([
         ("MasterChallengeMusic".into(),json!([{"_id":70,"_eventId":7,"_liveMusicId":10,"_musicType":4},{"_id":71,"_eventId":7,"_liveMusicId":10,"_musicType":0}])),
-        ("MasterArenaMusic".into(),json!([{"_id":80,"_liveMusicId":10,"_liveMusicType":5,"_gekisouMission1":3,"_gekisouMission2":2,"_gekisouMission3":1}])),
+        ("MasterArenaLeagueRegulation".into(),json!([{"_id":80,"_leagueId":1,"_liveMusicType":5,"_gekisouMission1":3,"_gekisouMission2":2,"_gekisouMission3":1}])),
         ("MasterEvent".into(),json!([{"_id":7,"_liveEventPointGroup":1,"_challengeLiveEventPointGroup":2,"_liveEventRewardGroup":37,"_challengeLiveEventRewardGroup":41}])),
         ("MasterEventEffect".into(),json!([{"_id":1,"_eventId":7,"_eventBonusType":2,"_resourceTypeConstraint":2,"_rank1EffectValue":1000,"_rank2EffectValue":1000,"_rank3EffectValue":1000,"_rank4EffectValue":1000,"_rank5EffectValue":1000}])),
         ("MasterLiveScoreRank".into(),json!([{"_id":1,"_group":1,"_liveScoreRank":2,"_requiredScore":0}])),
@@ -129,7 +129,9 @@ fn finite_expectation_uses_context_and_no_ordinary_best_order_entry() {
     let (chart, jt) = short_chart(&mut Rng::new(3), 4, false);
     let ctx = input(false).resolve(&m, Scenario::Challenge(71), Some(1004), &[]).unwrap();
     assert_eq!(ctx.resolved.power_music.music_type, 1);
-    assert_eq!(ctx.resolved.skill_target_music_type, 0);
+    // In 1.3.1 MasterChallengeMusic.get_SkillTargetMusicType calls get_ChallengeMusicType(),
+    // which falls back to base song musicType (1) when _musicType == 0.
+    assert_eq!(ctx.resolved.skill_target_music_type, 1);
     let pool = ctx.pool(&m, &r).unwrap();
     let o = Objective::LiveScore {
         score_id: 1004,
@@ -142,7 +144,7 @@ fn finite_expectation_uses_context_and_no_ordinary_best_order_entry() {
     .in_scenario(ctx);
     let p = PhysicalDeck { members: [0, 1, 2, 3, 4], snaps: [None; 5] };
     let c = expectation::context(&pool, &p, &o).unwrap();
-    assert_eq!(c.params.skill_target_music_type, 0);
+    assert_eq!(c.params.skill_target_music_type, 1);
     let law = FiniteSeedLaw::new(vec![(42, 1), (-42, 2)]).unwrap();
     let e = expectation::evaluate_finite(&pool, &p, &o, &law, &0, |_, terminal, state| {
         assert_eq!(*state, 0);
@@ -180,7 +182,7 @@ fn event_payoff_uses_result_clock_and_preserves_initial_counters() {
     let out = search_skip_event_points(&pool, &req, i.event_payoff.as_ref().unwrap(), 7).unwrap();
     assert_eq!(out.evaluated, 120);
     assert_eq!(out.results[0].event_points, Some(0));
-    let arena = i.resolve(&m, Scenario::Arena(80), Some(1004), &[]).unwrap();
+    let arena = i.resolve(&m, Scenario::Arena { live_music_id: 10, regulation_id: 80 }, Some(1004), &[]).unwrap();
     assert!(arena.event_request(&m, i.event_payoff.as_ref().unwrap(), 7).is_err());
 }
 
@@ -245,6 +247,8 @@ fn cli_selects_special_song_and_native_expectation_end_to_end() {
         "--scenario",
         "arena",
         "--scenario-music",
+        "10",
+        "--scenario-regulation",
         "80",
         "--score",
         "1004",
@@ -259,9 +263,23 @@ fn cli_selects_special_song_and_native_expectation_end_to_end() {
     let out: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(out["search"]["evaluated"], 120);
     assert_eq!(out["resolvedContext"]["gekisouMissions"], json!([3, 2, 1]));
-    assert_eq!(out["resolvedContext"]["powerMusic"]["musicType"], 1);
+    assert_eq!(out["resolvedContext"]["powerMusic"]["musicType"], 5);
     assert!(!run(&["live", "--score", "1004"]).status.success());
-    assert!(!run(&["skip", "--scenario", "arena", "--scenario-music", "80", "--score", "1004"]).status.success());
+    assert!(
+        !run(&[
+            "skip",
+            "--scenario",
+            "arena",
+            "--scenario-music",
+            "10",
+            "--scenario-regulation",
+            "80",
+            "--score",
+            "1004"
+        ])
+        .status
+        .success()
+    );
     let contextfile = dir.join("context.json");
     std::fs::write(&contextfile, serde_json::to_string(&input(false)).unwrap()).unwrap();
     let o = run(&[
@@ -373,7 +391,9 @@ fn arena_resolved_missions_reach_default_just_rule_and_full_setup() {
     let r = roster(&mut Rng::new(2), &m);
     let (chart, jt) = short_chart(&mut Rng::new(3), 4, false);
     let fevers = vec![(0, 500)];
-    let ctx = input(false).resolve(&m, Scenario::Arena(80), Some(1004), &fevers).unwrap();
+    let ctx = input(false)
+        .resolve(&m, Scenario::Arena { live_music_id: 10, regulation_id: 80 }, Some(1004), &fevers)
+        .unwrap();
     let rule = JustRule::new(&m, &ctx.gekisou).unwrap();
     assert!(!rule.windows(&[0, 100, 500, 600]).is_empty());
     let stream = JudgementStream::theoretical_best_gekisou(&chart, &jt, &rule).unwrap();
@@ -390,7 +410,8 @@ fn arena_resolved_missions_reach_default_just_rule_and_full_setup() {
     let resolved =
         expectation::context(&pool, &PhysicalDeck { members: [0, 1, 2, 3, 4], snaps: [None; 5] }, &o).unwrap();
     assert_eq!(resolved.gekisou.unwrap().missions, vec![3, 2, 1]);
-    assert_eq!(resolved.params.skill_target_music_type, 1);
+    // In 1.3.1 ArenaLiveMusicData.get_SkillTargetMusicType uses the regulation's liveMusicType (5).
+    assert_eq!(resolved.params.skill_target_music_type, 5);
 }
 
 #[test]
@@ -602,7 +623,7 @@ fn ranked_items_use_each_terminal_grade_before_expectation_without_point_rows() 
         assert_eq!(payoff(1001), high);
         assert_ne!(payoff(999) + payoff(1001), 2 * payoff(1000));
     }
-    for scene in [Scenario::Battle(10), Scenario::Arena(80)] {
+    for scene in [Scenario::Battle(10), Scenario::Arena { live_music_id: 10, regulation_id: 80 }] {
         let mut request = input(false);
         let input = request.event_payoff.as_mut().unwrap();
         input.local_events.clear();

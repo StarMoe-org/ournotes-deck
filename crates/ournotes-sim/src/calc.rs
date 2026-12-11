@@ -31,10 +31,10 @@ pub fn member_rank_bonus(rates: [i64; 3], max: [i64; 3]) -> CardPower {
     CardPower::points(one(rates[0], max[0]), one(rates[1], max[1]), one(rates[2], max[2]))
 }
 
-/// Snap power bonus percentage: per stat `floor(f32(rate * max) / 10000f)` with a wrapping 32-bit product, in BP
-/// (a percentage).
+/// Snap power bonus percentage: per stat `(long)rate * max / 10000` (client 1.3.1
+/// `MasterSupportCardLevelExtensions.CalcPower`), in BP (a percentage).
 pub fn support_level_percent(rates: [i64; 3], max: [i64; 3]) -> CardPower {
-    let one = |rate: i64, mx: i64| floor_to_i32((rate as i32).wrapping_mul(mx as i32) as f32 / 10000f32) as i64;
+    let one = |rate: i64, mx: i64| rate.wrapping_mul(mx) / 10000;
     CardPower::bp(one(rates[0], max[0]), one(rates[1], max[1]), one(rates[2], max[2]))
 }
 
@@ -73,10 +73,6 @@ pub struct SlotSupport {
 pub struct SlotMusic<'a> {
     pub music_type: i64,
     pub best_music_tag_ids: Option<&'a [i64]>,
-    /// Extra type bonus rate of the song (0 for regular songs).
-    pub type_bonus_rate: i64,
-    /// Extra tag bonus rate of the song (0 for regular songs).
-    pub tag_bonus_rate: i64,
 }
 
 /// Per-slot player bonuses.
@@ -261,16 +257,12 @@ impl PowerCalculator {
         if let Some(mu) = music {
             let (mt, st) = (m.music_type, mu.music_type);
             if mt == MUSIC_TYPE_ALL || st == MUSIC_TYPE_ALL || mt == st {
-                pct_mtype = CardPower::bp_single(
-                    self.music_type_base.wrapping_add(rank_type_rate).wrapping_add(mu.type_bonus_rate),
-                );
+                pct_mtype = CardPower::bp_single(self.music_type_base.wrapping_add(rank_type_rate));
             }
             if let (Some(mtags), Some(stags)) = (m.best_music_tag_ids, mu.best_music_tag_ids)
                 && mtags.iter().any(|a| stags.contains(a))
             {
-                pct_mtag = CardPower::bp_single(
-                    self.music_tag_base.wrapping_add(rank_tag_rate).wrapping_add(mu.tag_bonus_rate),
-                );
+                pct_mtag = CardPower::bp_single(self.music_tag_base.wrapping_add(rank_tag_rate));
             }
         }
         let mtype = b.mul(pct_mtype).to_floor();

@@ -186,14 +186,17 @@ fn network_battle_arena_bounds_match_exhaustive_with_room_payoffs() {
     let synth = synthetic_master(6, 1, 6);
     let data = DeckData::from_json(&data_document(&synth, 6, 1, 6).to_string()).unwrap();
     let roster = Roster::from_json(&roster_document(6, 1, 6).to_string()).unwrap();
-    for (mode, id) in [("battle", 10), ("arena", 80)] {
+    for mode in ["battle", "arena"] {
         for room in [
             MultiplayerScorePolicy::SameScore { players: 5 },
             MultiplayerScorePolicy::FixedOthersAverage { players: 3, score: 150_000 },
         ] {
             for metric in [json!({"kind":"score"}), json!({"kind":"clientEventPoints","eventId":EVENT_ID})] {
                 let mut wire = joint_request_json(mode, true, metric.clone());
-                wire["scenario"]["musicId"] = json!(id);
+                wire["scenario"]["musicId"] = json!(10);
+                if mode == "arena" {
+                    wire["scenario"]["arenaLeagueRegulationId"] = json!(80);
+                }
                 wire["networkConfirmations"] = json!(
                     (0..3).map(|range| json!({"frame":0,"range":range,"rank":1,"percent":10})).collect::<Vec<_>>()
                 );
@@ -942,7 +945,8 @@ fn pt_incumbent_regime_removes_only_strictly_inferior_members() {
 fn joint_search_falls_back_for_wrapping_pt_and_explicit_clocks() {
     use ournotes_search::{engine, search::Completion, types::Strategy};
     let mut synth = synthetic_master(5, 1, 5);
-    set_column(&mut synth, "MasterLiveEventPoint", &mut |row| row["_value"] = json!(1_000_000_000));
+    // In 1.3.1 ApplyEventBonus uses 64-bit intermediate products; use a value that overflows Int64.
+    set_column(&mut synth, "MasterLiveEventPoint", &mut |row| row["_value"] = json!(i64::MAX / 100));
     let data = DeckData::from_json(&data_document(&synth, 5, 1, 5).to_string()).unwrap();
     let roster = Roster::from_json(&roster_document(5, 1, 5).to_string()).unwrap();
     let mut req = joint_request("free", false, json!({"kind":"clientEventPoints","eventId":EVENT_ID}));
@@ -1106,9 +1110,9 @@ fn synthetic_master(members: i64, snaps: i64, characters: i64) -> Synth {
     );
     replace_table(
         &mut s,
-        "MasterArenaMusic",
+        "MasterArenaLeagueRegulation",
         json!([{
-            "_id":80,"_liveMusicId":10,"_liveMusicType":5,
+            "_id":80,"_leagueId":1,"_liveMusicType":5,
             "_gekisouMission1":3,"_gekisouMission2":1,"_gekisouMission3":3
         }]),
     );
@@ -2378,13 +2382,14 @@ fn export_account_transport_corpus() {
         let challenge = scene == "challenge" || scene == "challengeSkip";
         let gekisou = matches!(scene, "mission" | "battle" | "arena");
         let mut goal = json!({"kind":kind,"difficulty":"expert"});
-        goal[if scene == "arena" {
-            "arenaMusicId"
+        if scene == "arena" {
+            goal["musicId"] = json!(10);
+            goal["arenaLeagueRegulationId"] = json!(scene_id);
         } else if challenge {
-            "challengeMusicId"
+            goal["challengeMusicId"] = json!(scene_id);
         } else {
-            "musicId"
-        }] = json!(scene_id);
+            goal["musicId"] = json!(scene_id);
+        }
         if matches!(scene, "battle" | "arena") {
             goal["rank"] = json!(1);
         }
@@ -2412,7 +2417,7 @@ fn export_account_transport_corpus() {
                 let mut stream = if gekisou {
                     let scenario = match scene {
                         "battle" => Scenario::Battle(10),
-                        "arena" => Scenario::Arena(80),
+                        "arena" => Scenario::Arena { live_music_id: 10, regulation_id: 80 },
                         _ => Scenario::Mission(10),
                     };
                     let setup = scenario.resolve(&data.master).unwrap().gekisou_setup(&dc.fevers);
@@ -2447,7 +2452,7 @@ fn export_account_transport_corpus() {
                 }
             }
             coverage.push(json!({"name":name,"scene":scene,"metric":metric,"scope":"synthetic",
-                "arenaSource":if scene=="arena" {Some("synthetic MasterArenaMusic row 80; not an actual published Arena domain")} else {None}}));
+                "arenaSource":if scene=="arena" {Some("synthetic MasterArenaLeagueRegulation row 80; not an actual published Arena domain")} else {None}}));
             requests.push((name, request));
         }
     }

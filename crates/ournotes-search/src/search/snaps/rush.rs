@@ -158,8 +158,8 @@ impl RushSpec {
             let end = if self.trigger_type == 2 {
                 // Untimed sustained effects have at most one active updater and
                 // must end at the first open-gate frame where Rush is certainly
-                // false. Conditions/releases can only remove activity earlier.
-                next_false[f].map_or(i64::MAX, |i| g.times[i] as i64)
+                // false (in 1.3.1, 7021 OverrideEndTimeMs can be `r.end + 1`).
+                next_false[f].map_or(i64::MAX, |i| g.end_time_at(i))
             } else {
                 // A release checker skips the first elapsed-time check, so its timed end is first tested two
                 // frames after the start.
@@ -169,8 +169,8 @@ impl RushSpec {
                     release_frame_end(&g.times, g.times[f], f, self.act)
                 };
                 if self.release != 0 && self.released_on_complete {
-                    // Release is first queried in the second frame after start.
-                    timed.min(g.completion_from(f + 2).map_or(i64::MAX, |i| g.times[i] as i64))
+                    // Release is first queried in the second frame after start; in 1.3.1 7013 release fires on RS_END.
+                    timed.min(g.end_from(f + 2).map_or(i64::MAX, |i| g.end_time_at(i)))
                 } else {
                     timed
                 }
@@ -272,11 +272,12 @@ mod tests {
             gate: [vec![false; nf], gate, vec![false; nf]],
             current: vec![None; nf],
             start: Vec::new(),
+            range_end: vec![false; nf],
             complete: vec![false; nf],
             ranges: Vec::new(),
             states: vec![Vec::new(); nf],
             wlo: vec![-1000; nf],
-            next_complete: vec![None; nf + 3],
+            next_end: vec![None; nf + 3],
             ent: Vec::new(),
             combo_triggers: None,
         })

@@ -73,10 +73,14 @@ fn snapshot_difference_cancels_notes_that_no_later_query_executed_again() {
 
 #[test]
 fn recorder_refuses_hidden_random_checks() {
-    let condition =
-        Checker::And { items: vec![Checker::Fixed(false), Checker::Probability(0.25)], resettable: vec![false, false] };
+    let condition = Checker::And {
+        items: vec![Checker::Fixed(false), Checker::Probability(0.25)],
+        resettable: vec![false, false],
+        override_ms: None,
+        override_end_ms: None,
+    };
     assert!(!deterministic(&condition));
-    assert!(!deterministic(&Checker::LuckRushPlaying(false)));
+    assert!(!deterministic(&Checker::LuckRushPlaying { rush: false, override_end_ms: None }));
     assert!(deterministic(&Checker::LifeAtLeast(Some(700))));
 }
 

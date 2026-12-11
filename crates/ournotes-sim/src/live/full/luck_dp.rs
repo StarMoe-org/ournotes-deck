@@ -84,9 +84,9 @@ pub struct LuckDpCertifiedResult {
     pub steps: std::sync::Arc<[(i32, [ProbabilityMass; 4])]>,
     /// For each play frame that judges notes, the joint probabilities, in the order of [`Self::steps`], of what
     /// those notes read when a score query of that same frame runs before the frame's lottery: a note before the
-    /// frame's time, a note at the frame's time after the frame's skill boundary, and a note at the frame's time
-    /// before it.
-    pub frame_queries: std::sync::Arc<[(i32, [[ProbabilityMass; 4]; 3])]>,
+    /// frame's time and probe filing, a note at the frame's time at or after the probe filing, a note at the frame's
+    /// time before the probe filing, and a note before the frame's time at or after an earlier `S_END` probe filing.
+    pub frame_queries: std::sync::Arc<[(i32, [[ProbabilityMass; 4]; 4])]>,
     /// All supported score probes use the same 7021 predicate; this identifies the shapes with a holder.
     pub probes: Vec<bool>,
     /// The expected number of play frames whose skill boundary turns the direct-probe class on. A frame counts in

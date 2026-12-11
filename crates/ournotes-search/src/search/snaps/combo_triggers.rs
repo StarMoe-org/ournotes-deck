@@ -96,19 +96,41 @@ impl ComboTriggers {
         self.by_threshold.get(&threshold)?.get(frame).map(Option::is_some)
     }
 
-    /// Only a sole positive checker guarantees the group's override comes from
-    /// this 7005. Compound triggers carry no override (`frame_timed`); a negative one keeps the original timestamp
-    /// envelope.
+    /// In 1.3.1 `AndConditionChecker` propagates the maximum `OverrideTimeMs` of its positive leaves
+    /// (`CaptureOverrideTimeMs`), so every set containing a positive 7005 triggers no earlier than that 7005's lower
+    /// bound (which already includes the frame-time fallback). Across OR sets, take the minimum over sets that can
+    /// hold in `frame`.
     pub(super) fn trigger_time(&self, env: &Env, group: i64, frame: usize) -> Option<i64> {
         let sets = env.sets.get(&group)?;
-        if sets.len() != 1 || sets[0].len() != 1 {
-            return None;
+        let mut lower: Option<i64> = None;
+        for s in sets {
+            let mut set_lower: Option<i64> = None;
+            let mut has_non_zero = false;
+            for &cid in s.iter() {
+                let c = env.master.skill_condition(cid)?;
+                if c.condition_type == 0 {
+                    continue;
+                }
+                has_non_zero = true;
+                if c.condition_type == 7005 && c.is_positive {
+                    let t = self.by_threshold.get(c.condition_values.first()?)?.get(frame).copied().flatten();
+                    match t {
+                        Some(lo) => set_lower = Some(set_lower.map_or(lo, |cur| cur.max(lo))),
+                        None => {
+                            // This 7005 cannot hold in `frame`, so this AND set cannot hold.
+                            set_lower = None;
+                            has_non_zero = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if has_non_zero {
+                let lo = set_lower?;
+                lower = Some(lower.map_or(lo, |cur| cur.min(lo)));
+            }
         }
-        let c = env.master.skill_condition(sets[0][0])?;
-        if c.condition_type != 7005 || !c.is_positive {
-            return None;
-        }
-        self.by_threshold.get(c.condition_values.first()?)?.get(frame).copied().flatten()
+        lower
     }
 }
 
@@ -240,7 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn compiled_7005_window_moves_past_range_start_and_a_compound_group_starts_at_its_frame() {
+    fn compiled_7005_window_moves_past_range_start_including_1_3_1_compound_and() {
         let master = Master::from_json_tables(|name| match name {
             "MasterSkillCondition" => Some(
                 r#"{"_allData":[
@@ -264,6 +286,7 @@ mod tests {
                 mission: MISSION_COMBO,
                 pct: 0,
                 f_start: Some(0),
+                f_end: None,
                 f_complete: None,
                 f_finish: None,
             }],
@@ -298,9 +321,9 @@ mod tests {
         let window = gk_row_timing(&env, &direct);
         assert_eq!(window.starts, [3, 4]);
         assert_eq!(window.win, [(61, i64::MAX, 1.0)]);
-        // an AND reports no override: the same start frames trigger at their frame times
+        // In 1.3.1, CaptureOverrideTimeMs propagates 7005's override through AND [7005, 5000].
         direct.trigger = 2;
-        assert_eq!(gk_row_timing(&env, &direct).win, [(120, i64::MAX, 1.0)]);
+        assert_eq!(gk_row_timing(&env, &direct).win, [(61, i64::MAX, 1.0)]);
     }
 
     #[test]

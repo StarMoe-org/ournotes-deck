@@ -120,7 +120,7 @@ pub(super) fn rank_cuts(
 ) -> Result<Vec<i64>, Error> {
     // An i64 exclusive end also represents the integer just after i32::MAX.
     let mut cuts = vec![i64::from(support.0), i64::from(support.1) + 1];
-    let multiplayer = matches!(context.scenario, Scenario::Battle(_) | Scenario::Arena(_));
+    let multiplayer = matches!(context.scenario, Scenario::Battle(_) | Scenario::Arena { .. });
     let room = if multiplayer {
         if let Some(policy) = &input.multiplayer_score_policy {
             let slope = match *policy {
@@ -235,7 +235,11 @@ mod tests {
                 {"_id":70,"_eventId":7,"_liveMusicId":10,"_musicType":1}
             ]),
         );
-        replace_table(&mut data, "MasterArenaMusic", json!([{"_id":80,"_liveMusicId":10,"_liveMusicType":1}]));
+        replace_table(
+            &mut data,
+            "MasterArenaLeagueRegulation",
+            json!([{"_id":80,"_leagueId":1,"_liveMusicType":1}]),
+        );
         replace_table(
             &mut data,
             "MasterEvent",
@@ -456,7 +460,7 @@ mod tests {
             [json!({"kind":"sameScore","players":2}), json!({"kind":"fixedOthersAverage","players":3,"score":7})]
         {
             let input = input(json!({"multiplayerScorePolicy":policy}));
-            for scenario in [Scenario::Battle(10), Scenario::Arena(80)] {
+            for scenario in [Scenario::Battle(10), Scenario::Arena { live_music_id: 10, regulation_id: 80 }] {
                 invoke(&data, scenario, &input, &Metric::ClientEventPoints { event_id: 7 }, (-30, 70), true).unwrap();
                 invoke(&data, scenario, &input, &Metric::ClientChallengePoints { event_id: 7 }, (-30, 70), true)
                     .unwrap();
@@ -517,7 +521,7 @@ mod tests {
                 "otherPlayers":[{"finalScore":10,"disconnected":true},{"finalScore":-3,"disconnected":false}]});
             invoke(
                 &data,
-                Scenario::Arena(80),
+                Scenario::Arena { live_music_id: 10, regulation_id: 80 },
                 &input(json!({"multiplayerResultPanel":panel})),
                 &metric,
                 (-30, 80),
@@ -600,7 +604,7 @@ mod tests {
                 assert_eq!(lookup(&map, score), value);
             }
         }
-        for scenario in [Scenario::Battle(10), Scenario::Arena(80)] {
+        for scenario in [Scenario::Battle(10), Scenario::Arena { live_music_id: 10, regulation_id: 80 }] {
             for adapter in [
                 json!({"multiplayerScorePolicy":{"kind":"sameScore","players":2}}),
                 json!({"multiplayerScorePolicy":{"kind":"fixedOthersAverage","players":3,"score":7}}),
@@ -663,7 +667,7 @@ mod tests {
         set_column(&mut data, "MasterLiveEventPoint", &mut |row| {
             row["_value"] = json!(i64::from(i32::MAX));
         });
-        // Native value*10000 wraps before division even with no deck bonus. Preserve that signed payoff.
+        // 1.3.1 ApplyEventBonus computes in 64-bit and saturates at i32::MAX (no 32-bit negative wrap).
         let map = invoke(
             &data,
             Scenario::Free(10),
@@ -673,6 +677,6 @@ mod tests {
             true,
         )
         .unwrap();
-        assert_eq!(lookup(&map, 0), -1);
+        assert_eq!(lookup(&map, 0), i128::from(i32::MAX));
     }
 }

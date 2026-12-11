@@ -35,7 +35,7 @@ assert.equal(capabilities.eventMusicRanking.metric, 'score');
 assert.equal(capabilities.luckMissions, true);
 assert.equal(capabilities.support.freeLive.scoreAndLife, 'proven');
 assert.equal(capabilities.scoreAndLife.requiresCompleteJudgementStream, true);
-assert.equal(capabilities.skip.musicIdOrChallengeMusicId, true);
+assert.equal(capabilities.skip.musicIdOrChallengeMusicIdOrTryMusicId, true);
 const privateValues = ['PRIVATE_NAME_SENTINEL', '9007199254740993', '9223372036854775806',
   '9007199254740992', '9223372036854776000', '"_name"', '"_accountid"', '"_profileId"'];
 const assertPrivate = raw => {

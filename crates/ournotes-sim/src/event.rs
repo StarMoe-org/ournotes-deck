@@ -10,7 +10,7 @@ use crate::master::{EventEffectRow, Master};
 use crate::num::floor_to_i32;
 
 mod skip_rank;
-pub use skip_rank::{SkipResultRank, skip_result_rank};
+pub use skip_rank::{SkipResultRank, resolve_skip_score_rank, skip_result_rank};
 
 /// Event bonus kinds.
 pub const EVENT_POINT: i64 = 0;
@@ -314,20 +314,78 @@ pub fn music_score_challenge_point(master: &Master, rank: i64) -> Option<i64> {
     master.live_challenge_points.iter().find(|r| r.score_rank == rank).map(|r| r.value)
 }
 
-/// Event points of one live for one event: `((bonus + 10000) * rate * value) / 10000` with 32-bit wrapping
-/// products and truncating division.
+/// Unified 1.3.1 event bonus calculation (`LiveItemRewardService.ApplyEventBonus`):
+/// `min(((long)(bonus + 10000) * amount * rate) / 10000 + extra, i32::MAX)`.
+pub fn apply_event_bonus(amount: i64, bonus_10000: i32, rate: i64, extra: i32) -> i32 {
+    let scaled = i64::from(bonus_10000.wrapping_add(10000)).wrapping_mul(amount).wrapping_mul(rate) / 10000;
+    scaled.wrapping_add(i64::from(extra)).min(i64::from(i32::MAX)) as i32
+}
+
+/// 1.3.1 `LiveResultSaver.ComputeEventPointGain`: applies `ApplyEventBonus` then adds `ranking_point + try_point` flat.
+pub fn compute_event_point_gain(
+    score_rank_point: i64,
+    bonus_10000: i32,
+    event_point_rate: i64,
+    ranking_point: i32,
+    try_point: i32,
+) -> i32 {
+    apply_event_bonus(score_rank_point, bonus_10000, event_point_rate, try_point.wrapping_add(ranking_point))
+}
+
+/// Event points of one live for one event (1.3.1 64-bit saturated `ApplyEventBonus`).
 pub fn live_event_point(bonus_10000: i32, event_point_rate: i64, value: i64) -> i32 {
-    bonus_10000.wrapping_add(10000).wrapping_mul(event_point_rate as i32).wrapping_mul(value as i32) / 10000
+    apply_event_bonus(value, bonus_10000, event_point_rate, 0)
 }
 
-/// Event points of a challenge live: `(value * rate * (bonus + 10000)) / 10000` (32-bit).
+/// Event points of a challenge live (1.3.1 64-bit saturated `ApplyEventBonus`).
 pub fn challenge_live_event_point_count(bonus_10000: i32, event_point_rate: i64, value: i64) -> i32 {
-    (value as i32).wrapping_mul(event_point_rate as i32).wrapping_mul(bonus_10000.wrapping_add(10000)) / 10000
+    apply_event_bonus(value, bonus_10000, event_point_rate, 0)
 }
 
-/// Event item amount: `(count * (bonus + 10000) * rate) / 10000` (32-bit).
+/// Event item amount (1.3.1 64-bit saturated `ApplyEventBonus`).
 pub fn event_item_amount(resource_count: i64, item_bonus_10000: i32, reward_rate: i64) -> i32 {
-    (resource_count as i32).wrapping_mul(item_bonus_10000.wrapping_add(10000)).wrapping_mul(reward_rate as i32) / 10000
+    apply_event_bonus(resource_count, item_bonus_10000, reward_rate, 0)
+}
+
+/// Song attributes evaluated against a 1.3.1 `MasterTryMission` (`TryMissionMusicCondition.Matches`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TryMissionMusicTarget<'a> {
+    pub band_ids: &'a [i64],
+    pub music_type: i64,
+    pub is_try_music: bool,
+    pub difficulty: i64,
+    pub music_level: i64,
+}
+
+/// Client 1.3.1 `TryMissionMusicCondition.MatchesMusicType(required, actual)`.
+pub fn try_mission_matches_music_type(required: i64, actual: i64) -> bool {
+    if required == 0 {
+        return true;
+    }
+    if required == crate::calc::MUSIC_TYPE_ALL {
+        return false;
+    }
+    actual == crate::calc::MUSIC_TYPE_ALL || required == actual
+}
+
+/// Client 1.3.1 `TryMissionMusicCondition.Matches` / `MasterTryMission.IsTargetMusic`.
+pub fn try_mission_matches_music(row: &crate::master::TryMissionRow, target: &TryMissionMusicTarget<'_>) -> bool {
+    if row.band_id != 0 && !target.band_ids.contains(&row.band_id) {
+        return false;
+    }
+    if !try_mission_matches_music_type(row.live_music_type, target.music_type) {
+        return false;
+    }
+    if row.is_try_music_only && !target.is_try_music {
+        return false;
+    }
+    if row.use_music_difficulty && target.difficulty < row.music_difficulty {
+        return false;
+    }
+    if row.music_level != 0 && target.music_level < row.music_level {
+        return false;
+    }
+    true
 }
 
 /// Adds points to an event counter (0 adds nothing).
@@ -346,6 +404,39 @@ pub struct LocalEvent {
     pub added: Vec<i32>,
 }
 
+/// The event part of a normal or Try live's result: for each held event (in order) the event points of the rank
+/// (plus any flat `extra_for(event_id)` such as Try / Gekisou ranking PT), then the challenge points.
+pub fn consume_live_boost_events_with_extra(
+    master: &Master,
+    holding_event_ids: &[i64],
+    local: &mut [LocalEvent],
+    members: &[Option<&EventMember>],
+    snaps: Option<&[Option<&EventSnap>]>,
+    score_rank: i64,
+    consumed: i64,
+    extra_for: impl Fn(i64) -> i32,
+) -> Result<Vec<(i64, i32)>, Error> {
+    let rate = boost_bonus(master, consumed)?[4];
+    let mut out = Vec::new();
+    for &eid in holding_event_ids {
+        let li =
+            local.iter().position(|l| l.event_id == eid).ok_or_else(|| Error::Game(format!("no local event {eid}")))?;
+        let ev = master.event(eid).ok_or_else(|| Error::Master(format!("unknown event {eid}")))?;
+        let row = music_score_event_point(master, ev.live_event_point_group, score_rank);
+        let bonus = event_point_bonus_10000(&[event_effects(master, eid)], members, snaps)?;
+        let value = row.ok_or_else(|| Error::Game(format!("no event point row for event {eid} rank {score_rank}")))?;
+        let p = apply_event_bonus(value, bonus, rate, extra_for(eid));
+        let l = &mut local[li];
+        l.added.push(p);
+        l.points = add_event_point_count(l.points, p);
+        out.push((eid, p));
+        let ch = music_score_challenge_point(master, score_rank)
+            .ok_or_else(|| Error::Game(format!("no challenge point row for rank {score_rank}")))?;
+        l.challenge_points = l.challenge_points.wrapping_add((ch as i32).wrapping_mul(rate as i32));
+    }
+    Ok(out)
+}
+
 /// The event part of a normal live's result: for each held event (in order) the event points of the rank, then the
 /// challenge points. Returns the points added per event.
 pub fn consume_live_boost_events(
@@ -357,25 +448,7 @@ pub fn consume_live_boost_events(
     score_rank: i64,
     consumed: i64,
 ) -> Result<Vec<(i64, i32)>, Error> {
-    let rate = boost_bonus(master, consumed)?[4];
-    let mut out = Vec::new();
-    for &eid in holding_event_ids {
-        let li =
-            local.iter().position(|l| l.event_id == eid).ok_or_else(|| Error::Game(format!("no local event {eid}")))?;
-        let ev = master.event(eid).ok_or_else(|| Error::Master(format!("unknown event {eid}")))?;
-        let row = music_score_event_point(master, ev.live_event_point_group, score_rank);
-        let bonus = event_point_bonus_10000(&[event_effects(master, eid)], members, snaps)?;
-        let value = row.ok_or_else(|| Error::Game(format!("no event point row for event {eid} rank {score_rank}")))?;
-        let p = live_event_point(bonus, rate, value);
-        let l = &mut local[li];
-        l.added.push(p);
-        l.points = add_event_point_count(l.points, p);
-        out.push((eid, p));
-        let ch = music_score_challenge_point(master, score_rank)
-            .ok_or_else(|| Error::Game(format!("no challenge point row for rank {score_rank}")))?;
-        l.challenge_points = l.challenge_points.wrapping_add((ch as i32).wrapping_mul(rate as i32));
-    }
-    Ok(out)
+    consume_live_boost_events_with_extra(master, holding_event_ids, local, members, snaps, score_rank, consumed, |_| 0)
 }
 
 /// The event-point part of a challenge live's result; `None` when the event has no row for the rank.
@@ -532,7 +605,7 @@ pub fn apply_skip_event_counters(
             continue;
         };
         let bonus = event_point_bonus_10000(&[event_effects(master, eid)], members, snaps)?;
-        let p = (value as i32).wrapping_mul(bonus.wrapping_add(10000)).wrapping_mul(event_point_rate) / 10000;
+        let p = apply_event_bonus(value, bonus, i64::from(event_point_rate), 0);
         let l = &mut local[li];
         l.added.push(p);
         l.points = add_event_point_count(l.points, p);
@@ -547,13 +620,21 @@ pub fn apply_skip_event_counters(
 }
 
 /// Distinct result pipelines. Battle and Arena use NormalPlayed, with their resolved total score rank.
+/// TryPlayed / TrySkip use the normal live-boost table; TryPlayed additionally flat-adds `extra_event_point`
+/// (server-awarded Try mission PT + Gekisou ranking PT) to the Try event via `ComputeEventPointGain`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields)]
 pub enum EventResultRoute {
     NormalPlayed,
     ChallengePlayed { event_id: i64 },
+    TryPlayed { event_id: i64 },
     NormalSkip,
     ChallengeSkip { event_id: i64 },
+    TrySkip { event_id: i64 },
+}
+
+fn is_zero_i32(v: &i32) -> bool {
+    *v == 0
 }
 
 /// Frozen input to one counter preview. Power events have a separate snapshot.
@@ -565,6 +646,10 @@ pub struct EventPointRequest {
     pub holding_event_ids: Vec<i64>,
     pub consumed_count: i32,
     pub local_events: Vec<LocalEvent>,
+    /// Flat post-bonus event PT (e.g. server-awarded Try mission PT / Gekisou ranking PT) added via
+    /// `LiveResultSaver.ComputeEventPointGain`. Defaults to 0.
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub extra_event_point: i32,
 }
 
 /// Client counters only, never a claim about server-awarded inventory or claim acceptance.
@@ -602,7 +687,7 @@ pub fn preview_client_event_points(
     let mut missing_point_rows = Vec::new();
     let consumed = request.consumed_count;
     let points = match request.route {
-        EventResultRoute::NormalPlayed => consume_live_boost_events(
+        EventResultRoute::NormalPlayed => consume_live_boost_events_with_extra(
             master,
             &request.holding_event_ids,
             &mut local,
@@ -610,6 +695,17 @@ pub fn preview_client_event_points(
             snaps,
             score_rank,
             i64::from(consumed),
+            |_| request.extra_event_point,
+        )?,
+        EventResultRoute::TryPlayed { event_id } => consume_live_boost_events_with_extra(
+            master,
+            &request.holding_event_ids,
+            &mut local,
+            members,
+            snaps,
+            score_rank,
+            i64::from(consumed),
+            |eid| if eid == event_id { request.extra_event_point } else { 0 },
         )?,
         EventResultRoute::ChallengePlayed { event_id } => {
             let l = local
@@ -624,7 +720,9 @@ pub fn preview_client_event_points(
                 }
             }
         }
-        route @ (EventResultRoute::NormalSkip | EventResultRoute::ChallengeSkip { .. }) => {
+        route @ (EventResultRoute::NormalSkip
+        | EventResultRoute::ChallengeSkip { .. }
+        | EventResultRoute::TrySkip { .. }) => {
             let (rate, mode) = if let EventResultRoute::ChallengeSkip { event_id } = route {
                 let l = local
                     .iter_mut()
@@ -647,7 +745,13 @@ pub fn preview_client_event_points(
             out.points
         }
     };
-    let challenge_points = if matches!(request.route, EventResultRoute::NormalPlayed | EventResultRoute::NormalSkip) {
+    let challenge_points = if matches!(
+        request.route,
+        EventResultRoute::NormalPlayed
+            | EventResultRoute::TryPlayed { .. }
+            | EventResultRoute::NormalSkip
+            | EventResultRoute::TrySkip { .. }
+    ) {
         local
             .iter()
             .map(|row| {
@@ -726,7 +830,12 @@ pub fn preview_client_event_items(
         let bonus_for = || -> Result<i32, Error> {
             let has_local = request.local_event_ids.contains(&choice.event_id);
             let bonus = if !has_local {
-                if matches!(request.route, EventResultRoute::NormalSkip | EventResultRoute::ChallengeSkip { .. }) {
+                if matches!(
+                    request.route,
+                    EventResultRoute::NormalSkip
+                        | EventResultRoute::ChallengeSkip { .. }
+                        | EventResultRoute::TrySkip { .. }
+                ) {
                     return Err(Error::Game(format!("no local event {} for skip item reward", choice.event_id)));
                 }
                 0
@@ -743,10 +852,10 @@ pub fn preview_client_event_items(
             };
             Ok(bonus)
         };
-        let early_bonus =
-            if matches!(request.route, EventResultRoute::NormalPlayed) { Some(bonus_for()?) } else { None };
+        let is_boost_played = matches!(request.route, EventResultRoute::NormalPlayed | EventResultRoute::TryPlayed { .. });
+        let early_bonus = if is_boost_played { Some(bonus_for()?) } else { None };
         let Some(row) = rows.iter().find(|r| r.id == choice.reward_id) else {
-            if matches!(request.route, EventResultRoute::NormalPlayed) {
+            if is_boost_played {
                 return Err(Error::Master(format!("unknown normal event reward {}", choice.reward_id)));
             }
             out.missing_reward_ids.push(choice.reward_id);
@@ -794,7 +903,10 @@ pub fn ranked_event_reward<'m>(
             }
             true
         }
-        EventResultRoute::NormalPlayed | EventResultRoute::NormalSkip => false,
+        EventResultRoute::NormalPlayed
+        | EventResultRoute::TryPlayed { .. }
+        | EventResultRoute::NormalSkip
+        | EventResultRoute::TrySkip { .. } => false,
     };
     let group = if challenge { event.challenge_live_event_reward_group } else { event.live_event_reward_group };
     if group <= 0 {

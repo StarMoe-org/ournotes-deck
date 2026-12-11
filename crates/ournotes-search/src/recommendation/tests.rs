@@ -216,7 +216,10 @@ fn capabilities_report_missing_domains_without_calling_them_complete() {
     assert_eq!(value["luckGreatConversions"], false);
     assert_eq!(value["requestFormat"], REQUEST_FORMAT);
     assert_eq!(value["support"]["freeLive"]["scoreAndLife"], "proven");
+    assert_eq!(value["support"]["tryLive"]["score"], "proven");
+    assert_eq!(value["support"]["tryLive"]["challengePoints"], "proven");
     assert_eq!(value["scoreAndLife"]["requiresCompleteJudgementStream"], true);
-    assert_eq!(value["skip"]["musicIdOrChallengeMusicId"], true);
-    assert_eq!(value["eventIds"]["skip"], "challengeMusicId");
+    assert_eq!(value["skip"]["musicIdOrChallengeMusicIdOrTryMusicId"], true);
+    assert_eq!(value["eventIds"]["skip"], json!(["challengeMusicId", "tryMusicId"]));
+    assert_eq!(value["eventIds"]["tryLive"], true);
 }

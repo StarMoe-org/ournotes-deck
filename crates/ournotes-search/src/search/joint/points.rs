@@ -38,7 +38,7 @@ impl JointBounds {
                     .iter()
                     .map(|&(score, multiplier)| {
                         best = best.max(multiplier);
-                        (i128::from(score), Step::Points(best))
+                        (i128::from(score), Step::Points { multiplier: best, extra: pt.extra })
                     })
                     .collect()
             }

@@ -3,7 +3,7 @@
 //! A [`CardPower`] holds performance, technique and visual as 64-bit "BP" values: one stat point is 10 000 BP, and a
 //! percentage uses 10 000 BP = 100 %. Arithmetic wraps at 64 bits.
 
-use crate::num::{floor_to_i32, floor_to_i32_f64};
+use crate::num::floor_to_i32_f64;
 
 /// BP per stat point.
 pub const BP_UNIT: i64 = 10_000;
@@ -88,12 +88,13 @@ impl CardPower {
         }
     }
 
-    /// Rounds each stat down to whole points through binary32: `floor((float)bp / 10000f) * 10000`.
+    /// Rounds each stat down to whole points using exact 64-bit integer floor division
+    /// (client 1.3.1 `CardPower.ToFloor` / `FloorBPToInt`).
     #[inline]
     pub fn to_floor(self) -> CardPower {
         #[inline]
         fn one(bp: i64) -> i64 {
-            (floor_to_i32(bp as f32 / BP_UNIT as f32) as i64).wrapping_mul(BP_UNIT)
+            bp.div_euclid(BP_UNIT).wrapping_mul(BP_UNIT)
         }
         CardPower { performance: one(self.performance), technique: one(self.technique), visual: one(self.visual) }
     }
@@ -140,9 +141,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn to_floor_goes_through_binary32() {
-        // 99 999 999 BP rounds to 1.0e8 in binary32 before the division.
-        assert_eq!(CardPower::bp_single(99_999_999).to_floor(), CardPower::bp_single(100_000_000));
+    fn to_floor_uses_exact_int64_floor() {
+        // 1.3.1 CardPower::FloorBPToInt uses exact int64 floor division instead of binary32.
+        assert_eq!(CardPower::bp_single(99_999_999).to_floor(), CardPower::bp_single(99_990_000));
+        assert_eq!(CardPower::bp_single(326_970_000).to_floor(), CardPower::bp_single(326_970_000));
+        assert_eq!(CardPower::bp_single(70_689_996).to_floor(), CardPower::bp_single(70_680_000));
+        assert_eq!(CardPower::bp_single(-1).to_floor(), CardPower::bp_single(-10_000));
         assert_eq!(CardPower::bp_single(-12_345).to_floor(), CardPower::bp_single(-20_000));
     }
 

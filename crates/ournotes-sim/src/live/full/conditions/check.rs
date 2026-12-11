@@ -60,12 +60,22 @@ impl Checker {
                 }
                 Ok((false, 0))
             }
-            Checker::And { items, resettable } => {
+            Checker::And { items, resettable, override_ms, override_end_ms } => {
+                *override_ms = None;
+                *override_end_ms = None;
                 let mut hit = 0i64;
                 for i in 0..items.len() {
                     let (ok, h) = items[i].check(ctx)?;
                     hit = hit.max(h);
-                    if !ok {
+                    if ok {
+                        if let Some(t) = items[i].override_time() {
+                            *override_ms = Some(override_ms.map_or(t, |old| old.max(t)));
+                        }
+                    } else {
+                        if let Some(t) = items[i].override_end_time() {
+                            *override_end_ms = Some(override_end_ms.map_or(t, |old| old.max(t)));
+                        }
+                        *override_ms = None;
                         if !resettable[i] {
                             for (c, &r) in items.iter_mut().zip(resettable.iter()) {
                                 if r {
@@ -76,17 +86,28 @@ impl Checker {
                         return Ok((false, 0));
                     }
                 }
+                *override_end_ms = None;
                 Ok((true, hit))
             }
-            Checker::Or(items) => {
+            Checker::Or { items, override_ms, override_end_ms } => {
+                *override_ms = None;
+                *override_end_ms = None;
                 let mut hit = 0i64;
                 for c in items.iter_mut() {
                     let (ok, h) = c.check(ctx)?;
                     hit = hit.max(h);
                     if ok {
+                        if let Some(t) = c.override_time() {
+                            *override_ms = Some(override_ms.map_or(t, |old| old.max(t)));
+                        }
+                        *override_end_ms = None;
                         return Ok((true, hit));
                     }
+                    if let Some(t) = c.override_end_time() {
+                        *override_end_ms = Some(override_end_ms.map_or(t, |old| old.max(t)));
+                    }
                 }
+                *override_ms = None;
                 Ok((false, 0))
             }
             Checker::Not(inner) => {
@@ -296,49 +317,78 @@ impl Checker {
                 }
                 Ok((false, 0))
             }
-            Checker::RangeComplete => {
-                let c = ctx.ctrl(7013)?;
-                let ok = c.state_updates.iter().any(|&i| c.states[i].state == S_COMPLETE);
-                Ok((ok, ok as i64))
-            }
-            Checker::RangePlaying { missions, active, override_ms } => {
+            Checker::RangeComplete { detect_state, override_ms } => {
                 *override_ms = None;
+                let c = ctx.ctrl(7013)?;
+                if let Some(&idx) = c.state_updates.iter().find(|&&i| c.states[i].state == *detect_state) {
+                    if *detect_state == S_END {
+                        *override_ms = Some(c.ranges[idx].end_ms.wrapping_add(1));
+                    }
+                    return Ok((true, 1));
+                }
+                Ok((false, 0))
+            }
+            Checker::RangePlaying { missions, active, override_ms, override_end_ms } => {
+                *override_ms = None;
+                *override_end_ms = None;
                 let c = ctx.ctrl(7020)?;
-                let mut first = -1i32;
+                let mut first_start = -1i32;
+                let mut max_end = -1i32;
                 for &idx in &c.state_updates {
                     let s = c.states[idx].state;
                     if s == S_START || s == S_PLAYING {
                         if !active.iter().any(|a| a.0 == idx) {
                             active.push((idx, c.ranges[idx].mission));
-                            if first < 0 {
-                                first = c.ranges[idx].start_ms;
+                            if first_start < 0 {
+                                first_start = c.ranges[idx].start_ms;
                             }
+                        }
+                    } else if s == S_END {
+                        let before = active.len();
+                        active.retain(|a| a.0 != idx);
+                        if active.len() != before {
+                            max_end = max_end.max(c.ranges[idx].end_ms);
                         }
                     } else if s == S_COMPLETE || s == S_FINISH {
                         active.retain(|a| a.0 != idx);
                     }
                 }
-                if active.is_empty() {
+                let matched = !active.is_empty()
+                    && (missions.is_empty()
+                        || missions.contains(&M_ALL)
+                        || active.iter().any(|a| missions.contains(&a.1)));
+                if !matched {
+                    if max_end >= 0 {
+                        *override_end_ms = Some(max_end.wrapping_add(1));
+                    }
                     return Ok((false, 0));
                 }
-                if !missions.is_empty() && !missions.contains(&M_ALL) && !active.iter().any(|a| missions.contains(&a.1))
-                {
-                    return Ok((false, 0));
-                }
-                if first >= 0 {
-                    *override_ms = Some(first);
+                if first_start >= 0 {
+                    *override_ms = Some(first_start);
                 }
                 Ok((true, 1))
             }
-            Checker::LuckRushPlaying(rush) => {
+            Checker::LuckRushPlaying { rush, override_end_ms } => {
+                *override_end_ms = None;
                 let c = ctx.ctrl(7021)?;
                 let idx = c.current_playing_index;
-                if idx >= 0 && c.ranges[idx as usize].mission == M_LUCK {
+                if idx >= 0
+                    && c.ranges[idx as usize].mission == M_LUCK
+                    && matches!(c.states[idx as usize].state, S_START | S_PLAYING)
+                {
                     *rush = c.luck_weighted || c.states[idx as usize].luck.rush_combo != 0;
                 }
                 for &i in &c.state_updates {
+                    if c.ranges[i].mission != M_LUCK {
+                        continue;
+                    }
                     let s = c.states[i].state;
-                    if c.ranges[i].mission == M_LUCK && (s == S_COMPLETE || s == S_FINISH) {
+                    if s == S_END {
+                        if *rush {
+                            *override_end_ms = Some(c.ranges[i].end_ms.wrapping_add(1));
+                        }
+                        *rush = false;
+                    } else if s == S_COMPLETE || s == S_FINISH {
                         *rush = false;
                     }
                 }

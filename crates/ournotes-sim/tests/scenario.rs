@@ -11,11 +11,15 @@ fn master() -> Master {
             {"_id": 20, "_liveMusicId": 10, "_musicType": 4,
              "_gekisouMission1": 3, "_gekisouMission2": 3, "_gekisouMission3": 3},
             {"_id": 21, "_liveMusicId": 10}, {"_id": 22, "_liveMusicId": 999}],
-        "MasterArenaMusic": [
-            {"_id": 30, "_liveMusicId": 10, "_liveMusicType": 5,
-             "_gekisouMission1": 3, "_gekisouMission2": 0, "_gekisouMission3": 1,
-             "_typeBonusRate": 1200, "_bestMusicTagBonusRate": 3400},
-            {"_id": 31, "_liveMusicId": 10}, {"_id": 32, "_liveMusicId": 999}]
+        "MasterArenaLeagueRegulation": [
+            {"_id": 30, "_leagueId": 1, "_liveMusicType": 5,
+             "_gekisouMission1": 3, "_gekisouMission2": 0, "_gekisouMission3": 1},
+            {"_id": 31, "_leagueId": 1, "_liveMusicType": 99,
+             "_gekisouMission1": 0, "_gekisouMission2": 0, "_gekisouMission3": 0}],
+        "MasterTryMusic": [
+            {"_id": 40, "_eventId": 8, "_liveMusicId": 10, "_liveMusicType": 99},
+            {"_id": 41, "_eventId": 8, "_liveMusicId": 10, "_liveMusicType": 0},
+            {"_id": 42, "_eventId": 8, "_liveMusicId": 999, "_liveMusicType": 1}]
     });
     let texts: Vec<_> =
         tables.as_object().unwrap().iter().map(|(k, v)| (k.clone(), json!({"_allData": v}).to_string())).collect();
@@ -29,51 +33,62 @@ fn ordinary_modes_use_base_music_without_event_parameters() {
         let s = mode.resolve(&m).unwrap();
         assert_eq!(s.live_music_id, 10);
         assert_eq!(s.power_music.music_type, 2);
+        assert_eq!(s.skill_target_music_type, 2);
         assert_eq!(s.gekisou_missions, [1, 2, 3]);
         assert!(!s.calc_event_parameter);
     }
 }
 
 #[test]
-fn challenge_changes_power_but_not_missions() {
+fn challenge_changes_power_and_skill_music_type_but_not_missions() {
     let m = master();
     for (id, ty) in [(20, 4), (21, 2)] {
         let s = Scenario::Challenge(id).resolve(&m).unwrap();
         assert_eq!(s.live_music_id, 10);
         assert_eq!(s.power_music.id, 10);
         assert_eq!(s.power_music.music_type, ty);
+        assert_eq!(s.skill_target_music_type, ty);
         assert_eq!(s.power_music.best_music_tag_ids.as_deref(), Some(&[7, 9][..]));
-        assert_eq!((s.power_music.type_bonus_rate, s.power_music.tag_bonus_rate), (0, 0));
         assert_eq!(s.gekisou_missions, [1, 2, 3]);
         assert!(s.calc_event_parameter);
     }
 }
 
 #[test]
-fn arena_resolves_each_mission_but_keeps_multiplayer_power() {
+fn arena_overrides_missions_and_music_type_from_regulation() {
     let m = master();
-    let s = Scenario::Arena(30).resolve(&m).unwrap();
+    let s = Scenario::Arena { live_music_id: 10, regulation_id: 30 }.resolve(&m).unwrap();
+    assert_eq!(s.live_music_id, 10);
     assert_eq!(s.gekisou_missions, [3, 2, 1]);
-    assert_eq!(s.power_music.music_type, 2);
-    assert_eq!((s.power_music.type_bonus_rate, s.power_music.tag_bonus_rate), (0, 0));
+    assert_eq!(s.power_music.music_type, 5);
+    assert_eq!(s.skill_target_music_type, 5);
     assert!(!s.calc_event_parameter);
     let setup = s.gekisou_setup(&[(100, 200), (300, 400)]);
     assert_eq!(setup.fevers, [(100, 200), (300, 400)]);
     assert_eq!(setup.missions, [3, 2, 1]);
-    assert_eq!(Scenario::Arena(31).resolve(&m).unwrap().gekisou_missions, [1, 2, 3]);
+
+    // Regulation with All (99) overrides music_type to 99 while zero missions fall back to base.
+    let all = Scenario::Arena { live_music_id: 10, regulation_id: 31 }.resolve(&m).unwrap();
+    assert_eq!(all.gekisou_missions, [1, 2, 3]);
+    assert_eq!(all.power_music.music_type, 99);
+    assert_eq!(all.skill_target_music_type, 99);
 }
 
 #[test]
-fn arena_parameter_view_is_distinct_from_live_setup() {
+fn try_overrides_music_type_and_enables_event_parameter() {
     let m = master();
-    let song = SongView::from_arena_row(&m, m.arena_music(30).unwrap()).unwrap();
-    assert_eq!(song.id, 10);
-    assert_eq!(song.music_type, 5);
-    assert_eq!(song.best_music_tag_ids.as_deref(), Some(&[7, 9][..]));
-    assert_eq!((song.type_bonus_rate, song.tag_bonus_rate), (1200, 3400));
-    // Parameter type zero does not inherit the base type on an arena music object.
-    let unset = SongView::from_arena_row(&m, m.arena_music(31).unwrap()).unwrap();
-    assert_eq!(unset.music_type, 0);
+    let s = Scenario::Try(40).resolve(&m).unwrap();
+    assert_eq!(s.live_music_id, 10);
+    assert_eq!(s.power_music.music_type, 99);
+    assert_eq!(s.skill_target_music_type, 99);
+    assert_eq!(s.gekisou_missions, [1, 2, 3]);
+    assert!(s.calc_event_parameter);
+
+    // Unset Try music_type (0) falls back to base music_type.
+    let fallback = Scenario::Try(41).resolve(&m).unwrap();
+    assert_eq!(fallback.power_music.music_type, 2);
+    assert_eq!(fallback.skill_target_music_type, 2);
+    assert_eq!(SongView::from_try_row(&m, m.try_music(40).unwrap()).unwrap().music_type, 99);
 }
 
 #[test]
@@ -85,22 +100,28 @@ fn absent_music_and_broken_references_are_errors() {
         Scenario::Battle(999),
         Scenario::Challenge(999),
         Scenario::Challenge(22),
-        Scenario::Arena(999),
-        Scenario::Arena(32),
+        Scenario::Arena { live_music_id: 999, regulation_id: 30 },
+        Scenario::Arena { live_music_id: 10, regulation_id: 999 },
+        Scenario::Try(999),
+        Scenario::Try(42),
     ] {
         assert!(s.resolve(&m).is_err());
     }
     let empty = Master::from_json_tables(|_| None).unwrap();
     assert!(Scenario::Challenge(20).resolve(&empty).is_err());
-    assert!(Scenario::Arena(30).resolve(&empty).is_err());
+    assert!(Scenario::Arena { live_music_id: 10, regulation_id: 30 }.resolve(&empty).is_err());
+    assert!(Scenario::Try(40).resolve(&empty).is_err());
 }
 
 #[test]
 fn special_music_indexes_reject_duplicate_ids() {
     let mut m = master();
-    m.arena_musics.push(m.arena_musics[0].clone());
+    m.arena_league_regulations.push(m.arena_league_regulations[0].clone());
     assert!(m.reindex().is_err());
     let mut m = master();
     m.challenge_musics.push(m.challenge_musics[0].clone());
+    assert!(m.reindex().is_err());
+    let mut m = master();
+    m.try_musics.push(m.try_musics[0].clone());
     assert!(m.reindex().is_err());
 }

@@ -306,20 +306,12 @@ pub struct SongView {
     pub id: i64,
     pub music_type: i64,
     pub best_music_tag_ids: Option<Vec<i64>>,
-    pub type_bonus_rate: i64,
-    pub tag_bonus_rate: i64,
 }
 
 impl SongView {
-    /// A regular live song (its extra type and tag rates are 0).
+    /// A regular live song.
     pub fn from_row(row: &LiveMusicRow) -> SongView {
-        SongView {
-            id: row.id,
-            music_type: row.music_type,
-            best_music_tag_ids: Some(row.best_music_tag_ids.clone()),
-            type_bonus_rate: 0,
-            tag_bonus_rate: 0,
-        }
+        SongView { id: row.id, music_type: row.music_type, best_music_tag_ids: Some(row.best_music_tag_ids.clone()) }
     }
 
     /// Challenge music uses its own nonzero type, or the base song's type, and the base song's tags.
@@ -334,16 +326,27 @@ impl SongView {
         Ok(music)
     }
 
-    /// Arena music's parameter view. Its type is used literally (including zero), unlike challenge music.
-    /// This is not the base-song parameter view used by the multiplayer live setup.
-    pub fn from_arena_row(master: &Master, row: &crate::master::ArenaMusicRow) -> Result<SongView, Error> {
+    /// 1.3.1 Arena live music (`ArenaLiveMusicData`): overrides music type when the regulation's type is nonzero.
+    pub fn from_arena_regulation(
+        base: &LiveMusicRow,
+        regulation: &crate::master::ArenaLeagueRegulationRow,
+    ) -> SongView {
+        let mut music = Self::from_row(base);
+        if regulation.live_music_type != 0 {
+            music.music_type = regulation.live_music_type;
+        }
+        music
+    }
+
+    /// 1.3.1 Try music (`MasterTryMusic`): overrides music type when nonzero, and keeps the base song's tags.
+    pub fn from_try_row(master: &Master, row: &crate::master::TryMusicRow) -> Result<SongView, Error> {
         let base = master
             .live_music(row.live_music_id)
             .ok_or_else(|| Error::Master(format!("unknown live music {}", row.live_music_id)))?;
         let mut music = Self::from_row(base);
-        music.music_type = row.live_music_type;
-        music.type_bonus_rate = row.type_bonus_rate;
-        music.tag_bonus_rate = row.best_music_tag_bonus_rate;
+        if row.live_music_type != 0 {
+            music.music_type = row.live_music_type;
+        }
         Ok(music)
     }
 
@@ -351,8 +354,6 @@ impl SongView {
         crate::calc::SlotMusic {
             music_type: self.music_type,
             best_music_tag_ids: self.best_music_tag_ids.as_deref(),
-            type_bonus_rate: self.type_bonus_rate,
-            tag_bonus_rate: self.tag_bonus_rate,
         }
     }
 }

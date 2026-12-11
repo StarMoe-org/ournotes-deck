@@ -121,7 +121,7 @@ fn residue_plan(terms: &RankTerms, modulus: u8) -> ResiduePlan {
     for &(read, buckets, coefficient) in &terms.notes {
         let slot = match read {
             ClassRead::Kept(time) => plan.kept.entry(time).or_insert(zero),
-            ClassRead::Query { query_ms, phase } => &mut plan.queries.entry(query_ms).or_insert([zero; 3])[phase],
+            ClassRead::Query { query_ms, phase } => &mut plan.queries.entry(query_ms).or_insert([zero; 4])[phase],
         };
         for (slot, bucket) in slot.iter_mut().zip(buckets) {
             let class = match bucket {

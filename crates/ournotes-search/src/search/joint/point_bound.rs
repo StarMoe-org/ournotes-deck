@@ -7,6 +7,9 @@ pub(super) struct PointBound {
     pub(super) member: Vec<i64>,
     pub(super) snap: Vec<i64>,
     pub(super) multiplier: i64,
+    /// Flat post-bonus event PT (`ComputeEventPointGain`) added after `(bonus + 10000) * multiplier / 10000`,
+    /// saturated at `i32::MAX`. Always nonnegative.
+    pub(super) extra: i32,
     /// Prefix maximum reward multiplier at reachable score thresholds (solo rank rules only).
     pub(super) score_tiers: Option<Vec<(i64, i64)>>,
     /// The concave majorants of the step multiplier truncated at each tier: `hulls[k]` is that of `score_tiers[..=k]`
@@ -68,6 +71,18 @@ impl PointBound {
         hulls: Option<Vec<Vec<(i64, i64)>>>,
         target: Option<ScoreTarget>,
     ) -> Self {
+        Self::plain_with_extra(member, snap, multiplier, 0, score_tiers, hulls, target)
+    }
+
+    pub(super) fn plain_with_extra(
+        member: Vec<i64>,
+        snap: Vec<i64>,
+        multiplier: i64,
+        extra: i32,
+        score_tiers: Option<Vec<(i64, i64)>>,
+        hulls: Option<Vec<Vec<(i64, i64)>>>,
+        target: Option<ScoreTarget>,
+    ) -> Self {
         let step_scores = match (&score_tiers, target) {
             (Some(tiers), None) => Some(tiers.iter().map(|&(score, _)| score).collect()),
             _ => None,
@@ -76,6 +91,7 @@ impl PointBound {
             member,
             snap,
             multiplier,
+            extra,
             score_tiers,
             hulls,
             target,
@@ -150,9 +166,9 @@ impl PointBound {
     }
 
     /// The point payoff of an order of a deck with this event bonus at a score cap without a score target: the step
-    /// multiplier at the cap.
+    /// multiplier at the cap plus flat extra, saturated at `i32::MAX`.
     fn tier_payoff(&self, bonus: i64, score_cap: i128) -> i128 {
-        crate::search::reward::points_payoff(bonus, self.multiplier_at(score_cap))
+        crate::search::reward::points_payoff_with_extra(bonus, self.multiplier_at(score_cap), self.extra)
     }
 
     /// The bound of a combined metric's payoff from its terms' weights and bounds. The first term whose payoff
@@ -190,7 +206,7 @@ impl PointBound {
         let steps = |part: &PointBound| match (&part.step_scores, part.target) {
             (Some(scores), _) => Some(scores.clone()),
             (None, Some(ScoreTarget::AtLeast(threshold))) => Some(vec![i64::from(threshold)]),
-            (None, None) if part.multiplier == 0 => Some(Vec::new()),
+            (None, None) if part.multiplier == 0 && part.extra == 0 => Some(Vec::new()),
             _ => None,
         };
         bound.step_scores = steps(&bound).and_then(|own| {
@@ -223,7 +239,7 @@ impl PointBound {
     fn maximum_reward(&self, bonus: i64, others: &[i64]) -> i128 {
         let own = match self.target {
             Some(_) => i128::from(self.multiplier),
-            None => crate::search::reward::points_payoff(bonus, self.multiplier),
+            None => crate::search::reward::points_payoff_with_extra(bonus, self.multiplier, self.extra),
         };
         self.others.iter().enumerate().fold(self.weight.saturating_mul(own), |sum, (i, (weight, largest, part))| {
             let bonus = others.get(i).copied().unwrap_or(*largest);
@@ -474,11 +490,14 @@ impl PointBound {
         match (&self.hulls, &self.score_tiers) {
             (Some(hulls), Some(tiers)) => {
                 let k = tiers.partition_point(|&(score, _)| i128::from(score) <= max_cap).max(1) - 1;
-                crate::search::uniform::concave_value_ceil(&hulls[k], score_cap, i128::from(bonus + 10000), 10000)
-                    .expect("PT values in the nonwrapping domain")
+                let base =
+                    crate::search::uniform::concave_value_ceil(&hulls[k], score_cap, i128::from(bonus + 10000), 10000)
+                        .expect("PT values in the nonwrapping domain");
+                (base + i128::from(self.extra))
+                    .min(i128::from(i32::MAX))
                     .min(self.own_order_payoff(bonus, max_cap))
             }
-            _ => crate::search::reward::points_payoff(bonus, self.multiplier),
+            _ => crate::search::reward::points_payoff_with_extra(bonus, self.multiplier, self.extra),
         }
     }
 
@@ -523,7 +542,10 @@ impl PointBound {
         let (event_id, resource_type, resource_id) = target;
         let context = request.objective.context().ok_or_else(|| unavailable("items need resolved context"))?;
         let q = context.event_request(pool.master, input, event_id)?;
-        if !matches!(q.route, EventResultRoute::NormalPlayed | EventResultRoute::ChallengePlayed { .. }) {
+        if !matches!(
+            q.route,
+            EventResultRoute::NormalPlayed | EventResultRoute::TryPlayed { .. } | EventResultRoute::ChallengePlayed { .. }
+        ) {
             return Err(unavailable("played item bounds require a played result route"));
         }
         let cuts = crate::search::certified_payoff::rank_cuts(pool, context, input, support)?;
@@ -653,7 +675,7 @@ impl PointBound {
             .live_score_rank_group;
         let multiplayer = matches!(
             context.scenario,
-            ournotes_sim::scenario::Scenario::Battle(_) | ournotes_sim::scenario::Scenario::Arena(_)
+            ournotes_sim::scenario::Scenario::Battle(_) | ournotes_sim::scenario::Scenario::Arena { .. }
         );
         let room = if multiplayer { input.multiplayer_score_policy.as_ref() } else { None };
         // Include score zero and every local-score preimage of a native result-rank threshold. Room totals must
@@ -701,8 +723,12 @@ impl PointBound {
             values.extend(signed_network_reward_values(pool.master, &route, group));
         }
         let rate = route.rate();
-        if !(0..=i32::MAX as i64).contains(&rate) || values.iter().any(|v| !(0..=i32::MAX as i64).contains(v)) {
-            return Err(unavailable("PT rate/value outside nonwrapping domain"));
+        let extra = route.extra();
+        if rate < 0 || values.iter().any(|&v| v < 0) || extra < 0 {
+            return Err(unavailable("PT rate/value/extra negative outside relaxation domain"));
+        }
+        if challenge_points && (rate > i32::MAX as i64 || values.iter().any(|&v| v > i32::MAX as i64)) {
+            return Err(unavailable("CP rate/value outside Int32 domain"));
         }
         let maximum_bonus = crate::search::bonus::largest_team_bonus(
             domain.members().iter().map(|&m| (pool.members[m].character_id, member[m])),
@@ -711,12 +737,15 @@ impl PointBound {
         let multiplier = rate
             .checked_mul(values.iter().copied().max().unwrap_or(0))
             .ok_or_else(|| unavailable("PT product overflow"))?;
-        let base = maximum_bonus + 10000;
+        let base = maximum_bonus.checked_add(10000).ok_or_else(|| unavailable("bonus overflow"))?;
         if (challenge_points && multiplier > i32::MAX as i64)
             || (!challenge_points
                 && (base > i32::MAX as i64
-                    || base.checked_mul(rate).is_none_or(|v| v > i32::MAX as i64)
-                    || base.checked_mul(multiplier).is_none_or(|v| v > i32::MAX as i64)))
+                    || base.checked_mul(rate).is_none()
+                    || base
+                        .checked_mul(multiplier)
+                        .and_then(|p| (p / 10000).checked_add(i64::from(extra)))
+                        .is_none()))
         {
             return Err(unavailable("PT intermediate wrapping requires exhaustive fallback"));
         }
@@ -730,7 +759,7 @@ impl PointBound {
         let hulls = score_tiers
             .as_deref()
             .map(|tiers| (1..=tiers.len()).map(|k| crate::search::uniform::concave_majorant(&tiers[..k])).collect());
-        Ok(Self::plain(member, snap, multiplier, score_tiers, hulls, None))
+        Ok(Self::plain_with_extra(member, snap, multiplier, extra, score_tiers, hulls, None))
     }
 }
 

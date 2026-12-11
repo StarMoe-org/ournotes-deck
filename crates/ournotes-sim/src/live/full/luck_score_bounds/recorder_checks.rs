@@ -27,8 +27,8 @@ pub(crate) fn deterministic(checker: &Checker) -> bool {
         | Checker::GkReachRank { .. }
         | Checker::RangeStart { .. }
         | Checker::RangePlaying { .. }
-        | Checker::RangeComplete => true,
-        Checker::And { items, .. } | Checker::Or(items) => items.iter().all(deterministic),
+        | Checker::RangeComplete { .. } => true,
+        Checker::And { items, .. } | Checker::Or { items, .. } => items.iter().all(deterministic),
         Checker::Not(inner) => deterministic(inner),
         _ => false,
     }
@@ -50,7 +50,7 @@ pub(crate) fn deterministic_cumulative(cumulative: &conditions::Cumulative) -> b
 fn fixed_predicate(checker: &Checker) -> bool {
     match checker {
         Checker::Fixed(_) => true,
-        Checker::And { items, .. } | Checker::Or(items) => items.iter().all(fixed_predicate),
+        Checker::And { items, .. } | Checker::Or { items, .. } => items.iter().all(fixed_predicate),
         Checker::Not(inner) => fixed_predicate(inner),
         _ => false,
     }
@@ -79,7 +79,7 @@ pub(crate) fn check_conditioned_recorder(model: &LiveModel, skills: &LuckSkills)
 fn recorded_predicate(checker: &Checker, conditioned: bool) -> bool {
     match checker {
         Checker::ConditionedProbability(_) => conditioned,
-        Checker::And { items, .. } | Checker::Or(items) => items.iter().all(|c| recorded_predicate(c, conditioned)),
+        Checker::And { items, .. } | Checker::Or { items, .. } => items.iter().all(|c| recorded_predicate(c, conditioned)),
         Checker::Not(inner) => recorded_predicate(inner, conditioned),
         _ => deterministic(checker),
     }
@@ -118,7 +118,7 @@ fn check_recorder_mode(model: &LiveModel, skills: &LuckSkills, conditioned: bool
                 if *probe_gate.get_or_insert(skill.updater.gate_mission()) != skill.updater.gate_mission() {
                     return Err(refuse("score probes need one common Gekisou gate"));
                 }
-                if !matches!(effect.trigger, Some(Checker::LuckRushPlaying(_)))
+                if !matches!(effect.trigger, Some(Checker::LuckRushPlaying { .. }))
                     || effect.trigger_type != SUSTAINED
                     || effect.act != 0.0
                     || effect.cumulative.is_some()
@@ -217,17 +217,20 @@ pub(super) fn check_probe_filings<'a>(
     }
     let last = i32::try_from(frames).ok().filter(|&frames| frames > 0).ok_or_else(unsupported)? - 1;
     let mut events = events.filter_map(|event| match event {
-        BoundsEvent::Probe { frame, time_ms } => Some((*frame, *time_ms)),
+        BoundsEvent::Probe { frame, time_ms, boundary_ms } => Some((*frame, *time_ms, *boundary_ms)),
         _ => None,
     });
     for &time in frame_times {
-        let score_frame = get_frame(time).min(last) as usize;
-        if events.next() != Some((score_frame, time)) {
+        let Some((ev_frame, ev_time, ev_boundary)) = events.next() else {
+            return Err(unsupported());
+        };
+        let expected_frame = get_frame(ev_time).min(last) as usize;
+        if ev_boundary != time || ev_frame != expected_frame {
             return Err(unsupported());
         }
-        if music_length_ms > 0 && time > music_length_ms {
+        if ev_time == time && music_length_ms > 0 && time > music_length_ms {
             let score_frame = get_frame(music_length_ms).min(last) as usize;
-            if events.next() != Some((score_frame, music_length_ms)) {
+            if events.next() != Some((score_frame, music_length_ms, time)) {
                 return Err(unsupported());
             }
         }

@@ -528,7 +528,7 @@ pub(super) fn replay_parts(
                 events.push(BoundsEvent::Potential { frame: frame_of(*t), start: true });
                 finish = true;
             }
-            Step::Probe(t, _) => events.push(BoundsEvent::Probe { frame: frame_of(*t), time_ms: *t }),
+            Step::Probe(t, _) => events.push(BoundsEvent::Probe { frame: frame_of(*t), time_ms: *t, boundary_ms: *t }),
             Step::Lotteries(t, times) => {
                 events.extend(times.iter().map(|&time| BoundsEvent::Potential { frame: frame_of(time), start: false }));
                 events.push(BoundsEvent::ProbabilityReady(*t));
@@ -876,17 +876,19 @@ fn queries_read_frame_notes_on_their_side_of_the_skill_boundary() {
         probe_transitions: vec![1; 2],
         rush_transitions: vec![65; 2],
         steps: Vec::new().into(),
-        frame_queries: vec![(100, [mass(1), mass(2), mass(3)])].into(),
+        frame_queries: vec![(100, [mass(1), mass(2), mass(3), mass(0)])].into(),
         probes: Vec::new(),
         probe_starts: crate::live::certified::F64Interval::ZERO,
         range_moments: Vec::new(),
         peak_states: 1,
         transitions: 0,
     };
-    let read = |skills_at, note_ms| super::exact::query_mass(&curve, &[50, 100], 50, skills_at, 100, note_ms).unwrap();
-    assert_eq!(read(50, 80), mass(1));
-    assert_eq!(read(100, 80), mass(1));
-    assert_eq!(read(100, 100), mass(2));
-    assert_eq!(read(50, 100), mass(3));
-    assert_eq!(read(100, 40), mass(0));
+    let read = |probe_at, note_ms| super::exact::query_mass(&curve, &[50, 100], 50, probe_at, 100, note_ms).unwrap();
+    assert_eq!(read(Some((50, 50)), 80), mass(1));
+    assert_eq!(read(Some((100, 100)), 80), mass(1));
+    assert_eq!(read(Some((100, 100)), 100), mass(2));
+    assert_eq!(read(Some((50, 50)), 100), mass(3));
+    assert_eq!(read(Some((100, 100)), 40), mass(0));
+    assert_eq!(read(Some((100, 75)), 80), mass(0));
+    assert_eq!(read(Some((100, 101)), 100), mass(3));
 }

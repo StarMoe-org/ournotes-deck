@@ -2,7 +2,7 @@
 
 use super::{Pool, SearchRequest};
 use crate::domain::CandidateDomain;
-use crate::search::bonus::{card_bonus, point_product};
+use crate::search::bonus::{card_bonus, point_product_with_extra};
 use crate::types::Metric;
 use ournotes_sim::Error;
 use ournotes_sim::scenario::EventPayoffInput;
@@ -46,21 +46,27 @@ fn event_cap(
     let rates =
         if challenge { event::challenge_point_bonus(master, consumed) } else { event::boost_bonus(master, consumed) }
             .ok()?;
-    let (value, rate, effect) = match *metric {
+    let (value, rate, effect, extra) = match *metric {
         Metric::ClientEventPoints { .. } => {
             let (rows, group) = if challenge {
                 (&master.challenge_live_event_points, ev.challenge_live_event_point_group)
             } else {
                 (&master.live_event_points, ev.live_event_point_group)
             };
+            let extra = match q.route {
+                EventResultRoute::NormalPlayed => q.extra_event_point,
+                EventResultRoute::TryPlayed { event_id: target } if target == event_id => q.extra_event_point,
+                _ => 0,
+            };
             (
                 rows.iter().filter(|row| row.group == group).map(|row| row.value).max(),
                 rates[4],
                 Some(event::EVENT_POINT),
+                extra,
             )
         }
         Metric::ClientChallengePoints { .. } => {
-            (master.live_challenge_points.iter().map(|row| row.value).max(), rates[4], None)
+            (master.live_challenge_points.iter().map(|row| row.value).max(), rates[4], None, 0)
         }
         Metric::RankedEventItems { resource_type, resource_id, .. } => {
             let (rows, group) = if challenge {
@@ -74,7 +80,7 @@ fn event_cap(
                     row.event_group == group && row.resource_type == resource_type && row.resource_id == resource_id
                 })
                 .map(|row| row.resource_count);
-            (counts.max(), rates[0], Some(event::EVENT_ITEM))
+            (counts.max(), rates[0], Some(event::EVENT_ITEM), 0)
         }
         _ => return None,
     };
@@ -100,7 +106,7 @@ fn event_cap(
         }
         None => 0,
     };
-    point_product(value.unwrap_or(0).max(0), bonus, rate).ok()
+    point_product_with_extra(value.unwrap_or(0).max(0), bonus, rate, extra).ok()
 }
 
 /// Whether no negative local score has a native result: the local score -1 has no rank (a solo score below every
@@ -118,7 +124,7 @@ pub(crate) fn negative_scores_unpaid(
     use ournotes_sim::scenario::Scenario;
     let Some(music) = pool.master.live_music(context.resolved.live_music_id) else { return false };
     let group = music.live_score_rank_group;
-    if !matches!(context.scenario, Scenario::Battle(_) | Scenario::Arena(_)) {
+    if !matches!(context.scenario, Scenario::Battle(_) | Scenario::Arena { .. }) {
         return event::score_rank(pool.master, group, -1).is_err();
     }
     input.multiplayer_score_policy.as_ref().and_then(|policy| policy.total_and_count(-1).ok()).is_some_and(

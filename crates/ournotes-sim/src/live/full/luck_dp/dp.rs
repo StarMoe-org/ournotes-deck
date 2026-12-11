@@ -13,7 +13,7 @@ pub(super) struct DpResult<W> {
     pub(super) probe_transitions: Vec<u8>,
     pub(super) rush_transitions: Vec<u16>,
     pub(super) steps: Vec<(i32, W)>,
-    pub(super) frame_queries: Vec<(i32, [W; 3])>,
+    pub(super) frame_queries: Vec<(i32, [W; 4])>,
     pub(super) probes: Vec<bool>,
     pub(super) probe_starts: F64Interval,
     pub(super) range_moments: Vec<LuckRangeMoments>,
@@ -146,15 +146,17 @@ impl std::hash::Hash for State {
 /// The lottery state a note's score reads, relative to its native frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Phase {
-    /// A note before its frame's time, or a note at the frame's time scored before the frame's skill boundary: the
-    /// Rush seen by the frame's score queries and the probe class before the frame.
+    /// A note before its frame's time and before its frame's probe filing: the Rush seen by the frame's score queries
+    /// and the probe class before the frame.
     BeforeFrame,
-    /// A note at its frame's time once the frame's lottery has filed its commands: the Rush and probe class after
-    /// the frame.
+    /// A note at its frame's time at or after its frame's probe filing: the Rush and probe class after the frame.
     AtFrame,
-    /// A note at its frame's time scored by a query of that frame before its skill boundary and lottery: the Rush
-    /// at the frame's time and the probe class before the frame.
+    /// A note at its frame's time before its frame's probe filing: the Rush at the frame's time and the probe class
+    /// before the frame.
     BeforeSkills,
+    /// A note before its frame's time at or after an earlier `S_END` probe filing: the Rush seen by the frame's score
+    /// queries and the probe class after the frame's skill boundary.
+    AfterProbe,
 }
 
 impl Phase {
@@ -163,6 +165,7 @@ impl Phase {
             Phase::BeforeFrame => (state.query_rush, state.score_before),
             Phase::AtFrame => (state.rush, state.score),
             Phase::BeforeSkills => (state.rush, state.score_before),
+            Phase::AfterProbe => (state.query_rush, state.score),
         }
     }
 }
@@ -278,7 +281,14 @@ impl<M: Mass> Table<M> {
 /// tables hold its tables ([`propagate_residues`]).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum StepKey {
-    FrameStart { start: Option<usize>, finish: bool, gate: bool, current_luck: bool, complete: bool },
+    FrameStart {
+        start: Option<usize>,
+        end: bool,
+        finish: bool,
+        gate: bool,
+        current_luck_active: bool,
+        complete: bool,
+    },
     Action { target: usize, words: [u64; 4] },
     MissUsed,
     Note { range: usize, note_type: i32, judgement: i32, buff: i32, speed: u32, consumes: bool },
@@ -1230,7 +1240,7 @@ fn propagate_frames<M: Mass>(
         }
     }
     let mut steps: Vec<(i32, M::Weights)> = Vec::new();
-    let mut frame_queries: Vec<(i32, [M::Weights; 3])> = Vec::new();
+    let mut frame_queries: Vec<(i32, [M::Weights; 4])> = Vec::new();
     let mut probe_transitions = Vec::new();
     let mut probe_starts = F64Interval::ZERO;
     let mut rush_transitions = Vec::new();
@@ -1251,13 +1261,15 @@ fn propagate_frames<M: Mass>(
         let actions = &t.actions[actions_from..frame.actions];
         let pending = &t.pending[pending_from..frame.pending];
         (notes_from, actions_from, pending_from) = (frame.notes, frame.actions, frame.pending);
-        let (finish, complete, gate, current_luck) = (frame.finish, frame.complete, frame.gate, frame.current_luck);
+        let (end, finish, complete, gate, current_luck_active) =
+            (frame.end, frame.finish, frame.complete, frame.gate, frame.current_luck_active);
         for repeat in 0..frame.repeat {
             if repeat.is_multiple_of(64) && cancelled() {
                 return Ok(None);
             }
             if notes.is_empty()
                 && frame.start.is_none()
+                && !end
                 && !complete
                 && !finish
                 && !previous_lot
@@ -1281,7 +1293,14 @@ fn propagate_frames<M: Mass>(
             let mut edges = 0u8;
             let mut follows = true;
             let mut started = M::ZERO;
-            let key = StepKey::FrameStart { start: frame.start, finish, gate, current_luck, complete };
+            let key = StepKey::FrameStart {
+                start: frame.start,
+                end,
+                finish,
+                gate,
+                current_luck_active,
+                complete,
+            };
             // The certified distribution retains every state with positive possible probability.
             dp.step(
                 key,
@@ -1300,17 +1319,19 @@ fn propagate_frames<M: Mass>(
                         state.rush = false;
                     }
                     if gate {
-                        if current_luck {
+                        if current_luck_active {
                             state.score = state.chain.rush != 0;
                         }
-                        if complete || finish {
+                        if end || complete || finish {
                             state.score = false;
                         }
                     }
                     state.rush_start = state.rush;
                     state.rush_filed = false;
-                    if complete {
+                    if end {
                         state.minimum = 0;
+                    }
+                    if complete {
                         state.miss_used = false;
                     }
                     out.push((state, M::ONE, None));
@@ -1332,7 +1353,8 @@ fn propagate_frames<M: Mass>(
             if !notes.is_empty() {
                 frame_queries.push((
                     frame.time_ms,
-                    [Phase::BeforeFrame, Phase::AtFrame, Phase::BeforeSkills].map(|phase| dp.weights(&t.probes, phase)),
+                    [Phase::BeforeFrame, Phase::AtFrame, Phase::BeforeSkills, Phase::AfterProbe]
+                        .map(|phase| dp.weights(&t.probes, phase)),
                 ));
                 if hooks.queries(&mut dp, frame.time_ms, frame.repeat)? {
                     break 'frames;
@@ -1367,11 +1389,12 @@ fn propagate_frames<M: Mass>(
                     hit = note.hits;
                 }
                 if time < frame.time_ms {
-                    let values = dp.weights(&t.probes, Phase::BeforeFrame);
+                    let phase = if time < frame.probe_ms { Phase::BeforeFrame } else { Phase::AfterProbe };
+                    let values = dp.weights(&t.probes, phase);
                     if steps.last().is_none_or(|last| last.1 != values) {
                         steps.push((time, values));
                     }
-                    if hooks.kept(&mut dp, time, Phase::BeforeFrame)? {
+                    if hooks.kept(&mut dp, time, phase)? {
                         break 'frames;
                     }
                 }
@@ -1389,11 +1412,12 @@ fn propagate_frames<M: Mass>(
                 .push(lottery | if finish { RUSH_FINISH } else { 0 } | if follows { RUSH_PROBE } else { 0 });
             kept = u16::from(lottery & 0x33 != 0) | u16::from(lottery & 0xcc != 0) << 6;
             if notes.last().is_some_and(|note| note.time_ms == frame.time_ms) {
-                let values = dp.weights(&t.probes, Phase::AtFrame);
+                let phase = if frame.time_ms < frame.probe_ms { Phase::BeforeSkills } else { Phase::AtFrame };
+                let values = dp.weights(&t.probes, phase);
                 if steps.last().is_none_or(|last| last.1 != values) {
                     steps.push((frame.time_ms, values));
                 }
-                if hooks.kept(&mut dp, frame.time_ms, Phase::AtFrame)? {
+                if hooks.kept(&mut dp, frame.time_ms, phase)? {
                     break 'frames;
                 }
             }

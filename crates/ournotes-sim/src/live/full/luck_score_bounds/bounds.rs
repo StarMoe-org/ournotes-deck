@@ -449,7 +449,7 @@ pub(crate) fn complete_bounds_recording(
                 replay.potential(*frame);
                 added = Some(added.map_or(*frame as i32, |old| old.min(*frame as i32)));
             }
-            BoundsEvent::Probe { frame, time_ms } => {
+            BoundsEvent::Probe { frame, time_ms, .. } => {
                 replay.probe(*frame, *time_ms)?;
                 added = Some(added.map_or(*frame as i32, |old| old.min(*frame as i32)));
             }

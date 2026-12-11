@@ -34,10 +34,10 @@ fn deterministic_life_checker(checker: &Checker) -> bool {
         | Checker::GkReachRank { .. }
         | Checker::RangeStart { .. }
         | Checker::RangePlaying { .. }
-        | Checker::RangeComplete
+        | Checker::RangeComplete { .. }
         | Checker::SnapGekisouStart { .. }
         | Checker::GkLiveStart(_) => true,
-        Checker::And { items, .. } | Checker::Or(items) => items.iter().all(deterministic_life_checker),
+        Checker::And { items, .. } | Checker::Or { items, .. } => items.iter().all(deterministic_life_checker),
         Checker::Not(inner) => deterministic_life_checker(inner),
         _ => false,
     }
@@ -136,10 +136,10 @@ fn formation_blind(checker: &Checker) -> bool {
         | Checker::NoteJudgementCount { .. }
         | Checker::RangeStart { .. }
         | Checker::RangePlaying { .. }
-        | Checker::RangeComplete
+        | Checker::RangeComplete { .. }
         | Checker::SnapGekisouStart { .. }
         | Checker::GkLiveStart(_) => true,
-        Checker::And { items, .. } | Checker::Or(items) => items.iter().all(formation_blind),
+        Checker::And { items, .. } | Checker::Or { items, .. } => items.iter().all(formation_blind),
         Checker::Not(inner) => formation_blind(inner),
         _ => false,
     }
@@ -178,7 +178,7 @@ fn relabel_blind(checker: &Checker) -> bool {
             let count = |judgement: i64| targets.iter().filter(|&&target| target == judgement).count();
             count(PERFECT) == count(JUST) && !(*consecutive && count(PERFECT) != 0)
         }
-        Checker::And { items, .. } | Checker::Or(items) => items.iter().all(relabel_blind),
+        Checker::And { items, .. } | Checker::Or { items, .. } => items.iter().all(relabel_blind),
         Checker::Not(inner) => relabel_blind(inner),
         checker => formation_blind(checker),
     }

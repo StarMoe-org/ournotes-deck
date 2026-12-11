@@ -37,6 +37,7 @@ impl LotteryFlags {
             Phase::BeforeFrame => (self.query_rush, self.score_before),
             Phase::AtFrame => (self.rush, self.score),
             Phase::BeforeSkills => (self.rush, self.score_before),
+            Phase::AfterProbe => (self.query_rush, self.score),
         };
         2 * u8::from(rush) + u8::from(score)
     }

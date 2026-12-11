@@ -29,14 +29,16 @@ pub(super) struct Transcript<M> {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Frame {
     pub(super) time_ms: i32,
+    pub(super) probe_ms: i32,
     pub(super) repeat: u32,
     /// The Luck range that starts in this frame.
     pub(super) start: Option<usize>,
+    pub(super) end: bool,
     pub(super) complete: bool,
     pub(super) finish: bool,
     pub(super) gate: bool,
-    /// Whether the current playing range is a Luck range.
-    pub(super) current_luck: bool,
+    /// Whether the current playing range is a Luck range in `Start` or `Playing`.
+    pub(super) current_luck_active: bool,
     pub(super) target: i32,
     /// Exclusive ends of the frame's entries in the note, action and pending lists.
     pub(super) notes: usize,
@@ -46,7 +48,7 @@ pub(super) struct Frame {
 
 impl Frame {
     pub(super) fn quiet(&self, notes_from: usize) -> bool {
-        self.notes == notes_from && self.start.is_none() && !self.complete && !self.finish
+        self.notes == notes_from && self.start.is_none() && !self.end && !self.complete && !self.finish
     }
 }
 
@@ -117,8 +119,8 @@ impl<M: Mass> Transcript<M> {
             let (previous_notes, previous_actions, previous_pending) = from(n - 1);
             if previous.quiet(previous_notes)
                 && previous.repeat.checked_add(frame.repeat).is_some()
-                && (previous.gate, previous.current_luck, previous.target)
-                    == (frame.gate, frame.current_luck, frame.target)
+                && (previous.gate, previous.current_luck_active, previous.target)
+                    == (frame.gate, frame.current_luck_active, frame.target)
                 && same_actions(
                     &self.actions[previous_actions..previous.actions],
                     &self.actions[previous.actions..frame.actions],
@@ -168,13 +170,31 @@ impl<M: Mass> Transcript<M> {
         out.push(u64::from(*miss_rows));
         out.push(frames.len() as u64);
         for frame in frames {
-            let Frame { time_ms, repeat, start, complete, finish, gate, current_luck, target, notes, actions, pending } =
-                *frame;
+            let Frame {
+                time_ms,
+                probe_ms,
+                repeat,
+                start,
+                end,
+                complete,
+                finish,
+                gate,
+                current_luck_active,
+                target,
+                notes,
+                actions,
+                pending,
+            } = *frame;
             push_i32(&mut out, time_ms);
+            push_i32(&mut out, probe_ms);
             out.push(u64::from(repeat));
             out.push(start.map_or(0, |range| range as u64 + 1));
             out.push(
-                u64::from(complete) | u64::from(finish) << 1 | u64::from(gate) << 2 | u64::from(current_luck) << 3,
+                u64::from(complete)
+                    | u64::from(finish) << 1
+                    | u64::from(gate) << 2
+                    | u64::from(current_luck_active) << 3
+                    | u64::from(end) << 4,
             );
             push_i32(&mut out, target);
             out.extend([notes as u64, actions as u64, pending as u64]);

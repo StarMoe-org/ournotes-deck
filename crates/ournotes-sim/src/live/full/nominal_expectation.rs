@@ -44,7 +44,7 @@ pub(super) fn condition_checker(checker: &mut Option<Checker>) -> Result<bool, E
     fn convert(checker: &mut Checker) -> Result<(), Error> {
         match checker {
             Checker::Probability(rate) => *checker = Checker::ConditionedProbability(*rate),
-            Checker::And { items, .. } | Checker::Or(items) => {
+            Checker::And { items, .. } | Checker::Or { items, .. } => {
                 for item in items {
                     convert(item)?;
                 }

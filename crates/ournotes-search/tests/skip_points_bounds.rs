@@ -108,7 +108,7 @@ fn manual_points(pool: &Pool, context: &ResolvedContext, members: [i64; 5], snap
             bonus = bonus.wrapping_add(effect.rank1_effect_value as i32);
         }
     }
-    (ep as i32).wrapping_mul(bonus.wrapping_add(10000)) / 10000
+    ournotes_sim::event::apply_event_bonus(ep, bonus, 1, 0)
 }
 
 fn input() -> ContextInput {
