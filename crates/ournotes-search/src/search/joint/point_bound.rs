@@ -673,10 +673,7 @@ impl PointBound {
             .live_music(context.resolved.live_music_id)
             .ok_or_else(|| unavailable("missing music"))?
             .live_score_rank_group;
-        let multiplayer = matches!(
-            context.scenario,
-            ournotes_sim::scenario::Scenario::Battle(_) | ournotes_sim::scenario::Scenario::Arena { .. }
-        );
+        let multiplayer = context.uses_multiplayer_score_rank(input);
         let room = if multiplayer { input.multiplayer_score_policy.as_ref() } else { None };
         // Include score zero and every local-score preimage of a native result-rank threshold. Room totals must
         // be calculated for each outcome; a rank at mean score is not the mean of the per-order PT payoff.

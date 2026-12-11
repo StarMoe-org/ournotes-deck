@@ -454,6 +454,7 @@ row!(
     /// `MasterLiveMusic` (the columns the power, score and Try mission code read).
     LiveMusicRow {
         id: i64 = "_id",
+        band_id: i64 = "_bandID",
         #[serde(deserialize_with = "null_vec")]
         band_ids: Vec<i64> = "_bandIDs",
         music_type: i64 = "_musicType",
@@ -469,6 +470,22 @@ row!(
         gekisou_mission_3: i64 = "_gekisouMission3",
     }
 );
+
+impl LiveMusicRow {
+    /// Whether this song belongs to `band_id` (prefers `_bandIDs` when non-empty, falling back to `_bandID`).
+    pub fn matches_band(&self, band_id: i64) -> bool {
+        if !self.band_ids.is_empty() {
+            self.band_ids.contains(&band_id)
+        } else {
+            self.band_id == band_id
+        }
+    }
+
+    /// Whether the song carries any explicit band ownership metadata.
+    pub fn has_band_metadata(&self) -> bool {
+        !self.band_ids.is_empty() || self.band_id > 0
+    }
+}
 
 row!(
     /// `MasterChallengeMusic` (the columns used to resolve a live).
@@ -1228,6 +1245,14 @@ impl Master {
             .iter()
             .find(|r| r.vip_rank == rank && r.vip_bonus_type == bonus_type)
             .map_or(0, |r| r.value)
+    }
+
+    /// Returns a cloned master whose `MasterEventEffect` rows for `event_id` are replaced with `effects`.
+    pub fn with_replaced_event_effects(&self, event_id: i64, effects: Vec<EventEffectRow>) -> Master {
+        let mut cloned = self.clone();
+        cloned.event_effects.retain(|row| row.event_id != event_id);
+        cloned.event_effects.extend(effects);
+        cloned
     }
 }
 

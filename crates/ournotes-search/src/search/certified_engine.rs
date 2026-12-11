@@ -11,7 +11,7 @@ use ournotes_sim::live::certified::F64Interval;
 
 /// How a played Gekisou request treats the lottery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::search) enum LotteryMode {
+pub(crate) enum LotteryMode {
     /// No candidate reads a probability: every live is deterministic as it is.
     Absent,
     /// A candidate reads a probability in a live without a LUCK range: its decks play lottery-free
@@ -21,7 +21,7 @@ pub(in crate::search) enum LotteryMode {
     Certified,
 }
 
-pub(in crate::search) fn lottery_mode(
+pub(crate) fn lottery_mode(
     pool: &Pool,
     request: &SearchRequest,
     domain: &crate::domain::CandidateDomain,
@@ -91,7 +91,7 @@ fn elapsed_ms(started: crate::clock::Instant) -> f64 {
 /// performer holds its member's skills, its Snap's support skills, and its Snap's Gekisou support skills beside a
 /// Gekisou skill, so every conversion a team of the domain holds is held here, and each one held here is held by some
 /// team.
-pub(super) fn converts_great(
+pub(crate) fn converts_great(
     pool: &Pool,
     objective: &Objective,
     domain: &crate::domain::CandidateDomain,

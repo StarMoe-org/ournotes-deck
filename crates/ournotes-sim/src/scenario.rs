@@ -10,15 +10,56 @@ use crate::live::full::GekisouSetup;
 use crate::master::{LiveMusicRow, Master};
 
 /// A live mode and its master music id(s). Challenge and Try ids belong to `MasterChallengeMusic` and
-/// `MasterTryMusic`; Arena pairs a base `MasterLiveMusic` id with a `MasterArenaLeagueRegulation` id.
+/// `MasterTryMusic`; Arena pairs a base `MasterLiveMusic` id with either a `MasterArenaLeagueRegulation` id
+/// or an explicit Arena league rule (`ArenaCustom`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scenario {
     Free(i64),
     Mission(i64),
     Battle(i64),
     Arena { live_music_id: i64, regulation_id: i64 },
+    ArenaCustom { live_music_id: i64, band_id: i64, music_type: i64, missions: [i64; 3] },
     Challenge(i64),
     Try(i64),
+}
+
+impl Scenario {
+    /// Whether this venue natively plays Gekisou ranges.
+    pub fn is_gekisou(self) -> bool {
+        matches!(self, Self::Mission(_) | Self::Battle(_) | Self::Arena { .. } | Self::ArenaCustom { .. })
+    }
+
+    /// Whether this venue natively scores multiplayer / network room ranks (`Battle` or `Arena`).
+    pub fn is_multiplayer_venue(self) -> bool {
+        matches!(self, Self::Battle(_) | Self::Arena { .. } | Self::ArenaCustom { .. })
+    }
+
+    /// Explicit Arena band restriction when declared on the scenario.
+    pub fn arena_band_id(self) -> Option<i64> {
+        match self {
+            Self::ArenaCustom { band_id, .. } => Some(band_id),
+            _ => None,
+        }
+    }
+}
+
+/// Optional per-run song rule overrides (`musicType` and Gekisou `missions`).
+/// Zero values keep the song's native setting; `music_type == 99` selects All attributes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SongRulesOverride {
+    #[serde(default)]
+    pub music_type: i64,
+    #[serde(default)]
+    pub missions: [i64; 3],
+}
+
+/// Explicit reward room mode overriding the venue default (`Solo` on Battle/Arena, or `Battle` on Free).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EventRoomMode {
+    Battle,
+    Solo,
 }
 
 /// Resolved inputs to deck power and the live simulator. These do not decide server-awarded rewards.
@@ -74,6 +115,34 @@ impl Scenario {
                     }
                 }
                 (base, SongView::from_arena_regulation(base, reg), false, missions)
+            }
+            Self::ArenaCustom { live_music_id, band_id, music_type, missions: over_missions } => {
+                if !(1..=5).contains(&band_id) {
+                    return Err(Error::Input(format!("arena bandId {band_id} must be in 1..=5")));
+                }
+                if !matches!(music_type, 0..=5 | 99) {
+                    return Err(Error::Input(format!("arena musicType {music_type} must be 0, 1..=5, or 99")));
+                }
+                if over_missions.iter().any(|&m| !(0..=3).contains(&m)) {
+                    return Err(Error::Input("arena missions must each be in 0..=3".into()));
+                }
+                let base = music(master, live_music_id)?;
+                if base.has_band_metadata() && !base.matches_band(band_id) {
+                    return Err(Error::Input(format!(
+                        "live music {live_music_id} does not belong to arena band {band_id}"
+                    )));
+                }
+                let mut song = SongView::from_row(base);
+                if music_type != 0 {
+                    song.music_type = music_type;
+                }
+                let mut missions = [base.gekisou_mission_1, base.gekisou_mission_2, base.gekisou_mission_3];
+                for (slot, over) in missions.iter_mut().zip(over_missions) {
+                    if over != 0 {
+                        *slot = over;
+                    }
+                }
+                (base, song, false, missions)
             }
         };
         let skill_target_music_type = power_music.music_type;
@@ -165,6 +234,41 @@ impl ResolvedContext {
             ));
         }
         Ok(())
+    }
+
+    /// Applies explicit per-run `songRules` (`musicType` and, when Gekisou is active, range `missions`).
+    pub fn apply_song_rules(&mut self, rules: SongRulesOverride, allow_missions: bool) -> Result<(), Error> {
+        if !matches!(rules.music_type, 0..=5 | 99) {
+            return Err(Error::Input(format!("songRules.musicType {} must be 0, 1..=5, or 99", rules.music_type)));
+        }
+        if rules.missions.iter().any(|&m| !(0..=3).contains(&m)) {
+            return Err(Error::Input("songRules.missions must each be in 0..=3".into()));
+        }
+        if !allow_missions && rules.missions.iter().any(|&m| m != 0) {
+            return Err(Error::Input("songRules.missions requires a Gekisou venue".into()));
+        }
+        if rules.music_type != 0 {
+            self.resolved.power_music.music_type = rules.music_type;
+            self.resolved.skill_target_music_type = rules.music_type;
+        }
+        if allow_missions {
+            for (slot, over) in self.resolved.gekisou_missions.iter_mut().zip(rules.missions) {
+                if over != 0 {
+                    *slot = over;
+                }
+            }
+            self.gekisou.missions = self.resolved.gekisou_missions.to_vec();
+        }
+        Ok(())
+    }
+
+    /// Whether reward rank resolution uses multiplayer room totals (`battle_score_rank`) or solo `score_rank`.
+    pub fn uses_multiplayer_score_rank(&self, input: &EventPayoffInput) -> bool {
+        match input.room_mode {
+            Some(EventRoomMode::Battle) => true,
+            Some(EventRoomMode::Solo) => false,
+            None => self.scenario.is_multiplayer_venue(),
+        }
     }
 }
 
@@ -266,6 +370,9 @@ pub struct EventPayoffInput {
     /// Flat post-bonus event PT (`tryPoint + rankingPoint`) added on played boost routes.
     #[serde(default, skip_serializing_if = "is_zero_i32")]
     pub extra_event_point: i32,
+    /// Optional explicit room mode overriding the venue default (`Solo` on Battle/Arena, or `Battle` on Free).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_mode: Option<EventRoomMode>,
 }
 
 fn is_zero_i32(v: &i32) -> bool {
@@ -429,7 +536,22 @@ impl ResolvedContext {
             (_, EventResultClock::Played { .. }) => EventResultRoute::NormalPlayed,
             _ => return Err(Error::Input("skip event route is verified only for Free, Challenge and Try".into())),
         };
-        if matches!(self.scenario, Scenario::Battle(_) | Scenario::Arena { .. })
+        if matches!(input.room_mode, Some(EventRoomMode::Battle))
+            && !matches!(
+                self.scenario,
+                Scenario::Free(_) | Scenario::Battle(_) | Scenario::Arena { .. } | Scenario::ArenaCustom { .. }
+            )
+        {
+            return Err(Error::Input("battle reward room mode is only supported on Free, Battle and Arena lives".into()));
+        }
+        let multiplayer = self.uses_multiplayer_score_rank(input)
+            && !matches!(
+                route,
+                EventResultRoute::NormalSkip
+                    | EventResultRoute::ChallengeSkip { .. }
+                    | EventResultRoute::TrySkip { .. }
+            );
+        if multiplayer
             && input.multiplayer_ranks.is_none()
             && input.multiplayer_result_panel.is_none()
             && input.multiplayer_score_policy.is_none()
@@ -491,7 +613,7 @@ impl ResolvedContext {
             // to MasterParameter["live_skip_result_score_rank"] when serverScoreRank is absent or 0.
             crate::event::score_rank(master, group, i64::from(final_score))?;
             crate::event::resolve_skip_score_rank(master, input.skip_score_rank)?.rank
-        } else if matches!(self.scenario, Scenario::Battle(_) | Scenario::Arena { .. }) {
+        } else if self.uses_multiplayer_score_rank(input) {
             if let Some(policy) = &input.multiplayer_score_policy {
                 let (total, count) = policy.total_and_count(final_score)?;
                 crate::event::battle_score_rank(master, group, i64::from(total), count)

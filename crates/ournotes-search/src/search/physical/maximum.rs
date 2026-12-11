@@ -396,6 +396,12 @@ fn visit(
     {
         return Ok(true);
     }
+    if !domain.required_snaps().is_empty() {
+        let placed_snaps: Vec<_> = selected.iter().map(|&slot| physical.snaps[slot]).collect();
+        if !domain.can_complete_snaps(&placed_snaps, 5 - depth) {
+            return Ok(true);
+        }
+    }
     if depth > 0
         && let Some((threshold, kth_power)) = engine.maximum_cutoff()
     {
@@ -406,6 +412,9 @@ fn visit(
         }
     }
     if depth == 5 {
+        if !domain.check_deck(engine.pool, physical) {
+            return Ok(true);
+        }
         return engine.consider_with(*physical, Some((bounds, domain)));
     }
     let slot = SLOTS[depth];
@@ -425,6 +434,9 @@ fn visit(
         }
         let snap = (choice > 0).then(|| domain.snaps()[choice - 1]);
         if snap.is_some() && selected.iter().any(|&slot| physical.snaps[slot] == snap) {
+            continue;
+        }
+        if !domain.allows_pair(member, snap) {
             continue;
         }
         physical.members[slot] = member;

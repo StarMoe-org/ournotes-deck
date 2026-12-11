@@ -75,6 +75,7 @@ fn request(metric: Metric) -> RecommendationRequest {
         network_confirmations: None,
         simulation: SimulationInput::default(),
         initial_decks: Vec::new(),
+        song_rules: None,
     }
 }
 fn resolve<'m>(

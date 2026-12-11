@@ -8,7 +8,7 @@ use super::{Pool, SearchRequest};
 use crate::types::Metric;
 use ournotes_sim::Error;
 use ournotes_sim::event;
-use ournotes_sim::scenario::{EventPayoffInput, MultiplayerScorePolicy, ResolvedContext, Scenario};
+use ournotes_sim::scenario::{EventPayoffInput, MultiplayerScorePolicy, ResolvedContext};
 
 fn invalid(message: &str) -> Error {
     Error::Domain(format!("certified payoff: {message}"))
@@ -120,7 +120,7 @@ pub(super) fn rank_cuts(
 ) -> Result<Vec<i64>, Error> {
     // An i64 exclusive end also represents the integer just after i32::MAX.
     let mut cuts = vec![i64::from(support.0), i64::from(support.1) + 1];
-    let multiplayer = matches!(context.scenario, Scenario::Battle(_) | Scenario::Arena { .. });
+    let multiplayer = context.uses_multiplayer_score_rank(input);
     let room = if multiplayer {
         if let Some(policy) = &input.multiplayer_score_policy {
             let slope = match *policy {
@@ -218,7 +218,7 @@ mod tests {
     use super::*;
     use crate::search::{Constraints, Objective, PlayInput};
     use ournotes_sim::live::model::JudgementStream;
-    use ournotes_sim::scenario::{ContextInput, item_payoff};
+    use ournotes_sim::scenario::{ContextInput, Scenario, item_payoff};
     use serde_json::{Value, json};
 
     fn fixture() -> Synth {

@@ -396,6 +396,7 @@ impl<'m> SearchSession<'m> {
         let mut engine = Engine {
             aggregation: self.request.aggregation,
             pool: &self.prepared.pool,
+            domain: self.prepared.domain(),
             request: &self.prepared.context.request,
             metric: &self.request.metric,
             event_input: self.prepared.context.context_input.event_payoff.as_ref(),

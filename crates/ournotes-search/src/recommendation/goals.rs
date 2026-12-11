@@ -66,23 +66,100 @@ impl GoalKind {
         }
     }
 
-    pub(super) fn live(self) -> bool {
+    pub(crate) fn live(self) -> bool {
         !matches!(self, GoalKind::Skip | GoalKind::Power)
     }
 
-    pub(super) fn gekisou(self) -> bool {
+    pub(crate) fn gekisou(self) -> bool {
         matches!(self, GoalKind::BattleLive | GoalKind::MissionLive | GoalKind::ArenaLive)
     }
 
     /// The goal fields of this kind.
     pub(super) fn fields(self) -> &'static [&'static str] {
         match self {
-            GoalKind::BattleLive => &["musicId", "difficulty", "rank", "accuracy", "play"],
-            GoalKind::MissionLive | GoalKind::FreeLive => &["musicId", "difficulty", "accuracy", "play"],
-            GoalKind::ArenaLive => &["musicId", "arenaLeagueRegulationId", "difficulty", "rank", "accuracy", "play"],
-            GoalKind::ChallengeLive => &["challengeMusicId", "difficulty", "accuracy", "play"],
-            GoalKind::TryLive => &["tryMusicId", "difficulty", "accuracy", "play"],
-            GoalKind::Skip => &["musicId", "challengeMusicId", "tryMusicId", "difficulty"],
+            GoalKind::BattleLive => &[
+                "musicId",
+                "musicIds",
+                "multiSong",
+                "songRules",
+                "difficulty",
+                "rank",
+                "ranks",
+                "minComboBonus",
+                "minJustWindowMs",
+                "justWindow",
+                "luckSamples",
+                "accuracy",
+                "play",
+            ],
+            GoalKind::MissionLive => &[
+                "musicId",
+                "musicIds",
+                "multiSong",
+                "songRules",
+                "difficulty",
+                "rank",
+                "ranks",
+                "minComboBonus",
+                "minJustWindowMs",
+                "justWindow",
+                "luckSamples",
+                "accuracy",
+                "play",
+            ],
+            GoalKind::FreeLive => &[
+                "musicId",
+                "musicIds",
+                "multiSong",
+                "songRules",
+                "difficulty",
+                "accuracy",
+                "play",
+            ],
+            GoalKind::ArenaLive => &[
+                "musicId",
+                "musicIds",
+                "arenaLeagueRegulationId",
+                "arena",
+                "songs",
+                "difficulty",
+                "rank",
+                "ranks",
+                "minComboBonus",
+                "minJustWindowMs",
+                "justWindow",
+                "luckSamples",
+                "accuracy",
+                "play",
+            ],
+            GoalKind::ChallengeLive => &[
+                "challengeMusicId",
+                "challengeMusicIds",
+                "multiSong",
+                "songRules",
+                "difficulty",
+                "accuracy",
+                "play",
+            ],
+            GoalKind::TryLive => &[
+                "tryMusicId",
+                "tryMusicIds",
+                "multiSong",
+                "songRules",
+                "difficulty",
+                "accuracy",
+                "play",
+            ],
+            GoalKind::Skip => &[
+                "musicId",
+                "musicIds",
+                "challengeMusicId",
+                "challengeMusicIds",
+                "tryMusicId",
+                "tryMusicIds",
+                "songRules",
+                "difficulty",
+            ],
             GoalKind::Power => &["musicId", "eventParameter"],
         }
     }

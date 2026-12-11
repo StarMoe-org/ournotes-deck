@@ -2253,9 +2253,13 @@ fn account_answers_distinguish_missing_invalid_and_unsupported_without_zero_fill
     let mut battle = account_request(json!({"kind":"battleLive","musicId":10,"difficulty":"expert","rank":2}));
     battle["room"] = json!({"players":5,"othersAverageScore":null});
     let answer = engine::recommend_account(&data, &account.to_string(), &battle.to_string(), None);
-    assert!(matches!(answer.status, Status::Failed));
-    assert!(answer.errors.iter().any(|i| i.code == "unsupported"));
+    assert!(matches!(answer.status, Status::Ok));
     assert!(!answer.errors.iter().any(|i| i.code == "parse"));
+    // Verify Status::Failed on an unsupported computation (e.g. >3 chart fevers).
+    let mut four_fever_data = data.clone();
+    four_fever_data.charts[0].fevers = vec![(0, 100), (200, 300), (400, 500), (600, 700)];
+    let answer = engine::recommend_account(&four_fever_data, &account.to_string(), &battle.to_string(), None);
+    assert!(matches!(answer.status, Status::Failed));
     data.master.character_ranks[0].exp = None;
     let answer = engine::recommend_account(&data, &account.to_string(), &request.to_string(), None);
     assert!(

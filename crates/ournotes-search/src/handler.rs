@@ -251,6 +251,9 @@ pub fn build_card_pool<'m>(
     let fevers = score_id.and_then(|i| data.data_chart(i)).map(|c| c.fevers.as_slice()).unwrap_or(&[]);
     let mut context =
         r.scenario.as_ref().map(|s| context_input.resolve(&data.master, s.scenario(), score_id, fevers)).transpose()?;
+    if let (Some(context), Some(rules)) = (&mut context, r.song_rules) {
+        context.apply_song_rules(rules, context.scenario.is_gekisou())?;
+    }
     if let Some(context) = &mut context {
         context.rank_confirmations = r.network_confirmations.clone();
     }
@@ -302,7 +305,16 @@ pub fn build_card_pool<'m>(
         None => objective,
     };
     let objective = expectation::normalized_objective(&objective);
-    let request = SearchRequest { objective, k: r.k, constraints: r.constraints.clone(), time_limit: None };
+    let mut constraints = r.constraints.clone();
+    if let Some(band_id) = context.as_ref().and_then(|c| c.scenario.arena_band_id()) {
+        if let Some(existing) = constraints.band_id
+            && existing != band_id
+        {
+            return Err(Error::Input(format!("constraints bandId {existing} differs from arena bandId {band_id}")));
+        }
+        constraints.band_id = Some(band_id);
+    }
+    let request = SearchRequest { objective, k: r.k, constraints, time_limit: None };
     validate(r.k, &r.limits, &r.strategy)?;
     if r.initial_decks.len() > MAX_INITIAL_DECKS {
         return Err(Error::Capacity(format!("at most {MAX_INITIAL_DECKS} initialDecks")));

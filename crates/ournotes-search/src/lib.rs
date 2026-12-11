@@ -13,13 +13,19 @@
 //! - [`owned_snapshot`]: strict, goal-scoped owned facts for the recommendation.
 
 pub mod account;
+pub(crate) mod arena_sections;
 pub mod auxiliary;
 mod clock;
 pub mod domain;
 pub mod engine;
+pub mod growth;
 pub mod handler;
+pub(crate) mod just_window;
+pub(crate) mod luck_sampling;
 pub mod owned_snapshot;
+pub mod parking;
 pub mod recommendation;
 pub mod search;
 pub mod skip_event;
+pub(crate) mod timing;
 pub mod types;

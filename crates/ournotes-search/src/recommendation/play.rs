@@ -1,20 +1,129 @@
-//! Explicit complete play declarations. Patterns expand once through the native accuracy builder.
+//! Explicit complete play declarations, pattern plays, and extended accuracy/frame-rate/timing play objects.
 
 use super::{Accuracy, DeckData, Error, GoalKind, Issues, JudgementStream, JustRule, PlayPolicy, Value};
-use ournotes_sim::scenario::Scenario;
+use ournotes_sim::live::model::{SUPPORTED_FRAME_RATES, THEORETICAL_FPS};
+use ournotes_sim::scenario::{Scenario, SongRulesOverride};
 use serde_json::json;
+
+/// Cumulative-skill delivery timing target (`"best"` or `"worst"`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CumulativeTimingMode {
+    Best,
+    Worst,
+}
+
+/// Extra play options extracted from `goal.play`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PlayOptions {
+    pub(crate) frame_rate: i64,
+    pub(crate) cumulative_timing: Option<CumulativeTimingMode>,
+}
+
+impl Default for PlayOptions {
+    fn default() -> Self {
+        Self { frame_rate: THEORETICAL_FPS, cumulative_timing: None }
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 struct Pattern {
     accuracy: Accuracy,
     miss_every: u64,
+    options: PlayOptions,
+}
+
+fn parse_frame_rate(raw: &Value, kind: GoalKind, issues: &mut Issues) -> Option<i64> {
+    let Some(val) = raw.get("frameRate") else {
+        return Some(THEORETICAL_FPS);
+    };
+    let Some(fps) = val.as_i64() else {
+        issues.add("goal.play.frameRate", "input", "frameRate must be one of 30, 60, 90, 120");
+        return None;
+    };
+    if !SUPPORTED_FRAME_RATES.contains(&fps) {
+        issues.add("goal.play.frameRate", "input", format!("frameRate {fps} is not one of 30, 60, 90, 120"));
+        return None;
+    }
+    if !kind.live() {
+        issues.add("goal.play.frameRate", "input", "frameRate applies only to played lives");
+        return None;
+    }
+    Some(fps)
+}
+
+fn parse_cumulative_timing(raw: &Value, kind: GoalKind, issues: &mut Issues) -> Option<Option<CumulativeTimingMode>> {
+    let Some(val) = raw.get("cumulativeTiming") else {
+        return Some(None);
+    };
+    match val.as_str() {
+        Some("best") => {
+            if kind.gekisou() || !kind.live() {
+                issues.add("goal.play.cumulativeTiming", "input", "cumulativeTiming applies only to non-Gekisou lives");
+                return None;
+            }
+            Some(Some(CumulativeTimingMode::Best))
+        }
+        Some("worst") => {
+            if kind.gekisou() || !kind.live() {
+                issues.add("goal.play.cumulativeTiming", "input", "cumulativeTiming applies only to non-Gekisou lives");
+                return None;
+            }
+            Some(Some(CumulativeTimingMode::Worst))
+        }
+        _ => {
+            issues.add("goal.play.cumulativeTiming", "input", "cumulativeTiming must be best or worst");
+            None
+        }
+    }
+}
+
+fn parse_lower_shares(raw: &Value, kind: GoalKind, great: f64, issues: &mut Issues) -> Option<(f64, f64, f64)> {
+    let mut read = |field: &str| -> Option<f64> {
+        let Some(v) = raw.get(field) else {
+            return Some(0.0);
+        };
+        let path = format!("goal.play.{field}");
+        match v.as_f64() {
+            Some(f) => super::fraction(issues, &path, f),
+            None => {
+                issues.add(path, "input", "fraction must be numeric in [0, 1]");
+                None
+            }
+        }
+    };
+    let good = read("goodFraction");
+    let bad = read("badFraction");
+    let miss = read("missFraction");
+    let (Some(good), Some(bad), Some(miss)) = (good, bad, miss) else {
+        return None;
+    };
+    if kind.gekisou() && (good > 0.0 || bad > 0.0 || miss > 0.0) {
+        issues.add("goal.play", "input", "goodFraction, badFraction and missFraction apply only when Gekisou is off");
+        return None;
+    }
+    if great + good + bad + miss > 1.0 + 1e-9 {
+        issues.add("goal.play", "input", "greatFraction + goodFraction + badFraction + missFraction must not exceed 1");
+        return None;
+    }
+    Some((good, bad, miss))
 }
 
 impl Pattern {
     fn parse(raw: &Value, kind: GoalKind, issues: &mut Issues) -> Option<Self> {
         let start = issues.0.len();
         for field in raw.as_object()?.keys() {
-            if !matches!(field.as_str(), "kind" | "greatFraction" | "justFraction" | "missEvery") {
+            if !matches!(
+                field.as_str(),
+                "kind"
+                    | "greatFraction"
+                    | "goodFraction"
+                    | "badFraction"
+                    | "missFraction"
+                    | "justFraction"
+                    | "missEvery"
+                    | "frameRate"
+                    | "cumulativeTiming"
+            ) {
                 issues.add(format!("goal.play.{field}"), "input", "field does not apply to pattern play");
             }
         }
@@ -41,10 +150,84 @@ impl Pattern {
                 "pattern play requires an explicit nonnegative integer; 0 declares no Miss",
             );
         }
+        let lower = great.and_then(|g| parse_lower_shares(raw, kind, g, issues));
+        let frame_rate = parse_frame_rate(raw, kind, issues);
+        let cumulative_timing = parse_cumulative_timing(raw, kind, issues);
         if issues.0.len() != start {
             return None;
         }
-        Some(Self { accuracy: Accuracy { great_fraction: great?, just_fraction: just? }, miss_every: miss_every? })
+        let (good_fraction, bad_fraction, miss_fraction) = lower?;
+        Some(Self {
+            accuracy: Accuracy {
+                great_fraction: great?,
+                good_fraction,
+                bad_fraction,
+                miss_fraction,
+                just_fraction: just?,
+            },
+            miss_every: miss_every?,
+            options: PlayOptions { frame_rate: frame_rate?, cumulative_timing: cumulative_timing? },
+        })
+    }
+
+    fn parse_accuracy_play(raw: &Value, kind: GoalKind, issues: &mut Issues) -> Option<Self> {
+        let start = issues.0.len();
+        for field in raw.as_object()?.keys() {
+            if !matches!(
+                field.as_str(),
+                "greatFraction"
+                    | "goodFraction"
+                    | "badFraction"
+                    | "missFraction"
+                    | "justFraction"
+                    | "frameRate"
+                    | "cumulativeTiming"
+            ) {
+                issues.add(format!("goal.play.{field}"), "input", "field does not apply to accuracy play");
+            }
+        }
+        let great = match raw.get("greatFraction") {
+            None => Some(0.0),
+            Some(v) => match v.as_f64() {
+                Some(f) => super::fraction(issues, "goal.play.greatFraction", f),
+                None => {
+                    issues.add("goal.play.greatFraction", "input", "fraction must be numeric in [0, 1]");
+                    None
+                }
+            },
+        };
+        let default_just = if kind.gekisou() { 1.0 } else { 0.0 };
+        let just = match raw.get("justFraction") {
+            None => Some(default_just),
+            Some(v) => match v.as_f64() {
+                Some(f) => super::fraction(issues, "goal.play.justFraction", f),
+                None => {
+                    issues.add("goal.play.justFraction", "input", "fraction must be numeric in [0, 1]");
+                    None
+                }
+            },
+        };
+        if !kind.gekisou() && just.is_some_and(|v| v != 0.0) {
+            issues.add("goal.play.justFraction", "input", "Gekisou off requires justFraction 0");
+        }
+        let lower = great.and_then(|g| parse_lower_shares(raw, kind, g, issues));
+        let frame_rate = parse_frame_rate(raw, kind, issues);
+        let cumulative_timing = parse_cumulative_timing(raw, kind, issues);
+        if issues.0.len() != start {
+            return None;
+        }
+        let (good_fraction, bad_fraction, miss_fraction) = lower?;
+        Some(Self {
+            accuracy: Accuracy {
+                great_fraction: great?,
+                good_fraction,
+                bad_fraction,
+                miss_fraction,
+                just_fraction: just?,
+            },
+            miss_every: 0,
+            options: PlayOptions { frame_rate: frame_rate?, cumulative_timing: cumulative_timing? },
+        })
     }
 
     fn expand(
@@ -52,18 +235,33 @@ impl Pattern {
         data: &DeckData,
         kind: GoalKind,
         scene: Scenario,
+        song_rules: Option<SongRulesOverride>,
         score_id: i64,
     ) -> Result<JudgementStream, Error> {
         let chart = data.chart(score_id)?;
         let dc = data.data_chart(score_id).ok_or_else(|| Error::Input("chart is absent".into()))?;
         let rule = if kind.gekisou() {
-            let setup = scene.resolve(&data.master)?.gekisou_setup(&dc.fevers);
-            Some(JustRule::new(&data.master, &setup)?)
+            let mut ctx = ournotes_sim::scenario::ResolvedContext::resolve(
+                &data.master,
+                scene,
+                Some(score_id),
+                &dc.fevers,
+                Vec::new(),
+            )?;
+            if let Some(rules) = song_rules {
+                ctx.apply_song_rules(rules, true)?;
+            }
+            Some(JustRule::new(&data.master, &ctx.gekisou)?)
         } else {
             None
         };
-        let (mut stream, _) =
-            JudgementStream::with_accuracy(&chart, &dc.judgement_types, rule.as_ref(), self.accuracy)?;
+        let (mut stream, _) = JudgementStream::with_accuracy_at_fps(
+            &chart,
+            &dc.judgement_types,
+            rule.as_ref(),
+            self.accuracy,
+            self.options.frame_rate,
+        )?;
         if self.miss_every > 0 {
             for (index, row) in stream.judged.iter_mut().enumerate() {
                 if (index as u64 + 1).is_multiple_of(self.miss_every) {
@@ -79,49 +277,110 @@ pub(super) fn parse(
     data: &DeckData,
     kind: GoalKind,
     scene: Option<Scenario>,
+    song_rules: Option<SongRulesOverride>,
     score_id: Option<i64>,
     raw: &Value,
     issues: &mut Issues,
-) -> Option<(PlayPolicy, Value)> {
-    let (stream, mut echo, path) = match raw.get("kind").and_then(Value::as_str) {
-        Some("pattern") => {
-            let pattern = Pattern::parse(raw, kind, issues)?;
-            let stream = match pattern.expand(data, kind, scene?, score_id?) {
+) -> Option<(PlayPolicy, Value, PlayOptions)> {
+    let (stream, mut echo, path, options) = match raw.get("kind") {
+        Some(val) => match val.as_str() {
+            Some("pattern") => {
+                let pattern = Pattern::parse(raw, kind, issues)?;
+                let stream = match pattern.expand(data, kind, scene?, song_rules, score_id?) {
+                    Ok(stream) => stream,
+                    Err(error) => {
+                        issues.0.push(super::issue("goal.play", error));
+                        return None;
+                    }
+                };
+                let mut e = json!({
+                    "kind": "pattern",
+                    "greatFraction": pattern.accuracy.great_fraction,
+                    "justFraction": pattern.accuracy.just_fraction,
+                    "missEvery": pattern.miss_every,
+                    "accuracyBeforeMisses": true,
+                });
+                if pattern.accuracy.good_fraction > 0.0 {
+                    e["goodFraction"] = json!(pattern.accuracy.good_fraction);
+                }
+                if pattern.accuracy.bad_fraction > 0.0 {
+                    e["badFraction"] = json!(pattern.accuracy.bad_fraction);
+                }
+                if pattern.accuracy.miss_fraction > 0.0 {
+                    e["missFraction"] = json!(pattern.accuracy.miss_fraction);
+                }
+                if pattern.options.frame_rate != THEORETICAL_FPS {
+                    e["frameRate"] = json!(pattern.options.frame_rate);
+                }
+                if let Some(mode) = pattern.options.cumulative_timing {
+                    e["cumulativeTiming"] = json!(match mode {
+                        CumulativeTimingMode::Best => "best",
+                        CumulativeTimingMode::Worst => "worst",
+                    });
+                }
+                (stream, e, "goal.play", pattern.options)
+            }
+            Some("stream") => {
+                if raw.get("stream").is_none_or(Value::is_null) {
+                    issues.add("goal.play.stream", "input", "explicit play requires a complete judgement stream");
+                    return None;
+                }
+                match serde_json::from_value::<PlayPolicy>(raw.clone()) {
+                    Ok(PlayPolicy::Stream { stream }) => {
+                        (stream, json!({"kind":"stream"}), "goal.play.stream", PlayOptions::default())
+                    }
+                    Ok(_) => unreachable!("stream kind checked"),
+                    Err(error) => {
+                        issues.add("goal.play.stream", "input", error.to_string());
+                        return None;
+                    }
+                }
+            }
+            _ => {
+                issues.add("goal.play.kind", "input", "explicit play requires kind pattern or stream");
+                return None;
+            }
+        },
+        None => {
+            if !raw.is_object() {
+                issues.add("goal.play", "input", "goal.play must be a JSON object");
+                return None;
+            }
+            let pattern = Pattern::parse_accuracy_play(raw, kind, issues)?;
+            let stream = match pattern.expand(data, kind, scene?, song_rules, score_id?) {
                 Ok(stream) => stream,
                 Err(error) => {
                     issues.0.push(super::issue("goal.play", error));
                     return None;
                 }
             };
-            (
-                stream,
-                json!({"kind":"pattern","greatFraction":pattern.accuracy.great_fraction,
-                "justFraction":pattern.accuracy.just_fraction,"missEvery":pattern.miss_every,
-                "accuracyBeforeMisses":true}),
-                "goal.play",
-            )
-        }
-        Some("stream") => {
-            if raw.get("stream").is_none_or(Value::is_null) {
-                issues.add("goal.play.stream", "input", "explicit play requires a complete judgement stream");
-                return None;
+            let mut e = json!({
+                "greatFraction": pattern.accuracy.great_fraction,
+                "justFraction": pattern.accuracy.just_fraction,
+            });
+            if pattern.accuracy.good_fraction > 0.0 {
+                e["goodFraction"] = json!(pattern.accuracy.good_fraction);
             }
-            match serde_json::from_value::<PlayPolicy>(raw.clone()) {
-                Ok(PlayPolicy::Stream { stream }) => (stream, json!({"kind":"stream"}), "goal.play.stream"),
-                Ok(_) => unreachable!("stream kind checked"),
-                Err(error) => {
-                    issues.add("goal.play.stream", "input", error.to_string());
-                    return None;
-                }
+            if pattern.accuracy.bad_fraction > 0.0 {
+                e["badFraction"] = json!(pattern.accuracy.bad_fraction);
             }
-        }
-        _ => {
-            issues.add("goal.play.kind", "input", "explicit play requires kind pattern or stream");
-            return None;
+            if pattern.accuracy.miss_fraction > 0.0 {
+                e["missFraction"] = json!(pattern.accuracy.miss_fraction);
+            }
+            if pattern.options.frame_rate != THEORETICAL_FPS {
+                e["frameRate"] = json!(pattern.options.frame_rate);
+            }
+            if let Some(mode) = pattern.options.cumulative_timing {
+                e["cumulativeTiming"] = json!(match mode {
+                    CumulativeTimingMode::Best => "best",
+                    CumulativeTimingMode::Worst => "worst",
+                });
+            }
+            (stream, e, "goal.play", pattern.options)
         }
     };
     if let (Some(scene), Some(score_id)) = (scene, score_id)
-        && let Err(error) = super::complete_stream(data, kind, scene, score_id, &stream)
+        && let Err(error) = super::complete_stream(data, kind, scene, song_rules, score_id, &stream)
     {
         issues.0.push(super::issue(path, error));
         return None;
@@ -129,12 +388,15 @@ pub(super) fn parse(
     echo["complete"] = json!(true);
     echo["frames"] = json!(stream.frames.len());
     echo["judged"] = json!(stream.judged.len());
-    for (name, grade) in [("misses", 1), ("greats", 4), ("perfects", 5), ("justs", 6)] {
-        echo[name] = json!(stream.judged.iter().filter(|row| row[2] == grade).count());
+    for (name, grade) in [("misses", 1), ("bads", 2), ("goods", 3), ("greats", 4), ("perfects", 5), ("justs", 6)] {
+        let count = stream.judged.iter().filter(|row| row[2] == grade).count();
+        if count > 0 || matches!(name, "misses" | "greats" | "perfects" | "justs") {
+            echo[name] = json!(count);
+        }
     }
     echo["meaning"] =
         json!("declared complete play before skill conversion; terminal life is not survival probability");
-    Some((PlayPolicy::Stream { stream }, echo))
+    Some((PlayPolicy::Stream { stream }, echo, options))
 }
 
 #[cfg(test)]
@@ -210,18 +472,14 @@ mod tests {
                 )
                 .unwrap()
             });
-            let (base, _) = JudgementStream::with_accuracy(
-                &chart,
-                &dc.judgement_types,
-                rule.as_ref(),
-                Accuracy { great_fraction: 0.4, just_fraction: just },
-            )
-            .unwrap();
+            let (base, _) =
+                JudgementStream::with_accuracy(&chart, &dc.judgement_types, rule.as_ref(), Accuracy::new(0.4, just))
+                    .unwrap();
             assert_eq!(base.judged.iter().map(|row| row[1]).collect::<Vec<_>>(), [1, 2, 3, 4, 5]);
             for every in [0, 1, 2, 6, u64::MAX] {
                 let mut issues = Issues(vec![]);
-                let (policy, echo) =
-                    parse(&data, kind, Some(scene), Some(1004), &pattern(0.4, just, every), &mut issues).unwrap();
+                let (policy, echo, _) =
+                    parse(&data, kind, Some(scene), None, Some(1004), &pattern(0.4, just, every), &mut issues).unwrap();
                 assert!(issues.0.is_empty(), "{:?}", issues.0);
                 let PlayPolicy::Stream { stream } = policy else { panic!("expanded once to stream") };
                 let mut expected = base.clone();

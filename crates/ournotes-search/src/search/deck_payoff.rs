@@ -472,12 +472,48 @@ impl DeckPayoffBounds {
         };
         let w = p.members.map(|m| self.power.w[m].as_slice());
         let members = per_kind(&|kind| p.members.iter().map(|&m| kind.member[m]).sum());
+        let mut init_mask = 0usize;
+        let mut init_sum = [0i64; N];
+        let mut init_power = 0i64;
+        let mut init_binding = [None; 5];
+        let mut fixed_cols = Vec::new();
+        let mut required_cols = Vec::new();
+        if domain.has_snap_constraints() {
+            let Some((fixed, req_cols)) = super::team_power::snap_constraints_for_layout(domain, &p.members) else {
+                return Ok(Vec::new());
+            };
+            required_cols = req_cols;
+            for slot in 0..5 {
+                if let Some(choice) = fixed[slot] {
+                    init_mask |= 1 << slot;
+                    if let Some(col) = choice {
+                        if fixed_cols.contains(&col) {
+                            return Ok(Vec::new());
+                        }
+                        fixed_cols.push(col);
+                        init_binding[slot] = Some(col);
+                        init_power += w[slot][col];
+                        let bonus = per_kind(&|kind| kind.snap[col]);
+                        for kind in 0..N {
+                            init_sum[kind] += bonus[kind];
+                        }
+                    }
+                }
+            }
+        }
         let mut states: Vec<Vec<Partial<N>>> = vec![Vec::new(); 32];
-        states[0].push(([0; N], 0, [None; 5]));
+        states[init_mask].push((init_sum, init_power, init_binding));
         for snap in 0..domain.snaps().len() {
+            if fixed_cols.contains(&snap) {
+                continue;
+            }
+            let is_required = required_cols.contains(&snap);
             let bonus = per_kind(&|kind| kind.snap[snap]);
-            let mut next = states.clone();
+            let mut next: Vec<Vec<Partial<N>>> = if is_required { vec![Vec::new(); 32] } else { states.clone() };
             for (mask, rows) in states.iter().enumerate() {
+                if rows.is_empty() {
+                    continue;
+                }
                 for slot in (0..5).filter(|slot| mask & (1 << slot) == 0) {
                     for &(sum, power, binding) in rows {
                         let mut binding = binding;

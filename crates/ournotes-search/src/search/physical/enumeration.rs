@@ -23,6 +23,9 @@ pub(super) fn members_rec(
         return Ok(true);
     }
     if slot == 5 {
+        if !e.domain.check_members_complete(e.pool, &p.members) {
+            return Ok(true);
+        }
         return snaps_rec(0, p, snaps, e);
     }
     let first = if e.team_identity() && slot != 2 { start } else { 0 };
@@ -52,16 +55,22 @@ fn snaps_rec(slot: usize, p: &mut PhysicalDeck, snaps: &[usize], e: &mut Engine<
     if e.expired() {
         return Ok(false);
     }
+    if !e.domain.can_complete_snaps(&p.snaps[..slot], 5 - slot) {
+        return Ok(true);
+    }
     if slot == 5 {
         return e.consider(*p);
     }
-    p.snaps[slot] = None;
-    e.rec.frontier.set(5 + slot, 0, snaps.len() + 1);
-    if !snaps_rec(slot + 1, p, snaps, e)? {
-        return Ok(false);
+    let member = p.members[slot];
+    if e.domain.allows_pair(member, None) {
+        p.snaps[slot] = None;
+        e.rec.frontier.set(5 + slot, 0, snaps.len() + 1);
+        if !snaps_rec(slot + 1, p, snaps, e)? {
+            return Ok(false);
+        }
     }
     for (index, &s) in snaps.iter().enumerate() {
-        if p.snaps[..slot].contains(&Some(s)) {
+        if p.snaps[..slot].contains(&Some(s)) || !e.domain.allows_pair(member, Some(s)) {
             continue;
         }
         p.snaps[slot] = Some(s);

@@ -4,7 +4,7 @@ use crate::search::telemetry::Telemetry;
 use crate::search::{Completion, Constraints};
 use ournotes_sim::live::model::{Accuracy, JudgementStream};
 use ournotes_sim::replay::RankConfirmation;
-use ournotes_sim::scenario::{ContextInput, Scenario};
+use ournotes_sim::scenario::{ContextInput, Scenario, SongRulesOverride};
 use serde::{Deserialize, Serialize};
 
 pub const REQUEST_FORMAT: &str = "ournotes-deck.search-request/1";
@@ -46,6 +46,9 @@ pub struct RecommendationRequest {
     /// They only fill the Top-K earlier; the result and its proof do not depend on them.
     #[serde(default)]
     pub initial_decks: Vec<DeckInput>,
+    /// Optional per-run song rules (`musicType` and Gekisou `missions`) overriding the base song.
+    #[serde(default)]
+    pub song_rules: Option<SongRulesOverride>,
 }
 
 /// How the payoffs of a team's performance orders combine into the team's value.
@@ -107,17 +110,27 @@ fn strict_constraints<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Resu
     struct Wire {
         leader: Option<i64>,
         include_members: Vec<i64>,
+        include_snaps: Vec<i64>,
         exclude_members: Vec<i64>,
         exclude_snaps: Vec<i64>,
         no_snaps: bool,
+        bindings: Vec<(i64, Option<i64>)>,
+        min_mission_members: [usize; 3],
+        band_id: Option<i64>,
+        min_combo_bonus: Option<i64>,
     }
     let wire = Wire::deserialize(deserializer)?;
     Ok(Constraints {
         leader: wire.leader,
         include_members: wire.include_members,
+        include_snaps: wire.include_snaps,
         exclude_members: wire.exclude_members,
         exclude_snaps: wire.exclude_snaps,
         no_snaps: wire.no_snaps,
+        bindings: wire.bindings,
+        min_mission_members: wire.min_mission_members,
+        band_id: wire.band_id,
+        min_combo_bonus: wire.min_combo_bonus,
     })
 }
 
@@ -276,10 +289,10 @@ impl<'de> Deserialize<'de> for PlayPolicy {
             }
             "accuracy" => {
                 w.stream.reject("stream", &["kind", "greatFraction", "justFraction"])?;
-                Ok(Self::Accuracy(Accuracy {
-                    great_fraction: w.great_fraction.required("greatFraction")?,
-                    just_fraction: w.just_fraction.required("justFraction")?,
-                }))
+                Ok(Self::Accuracy(Accuracy::new(
+                    w.great_fraction.required("greatFraction")?,
+                    w.just_fraction.required("justFraction")?,
+                )))
             }
             "stream" => {
                 w.great_fraction.reject("greatFraction", &["kind", "stream"])?;
@@ -312,6 +325,15 @@ pub enum Scene {
         #[serde(rename = "arenaLeagueRegulationId")]
         regulation_id: i64,
     },
+    ArenaCustom {
+        #[serde(rename = "musicId")]
+        music_id: i64,
+        #[serde(rename = "bandId")]
+        band_id: i64,
+        #[serde(rename = "musicType")]
+        music_type: i64,
+        missions: [i64; 3],
+    },
     Challenge {
         #[serde(rename = "musicId")]
         music_id: i64,
@@ -328,6 +350,9 @@ impl Scene {
             Self::Mission { music_id } => Scenario::Mission(music_id),
             Self::Battle { music_id } => Scenario::Battle(music_id),
             Self::Arena { music_id, regulation_id } => Scenario::Arena { live_music_id: music_id, regulation_id },
+            Self::ArenaCustom { music_id, band_id, music_type, missions } => {
+                Scenario::ArenaCustom { live_music_id: music_id, band_id, music_type, missions }
+            }
             Self::Challenge { music_id } => Scenario::Challenge(music_id),
             Self::Try { music_id } => Scenario::Try(music_id),
         }
@@ -337,7 +362,7 @@ impl Scene {
 /// Most levels of a combined metric.
 pub const MAX_METRIC_LEVELS: usize = 4;
 /// Most terms of a combined metric, over all its levels.
-pub const MAX_METRIC_TERMS: usize = 8;
+pub const MAX_METRIC_TERMS: usize = 9;
 /// Largest weight of a combined metric's term.
 pub const MAX_TERM_WEIGHT: u32 = 1_000_000_000;
 

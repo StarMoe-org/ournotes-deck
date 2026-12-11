@@ -62,6 +62,9 @@ fn visit(
         }
     }
     if depth == 5 {
+        if !domain.check_members_complete(e.pool, &p.members) {
+            return Ok(true);
+        }
         let proposals = bounds.frontier(domain, p, e.request.k);
         if e.expired() {
             return Ok(false);

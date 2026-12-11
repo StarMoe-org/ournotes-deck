@@ -146,7 +146,14 @@ fn rejects_bad_files() {
     let mut two = chart_json(2003);
     two["notes"] = json!({"id": [1], "op": [122], "judgementType": [1], "timeMs": [5]});
     assert!(load(&document(5, vec![chart_json(1004), two.clone()])).is_ok());
-    assert!(bad(document(5, vec![two, chart_json(1004)])).contains("sorted by score id"));
+    // Unsorted overlay charts are sorted by scoreId and searchable; duplicate scoreIds are rejected.
+    let unsorted = load(&document(5, vec![two.clone(), chart_json(1004)])).unwrap();
+    assert!(unsorted.data_chart(1004).is_some() && unsorted.data_chart(2003).is_some());
+    assert!(bad(document(5, vec![chart_json(1004), chart_json(1004)])).contains("duplicate chart"));
+    // Overlay charts without an asset field are accepted.
+    let mut no_asset = chart_json(1004);
+    no_asset.as_object_mut().unwrap().remove("asset");
+    assert!(load(&document(5, vec![no_asset])).is_ok());
 }
 
 #[test]

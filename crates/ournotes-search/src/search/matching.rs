@@ -60,12 +60,50 @@ pub(crate) fn best_small_assignment(w: &[&[i64]]) -> (i64, Vec<Option<usize>>) {
 /// Scanning a resource once makes future extensions depend only on occupied slots;
 /// retaining K partial bindings per mask preserves both value and lexicographic order.
 pub(crate) fn best_k_assignments(w: [&[i64]; 5], k: usize) -> Vec<PowerAssignment> {
+    best_k_constrained_assignments(w, k, [None; 5], &[])
+}
+
+/// Canonical None-first Top-K assignments enforcing optional per-slot fixed bindings
+/// (`fixed[slot] = Some(None)` locks the slot empty; `fixed[slot] = Some(Some(col))` locks `col` into `slot`)
+/// and a list of required Snap column indexes (`required_cols`) that MUST appear in some slot.
+pub(crate) fn best_k_constrained_assignments(
+    w: [&[i64]; 5],
+    k: usize,
+    fixed: [Option<Option<usize>>; 5],
+    required_cols: &[usize],
+) -> Vec<PowerAssignment> {
+    let mut init_mask = 0usize;
+    let mut init_power = 0i64;
+    let mut init_binding = [None; 5];
+    let mut placed_cols = [false; 5];
+    let mut fixed_cols = Vec::new();
+    for slot in 0..5 {
+        if let Some(choice) = fixed[slot] {
+            init_mask |= 1 << slot;
+            if let Some(col) = choice {
+                if fixed_cols.contains(&col) {
+                    return Vec::new();
+                }
+                fixed_cols.push(col);
+                init_binding[slot] = Some(col);
+                init_power += w[slot][col];
+            }
+        }
+    }
+    let _ = &mut placed_cols;
     let mut states: Vec<Vec<PowerAssignment>> = vec![Vec::new(); 32];
-    states[0].push((0, [None; 5]));
+    states[init_mask].push((init_power, init_binding));
     let rank = |a: &PowerAssignment, b: &PowerAssignment| b.0.cmp(&a.0).then(a.1.cmp(&b.1));
     for snap in 0..w[0].len() {
-        let mut next = states.clone();
+        if fixed_cols.contains(&snap) {
+            continue;
+        }
+        let is_required = required_cols.contains(&snap);
+        let mut next: Vec<Vec<PowerAssignment>> = if is_required { vec![Vec::new(); 32] } else { states.clone() };
         for (mask, rows) in states.iter().enumerate() {
+            if rows.is_empty() {
+                continue;
+            }
             for slot in 0..5 {
                 if mask & (1 << slot) != 0 {
                     continue;

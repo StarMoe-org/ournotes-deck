@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(super) fn exact(f: &Fraction) -> Result<(i128, u128), Error> {
+pub(crate) fn exact(f: &Fraction) -> Result<(i128, u128), Error> {
     let bad = || Error::Domain("result fraction".into());
     let numerator = f.numerator.parse().map_err(|_| bad())?;
     let denominator = f.denominator.parse().map_err(|_| bad())?;
@@ -118,7 +118,12 @@ pub(super) fn orders(
 }
 
 /// The teams of a search outcome in their canonical layout, best first, at most `k`.
-pub(super) fn teams(outcome: &RecommendationOutcome, parsed: &Parsed, with_orders: bool) -> Result<Vec<Team>, Error> {
+pub(crate) fn teams(
+    outcome: &RecommendationOutcome,
+    parsed: &Parsed,
+    context: Option<(&DeckData, &ournotes_sim::cards::Roster)>,
+    with_orders: bool,
+) -> Result<Vec<Team>, Error> {
     let metric = &parsed.search.metric;
     let score_metric = matches!(metric, Metric::Score);
     let maximum = maximum_valued(parsed);
@@ -276,18 +281,46 @@ pub(super) fn teams(outcome: &RecommendationOutcome, parsed: &Parsed, with_order
         } else {
             None
         };
+        let bonus_percent = match (context, parsed.bonus_event_id, parsed.bonus_type) {
+            (Some((data, roster)), Some(ev_id), Some(btype)) => crate::parking::team_event_bonus_10000(
+                &data.master,
+                roster,
+                ev_id,
+                &layout.members,
+                &layout.snaps,
+                btype,
+            )
+            .map(|bp| f64::from(bp) / 100.0),
+            _ => None,
+        };
+        let parking = if with_orders
+            && parsed.parking_active
+            && let (Some((data, roster)), Some(ev_id)) = (context, parsed.parking_event_id)
+        {
+            build_team_parking(data, roster, parsed, ev_id, &layout, &value, &orders)
+        } else {
+            None
+        };
         rows.push(Team {
             rank: 0,
+            song: None,
+            aggregate: None,
             leader,
             others,
             power: deck.power,
             value,
+            bonus_percent,
             orders,
             best_order,
             layout,
             rank_certified: deck.rank_certified,
             event_rewards,
             levels,
+            parking,
+            just_window: None,
+            section_performance: None,
+            timing: None,
+            gekiso_guide: None,
         });
     }
     // Preserve the search ordering and its proof. Changing the tie objective here would not recover
@@ -304,7 +337,7 @@ pub(super) fn teams(outcome: &RecommendationOutcome, parsed: &Parsed, with_order
 }
 
 /// The memory of the solver: on WebAssembly the linear memory, which never shrinks, so its size is also the peak.
-pub(super) fn memory() -> Value {
+pub(crate) fn memory() -> Value {
     #[cfg(target_arch = "wasm32")]
     {
         let bytes = core::arch::wasm32::memory_size(0) as u64 * 65536;
@@ -316,14 +349,106 @@ pub(super) fn memory() -> Value {
     }
 }
 
-pub(super) fn result_of(
+fn build_team_parking(
+    data: &DeckData,
+    roster: &ournotes_sim::cards::Roster,
+    parsed: &Parsed,
+    event_id: i64,
+    layout: &Layout,
+    value: &Option<TeamValue>,
+    orders: &Option<Orders>,
+) -> Option<crate::parking::TeamParking> {
+    let ctx_input = parsed.search.context.as_ref()?;
+    let payoff_in = ctx_input.event_payoff.as_ref()?;
+    // Verify event window is active (unless manualEvent forced it).
+    if !parsed.manual_event
+        && let Some(clock_in) = ctx_input.result_clock.as_ref()
+        && let Ok(clock) = clock_in.resolve()
+        && let Ok(windows) = payoff_in.resolve_event_windows(&data.master)
+    {
+        let held = ournotes_sim::event::holding_event_ids(&windows, clock);
+        if !held.contains(&event_id) {
+            return None;
+        }
+    }
+    let bonus_10000 = crate::parking::team_event_bonus_10000(
+        &data.master,
+        roster,
+        event_id,
+        &layout.members,
+        &layout.snaps,
+        ournotes_sim::event::EVENT_POINT,
+    )?;
+    let is_skip = parsed.kind == GoalKind::Skip;
+    let is_challenge = matches!(parsed.search.scenario, Some(Scene::Challenge { .. }));
+    let live_music_id = parsed.targets.first().map(|t| t.song_ref.music_id).unwrap_or(0);
+    let (score_min, score_max) = if is_skip {
+        let s = value.as_ref().map(|v| v.score).unwrap_or(0);
+        (s, s)
+    } else if let Some(ord) = orders {
+        (ord.min.score, ord.max.score)
+    } else if let Some(v) = value {
+        if let Some(iv) = &v.interval {
+            (iv.lower_f64().floor() as i64, iv.upper_f64().ceil() as i64)
+        } else {
+            (v.score, v.score)
+        }
+    } else {
+        return None;
+    };
+    let multiplayer = if payoff_in.room_mode == Some(ournotes_sim::scenario::EventRoomMode::Solo) {
+        None
+    } else {
+        payoff_in.multiplayer_score_policy.clone()
+    };
+    crate::parking::compute_team_parking(
+        &data.master,
+        &crate::parking::ParkingQuery {
+            event_id,
+            live_music_id,
+            is_skip,
+            is_challenge,
+            consumption: i64::from(payoff_in.consumed_count),
+            bonus_10000,
+            score_min,
+            score_max,
+            multiplayer,
+            skip_score_rank: payoff_in.skip_score_rank,
+            extra_event_point: payoff_in.extra_event_point,
+        },
+    )
+}
+
+pub(super) fn exit_reason_label(reason: crate::types::ExitReason) -> &'static str {
+    match reason {
+        crate::types::ExitReason::Exhausted => "complete",
+        crate::types::ExitReason::TimeLimit => "timeLimit",
+        crate::types::ExitReason::CandidateLimit | crate::types::ExitReason::ProposalLimit => "candidateLimit",
+        crate::types::ExitReason::RefinementRequired => "complete",
+    }
+}
+
+pub(super) fn continuation_of(teams: &[Team]) -> Option<Continuation> {
+    if teams.is_empty() {
+        return None;
+    }
+    Some(Continuation {
+        teams: teams
+            .iter()
+            .map(|t| ContinuationTeam { members: t.layout.members, snaps: t.layout.snaps, song: t.song.clone() })
+            .collect(),
+    })
+}
+
+pub(crate) fn result_of(
     outcome: &RecommendationOutcome,
     parsed: &Parsed,
+    context: Option<(&DeckData, &ournotes_sim::cards::Roster)>,
     scope: &Value,
     start: Instant,
     is_final: bool,
 ) -> Result<AnswerResult, Error> {
-    let teams = teams(outcome, parsed, is_final)?;
+    let teams = teams(outcome, parsed, context, is_final)?;
     let metric = &parsed.search.metric;
     let live = parsed.kind.live();
     let proof = &outcome.telemetry.proof;
@@ -369,6 +494,9 @@ pub(super) fn result_of(
         maximum_model: (parsed.search.aggregation == Aggregation::Maximum)
             .then(|| MaximumModel::for_execution(parsed.kind.live())),
         phase: if is_final { "done" } else { "search" },
+        exit_reason: is_final.then(|| exit_reason_label(outcome.exit_reason)),
+        coverage: None,
+        reward_sampling: None,
         elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
         optimality: OptimalityReport {
             proven,
@@ -398,7 +526,7 @@ pub(super) fn issue(path: &str, error: Error) -> Issue {
 
 /// The status of an answer with these issues: computation-side errors (`unsupported`, `master`, `game`, `domain`,
 /// `capacity`) alone fail it, any other error makes it invalid, missing facts alone make it incomplete.
-pub(super) fn status_of(missing: &[Issue], errors: &[Issue]) -> Status {
+pub(crate) fn status_of(missing: &[Issue], errors: &[Issue]) -> Status {
     let computation = |i: &Issue| matches!(i.code.as_str(), "unsupported" | "master" | "game" | "domain" | "capacity");
     if errors.is_empty() {
         if missing.is_empty() { Status::Ok } else { Status::Incomplete }

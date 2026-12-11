@@ -200,6 +200,7 @@ pub(crate) fn solve_physical_impl(
     let mut engine = Engine {
         aggregation: plan.aggregation,
         pool,
+        domain: &plan.domain,
         request,
         metric,
         event_input,

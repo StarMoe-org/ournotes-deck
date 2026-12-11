@@ -56,7 +56,38 @@ pub(crate) fn candidates(
     if available.iter().map(|&m| pool.members[m].character_id).collect::<HashSet<_>>().len() < 5 - depth {
         return None;
     }
+    if domain.has_member_constraints() {
+        let placed: Vec<usize> = SLOTS[..depth].iter().map(|&s| p.members[s]).collect();
+        if !domain.can_complete_members(pool, &placed, 5 - depth, &available) {
+            return None;
+        }
+    }
     Some((available, required.iter().map(|&m| pool.members[m].character_id).collect()))
+}
+
+/// Resolves `domain`'s Snap bindings and required Snaps into column indices of `domain.snaps()` for `members`.
+/// Returns `None` if a required or bound Snap is absent from `domain.snaps()`.
+pub(crate) fn snap_constraints_for_layout(
+    domain: &CandidateDomain,
+    members: &[usize; 5],
+) -> Option<([Option<Option<usize>>; 5], Vec<usize>)> {
+    let mut fixed = [None; 5];
+    for (slot, &m) in members.iter().enumerate() {
+        if let Some(req) = domain.bound_snap_of(m) {
+            fixed[slot] = Some(match req {
+                None => None,
+                Some(snap_idx) => Some(domain.snaps().iter().position(|&s| s == snap_idx)?),
+            });
+        }
+    }
+    let mut required_cols = Vec::new();
+    for &snap_idx in domain.required_snaps() {
+        let col = domain.snaps().iter().position(|&s| s == snap_idx)?;
+        if !required_cols.contains(&col) {
+            required_cols.push(col);
+        }
+    }
+    Some((fixed, required_cols))
 }
 
 pub(crate) struct TeamPowerBounds {
@@ -157,8 +188,20 @@ impl TeamPowerBounds {
     /// omitted bindings of that layout, even when the leader bound is loose.
     /// The evaluator, never the upper-bound leader constant, supplies results.
     pub(crate) fn frontier(&self, domain: &CandidateDomain, p: &PhysicalDeck, k: usize) -> Vec<PhysicalDeck> {
-        super::matching::best_k_assignments(p.members.map(|m| self.w[m].as_slice()), k)
-            .into_iter()
+        let rows = if domain.has_snap_constraints() {
+            let Some((fixed, required_cols)) = snap_constraints_for_layout(domain, &p.members) else {
+                return Vec::new();
+            };
+            super::matching::best_k_constrained_assignments(
+                p.members.map(|m| self.w[m].as_slice()),
+                k,
+                fixed,
+                &required_cols,
+            )
+        } else {
+            super::matching::best_k_assignments(p.members.map(|m| self.w[m].as_slice()), k)
+        };
+        rows.into_iter()
             .map(|(_, snaps)| PhysicalDeck { members: p.members, snaps: snaps.map(|s| s.map(|j| domain.snaps()[j])) })
             .collect()
     }
@@ -340,7 +383,7 @@ impl TeamPowerBounds {
         p: &PhysicalDeck,
         depth: usize,
     ) -> Option<([i64; 5], [Option<i64>; 5])> {
-        if depth == 0 {
+        if depth == 0 || domain.has_member_constraints() {
             return None;
         }
         let mut deck = *p;

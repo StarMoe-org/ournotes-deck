@@ -352,8 +352,8 @@ fn combined_metric_inputs_are_validated() {
         (combined(&[(combined(&[(points(), 1)]), 1)]), ""),
         (combined(&[(json!({"kind":"scoreAtLeast","threshold":0}), 1)]), "target"),
         (leveled(&[vec![(points(), 1)], vec![(json!({"kind":"power"}), 1)]]), ""),
-        (combined(&(0..9).map(|_| (points(), 1)).collect::<Vec<_>>()), "terms"),
-        (leveled(&[vec![(points(), 1); 5], vec![(challenge_points(), 1); 4]]), "terms"),
+        (combined(&(0..10).map(|_| (points(), 1)).collect::<Vec<_>>()), "terms"),
+        (leveled(&[vec![(points(), 1); 5], vec![(challenge_points(), 1); 5]]), "terms"),
         (
             leveled(&[
                 vec![(items(), 1_000_000_000)],
@@ -486,7 +486,7 @@ fn account_combined_metric_contract_echoes_levels_and_rejects_incomplete_fields(
         capabilities()["combinedMetric"],
         json!({
             "kind":"combined","field":"metric.levels","objective":"lexicographicWeightedExpectedSums",
-            "termMetrics":"metrics","weights":"integer","maxLevels":4,"maxTerms":8,"maxWeight":1_000_000_000,
+            "termMetrics":"metrics","weights":"integer","maxLevels":4,"maxTerms":9,"maxWeight":1_000_000_000,
             "consumption":"metric.consumption"
         })
     );
@@ -545,7 +545,7 @@ fn account_combined_metric_contract_echoes_levels_and_rejects_incomplete_fields(
     let mut invalid = vec![
         (account_leveled(json!([])), "metric.levels"),
         (account_leveled(Value::Array(vec![json!([points]); 5])), "metric.levels"),
-        (account_combined(Value::Array(vec![points.clone(); 9])), "metric.levels"),
+        (account_combined(Value::Array(vec![points.clone(); 10])), "metric.levels"),
         (account_combined(json!([])), "metric.levels[0]"),
         (account_leveled(json!([[points], []])), "metric.levels[1]"),
     ];

@@ -16,14 +16,16 @@ pub(super) fn joint_root_upper(
     let mut upper = None;
     for &(m, choice) in &bounds.choices[from..] {
         let character = pool.members[m].character_id;
+        let snap = if choice == 0 { None } else { Some(domain.snaps()[choice - 1]) };
         if domain.leader().is_some_and(|l| l != m)
             || domain.required().iter().any(|&r| r != m && pool.members[r].character_id == character)
+            || !domain.allows_pair(m, snap)
             || !bounds.allows(SLOTS[0], choice)
         {
             continue;
         }
         p.members[SLOTS[0]] = m;
-        p.snaps[SLOTS[0]] = if choice == 0 { None } else { Some(domain.snaps()[choice - 1]) };
+        p.snaps[SLOTS[0]] = snap;
         let (cap, _) = node_upper(pool, domain, bounds, &p, 1, orders)?;
         upper = Some(upper.map_or(cap, |u: i128| u.max(cap)));
     }
@@ -203,6 +205,10 @@ pub(super) fn joint_regimes(
         Ok(())
     };
     for (i, (domain, rules)) in schedule {
+        if !domain.is_feasible() {
+            e.rec.parts_done += rules.len() as u64;
+            continue;
+        }
         e.rec.frontier.clear();
         if e.expired() {
             bound_pending(e)?;
@@ -542,6 +548,12 @@ pub(super) fn joint_rec(
     {
         return Ok(true);
     }
+    if !domain.required_snaps().is_empty() {
+        let placed_snaps: Vec<_> = SLOTS[..depth].iter().map(|&slot| p.snaps[slot]).collect();
+        if !domain.can_complete_snaps(&placed_snaps, 5 - depth) {
+            return Ok(true);
+        }
+    }
     if let Some(target) = seed_bonus
         && bounds.bonus_upper(e.pool, domain, p, depth).is_some_and(|b| b < target)
     {
@@ -672,6 +684,9 @@ pub(super) fn joint_rec(
         }
     }
     if depth == 5 {
+        if !domain.check_deck(e.pool, p) {
+            return Ok(true);
+        }
         let more = e.consider_within(*p, Some((bounds, domain)), power_upper)?;
         if !more {
             e.unexplored_node(p, depth, domain, bounds, orders)?;
@@ -847,6 +862,9 @@ pub(super) fn joint_rec(
         if snap.is_some() && SLOTS[..depth].iter().any(|&s| p.snaps[s] == snap) {
             continue;
         }
+        if !domain.allows_pair(m, snap) {
+            continue;
+        }
         if !bounds.allows(slot, choice) {
             continue;
         }
@@ -952,14 +970,16 @@ fn maximum_root_upper(
     let mut upper = None;
     for &(m, choice) in &bounds.choices {
         let character = pool.members[m].character_id;
+        let snap = if choice == 0 { None } else { Some(domain.snaps()[choice - 1]) };
         if domain.leader().is_some_and(|l| l != m)
             || domain.required().iter().any(|&r| r != m && pool.members[r].character_id == character)
+            || !domain.allows_pair(m, snap)
             || !bounds.allows(SLOTS[0], choice)
         {
             continue;
         }
         p.members[SLOTS[0]] = m;
-        p.snaps[SLOTS[0]] = if choice == 0 { None } else { Some(domain.snaps()[choice - 1]) };
+        p.snaps[SLOTS[0]] = snap;
         let (cap, _) = bounds.maximum_upper(pool, domain, &p, 1);
         upper = Some(upper.map_or(cap, |u: i128| u.max(cap)));
     }

@@ -21,6 +21,21 @@ fn fixture() -> (Parsed, RecommendationOutcome) {
         exclusions: Exclusions::default(),
         k: 1,
         search,
+        custom_event_effects: None,
+        manual_event: false,
+        bonus_event_id: None,
+        bonus_type: None,
+        parking_active: false,
+        parking_event_id: None,
+        targets: Vec::new(),
+        multi_song_mode: None,
+        arena_sections: None,
+        just_window_constraint: None,
+        luck_samples: 0,
+        play_options: crate::recommendation::play::PlayOptions::default(),
+        raw_play_accuracy: None,
+        raw_miss_every: 0,
+        range_ranks: None,
     };
     let mut outcome = RecommendationOutcome {
         format: crate::types::RESULT_FORMAT,
@@ -65,7 +80,7 @@ fn fixture() -> (Parsed, RecommendationOutcome) {
 fn open_branch_bound_never_becomes_an_account_global_bound() {
     let (parsed, outcome) = fixture();
     for is_final in [false, true] {
-        let answer = result_of(&outcome, &parsed, &Value::Null, Instant::now(), is_final).unwrap();
+        let answer = result_of(&outcome, &parsed, None, &Value::Null, Instant::now(), is_final).unwrap();
         assert_eq!(answer.optimality.lower_bound, Some(json!(150)));
         assert_eq!(answer.optimality.upper_bound, None);
         assert!(!answer.optimality.proven);
@@ -78,7 +93,7 @@ fn open_branch_bound_never_becomes_an_account_global_bound() {
 fn explicit_global_bound_keeps_its_target_denominator() {
     let (parsed, mut outcome) = fixture();
     outcome.telemetry.proof.global_upper_bound = Some("24000".into());
-    let answer = result_of(&outcome, &parsed, &Value::Null, Instant::now(), true).unwrap();
+    let answer = result_of(&outcome, &parsed, None, &Value::Null, Instant::now(), true).unwrap();
     assert_eq!(answer.optimality.lower_bound, Some(json!(150)));
     assert_eq!(answer.optimality.upper_bound, Some(json!(200)));
     assert!(!answer.optimality.proven);
@@ -92,7 +107,7 @@ fn certified_optimum_keeps_the_winners_interval_without_a_scalar_global_bound() 
     outcome.exit_reason = ExitReason::Exhausted;
     outcome.results[0].rank_certified = Some(true);
     outcome.telemetry.proof.upper_bound = None;
-    let answer = result_of(&outcome, &parsed, &Value::Null, Instant::now(), true).unwrap();
+    let answer = result_of(&outcome, &parsed, None, &Value::Null, Instant::now(), true).unwrap();
     assert!(answer.optimality.proven);
     assert_eq!(answer.optimality.lower_bound, Some(json!(150)));
     assert_eq!(answer.optimality.upper_bound, Some(json!(151)));

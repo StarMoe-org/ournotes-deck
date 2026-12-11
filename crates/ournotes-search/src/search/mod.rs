@@ -159,10 +159,20 @@ pub struct Constraints {
     pub leader: Option<i64>,
     /// Member card ids every deck must contain.
     pub include_members: Vec<i64>,
+    /// Snap ids every deck must contain (in any slot).
+    pub include_snaps: Vec<i64>,
     pub exclude_members: Vec<i64>,
     pub exclude_snaps: Vec<i64>,
     /// Decks without snaps.
     pub no_snaps: bool,
+    /// Fixed `(member_id, snap_id)` pairings: the member must appear paired with that snap (`None` = unpaired).
+    pub bindings: Vec<(i64, Option<i64>)>,
+    /// Minimum Gekisou mission member counts `[combo, luck, just]` (`0..=5`, sum `<= 5`; mission type `4` = ALL counts toward each).
+    pub min_mission_members: [usize; 3],
+    /// Optional Arena band restriction (`1..=5`): restricts candidate members to `member.band_id == band_id`.
+    pub band_id: Option<i64>,
+    /// Optional minimum opening Gekisou COMBO bonus (`> 1` filters teams below the threshold).
+    pub min_combo_bonus: Option<i64>,
 }
 
 #[derive(Clone, Debug)]
@@ -229,15 +239,43 @@ pub struct SearchOutcome {
 pub(crate) fn resolve_allowed(pool: &Pool, c: &Constraints) -> Result<(Allowed, Vec<usize>), Error> {
     let idx =
         |id: i64| pool.member_index(id).ok_or_else(|| Error::Input(format!("member card {id} is not in the roster")));
-    let mut members = vec![true; pool.members.len()];
+    if let Some(band_id) = c.band_id
+        && !(1..=5).contains(&band_id)
+    {
+        return Err(Error::Input(format!("band constraint {band_id} must be in 1..=5")));
+    }
+    if c.min_mission_members.iter().any(|&v| v > 5) || c.min_mission_members.iter().sum::<usize>() > 5 {
+        return Err(Error::Input("minMissionMembers must have each entry in 0..=5 with sum <= 5".into()));
+    }
+    if let Some(min_combo) = c.min_combo_bonus
+        && min_combo < 1
+    {
+        return Err(Error::Input("minComboBonus must be >= 1".into()));
+    }
+    let mut excluded = vec![false; pool.members.len()];
     for &id in &c.exclude_members {
-        members[idx(id)?] = false;
+        excluded[idx(id)?] = true;
+    }
+    let mut members = vec![true; pool.members.len()];
+    for (i, m) in pool.members.iter().enumerate() {
+        if excluded[i] || c.band_id.is_some_and(|band| m.band_id != band) {
+            members[i] = false;
+        }
     }
     let mut required = Vec::new();
     for &id in &c.include_members {
         let i = idx(id)?;
-        if !members[i] {
+        if excluded[i] {
             return Err(Error::Input(format!("member card {id} is both required and excluded")));
+        }
+        if !required.contains(&i) {
+            required.push(i);
+        }
+    }
+    for &(member_id, _) in &c.bindings {
+        let i = idx(member_id)?;
+        if excluded[i] {
+            return Err(Error::Input(format!("member card {member_id} is both bound and excluded")));
         }
         if !required.contains(&i) {
             required.push(i);
@@ -247,7 +285,7 @@ pub(crate) fn resolve_allowed(pool: &Pool, c: &Constraints) -> Result<(Allowed, 
         None => None,
         Some(id) => {
             let i = idx(id)?;
-            if !members[i] {
+            if excluded[i] {
                 return Err(Error::Input(format!("member card {id} is both the leader and excluded")));
             }
             Some(i)

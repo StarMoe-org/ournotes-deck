@@ -6,6 +6,7 @@ pub(super) struct Engine<'a, 'm> {
     /// How the payoffs of a team's performance orders combine into the team's value.
     pub(super) aggregation: Aggregation,
     pub(super) pool: &'a Pool<'m>,
+    pub(super) domain: &'a crate::domain::CandidateDomain,
     pub(super) request: &'a SearchRequest,
     pub(super) metric: &'a Metric,
     pub(super) event_input: Option<&'a EventPayoffInput>,
@@ -202,6 +203,9 @@ impl Engine<'_, '_> {
         self.offered = None;
         if self.expired() {
             return Ok(false);
+        }
+        if !self.domain.check_deck(self.pool, &physical) {
+            return Ok(true);
         }
         let physical = if self.team_identity() { uniform::canonical(self.pool, &physical) } else { physical };
         self.tel.caches.candidates.lookups += 1;

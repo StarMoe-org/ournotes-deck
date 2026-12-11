@@ -106,14 +106,16 @@ impl RootOrder {
         let mut rows = Vec::new();
         for (index, &(m, choice)) in bounds.choices.iter().enumerate() {
             let character = e.pool.members[m].character_id;
+            let snap = snap_of(domain, choice);
             if domain.leader().is_some_and(|l| l != m)
                 || domain.required().iter().any(|&r| r != m && e.pool.members[r].character_id == character)
+                || !domain.allows_pair(m, snap)
                 || !bounds.allows(SLOTS[0], choice)
             {
                 continue;
             }
             p.members[SLOTS[0]] = m;
-            p.snaps[SLOTS[0]] = snap_of(domain, choice);
+            p.snaps[SLOTS[0]] = snap;
             let cap = super::node_upper(e.pool, domain, bounds, &p, 1, orders)?;
             rows.push(((m, choice), cap, bounds.root_key(e.pool, domain, &p, index, orders)?.unwrap_or(cap)));
         }

@@ -196,6 +196,9 @@ fn members(
         }
     }
     if depth == 5 {
+        if !domain.check_members_complete(e.pool, &p.members) {
+            return Ok(true);
+        }
         e.tel.composition.compositions += 1;
         let mut seeds = std::collections::HashSet::new();
         let more = (!bounds.uses_class_search() || seed_team(p, &mut seeds, domain, bounds, orders, e)?)
@@ -288,7 +291,7 @@ fn team(
         e.tel.composition.power_frontier_closed += 1;
         return Ok(true);
     }
-    if bounds.uses_class_search() {
+    if bounds.uses_class_search() && !domain.has_snap_constraints() {
         for proposal in bounds.weighted_layout_seeds(domain, p, orders) {
             if evaluated.contains(&proposal.snaps) {
                 continue;
@@ -306,7 +309,7 @@ fn team(
     let canonical = super::uniform::canonical(e.pool, &proposal);
     let cap_attained = e.certified.is_none()
         && e.top.iter().any(|entry| entry.physical == canonical && entry.evaluation.expected_payoff.numerator == cap);
-    if bounds.has_terminal_payoff_cap() && cap_attained {
+    if !domain.has_snap_constraints() && bounds.has_terminal_payoff_cap() && cap_attained {
         let proposals = bounds.layout_power_frontier(e.pool, domain, p, e.request.k);
         let exhausted = proposals.len() < e.request.k;
         let last = proposals.last().copied();
@@ -361,6 +364,12 @@ fn snaps(
     if depth == 5 && evaluated.contains(&p.snaps) {
         return Ok(true);
     }
+    if !domain.required_snaps().is_empty() {
+        let placed_snaps: Vec<_> = SLOTS[..depth].iter().map(|&s| p.snaps[s]).collect();
+        if !domain.can_complete_snaps(&placed_snaps, 5 - depth) {
+            return Ok(true);
+        }
+    }
     if e.safe_cutoff().is_some() {
         e.tel.composition.team.checks += 1;
         let (cap, power) = bounds.composition_expected_upper(e.pool, domain, p, 5, depth, false, orders)?;
@@ -370,13 +379,20 @@ fn snaps(
         }
     }
     if depth == 5 {
+        if !domain.check_deck(e.pool, p) {
+            return Ok(true);
+        }
         // The leaf sums the team's per-order caps (cheap, raw, fine) before simulating.
         return e.consider_with(*p, Some((bounds, domain)));
     }
     let slot = SLOTS[depth];
+    let member = p.members[slot];
     for &choice in &choices[slot] {
         let snap = if choice == 0 { None } else { Some(domain.snaps()[choice - 1]) };
         if snap.is_some() && SLOTS[..depth].iter().any(|&s| p.snaps[s] == snap) {
+            continue;
+        }
+        if !domain.allows_pair(member, snap) {
             continue;
         }
         p.snaps[slot] = snap;

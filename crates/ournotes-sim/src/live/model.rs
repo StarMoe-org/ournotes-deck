@@ -88,11 +88,19 @@ impl Play {
 
 /// Frame rate of [`JudgementStream::theoretical_best`].
 pub const THEORETICAL_FPS: i64 = 60;
+/// Frame rates accepted by [`JudgementStream::with_accuracy_at_fps`].
+pub const SUPPORTED_FRAME_RATES: [i64; 4] = [30, 60, 90, 120];
 /// How long [`JudgementStream::theoretical_best`] keeps playing after the last judged note and the last skill event.
 pub const THEORETICAL_TAIL_MS: i32 = 2000;
 /// Frame delta time in seconds of the default plays, and of a judgement stream without `deltaTimes`.
 pub const THEORETICAL_DT: f32 = 1.0 / 60.0;
 
+/// Judgement of the Miss result.
+const SIMULATE_MISS: i32 = 1;
+/// Judgement of the Bad result.
+const SIMULATE_BAD: i32 = 2;
+/// Judgement of the Good result.
+const SIMULATE_GOOD: i32 = 3;
 /// Judgement of the Great result.
 const SIMULATE_GREAT: i32 = 4;
 /// Judgement of the Just result.
@@ -188,18 +196,36 @@ impl JustRule {
     }
 }
 
-/// The accuracy of a play: the share of the judged notes hit Great, and the share of the notes that can still be
-/// judged Just that are hit Just. The default (0, 1) is the theoretical best play.
+/// The accuracy of a play: the shares of judged notes hit Great, Good, Bad and Miss, and the share of remaining
+/// Just-capable notes hit Just. The default (0 Great/Good/Bad/Miss, 1 Just) is the theoretical best play.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Accuracy {
     pub great_fraction: f64,
+    #[serde(default)]
+    pub good_fraction: f64,
+    #[serde(default)]
+    pub bad_fraction: f64,
+    #[serde(default)]
+    pub miss_fraction: f64,
     pub just_fraction: f64,
+}
+
+impl Accuracy {
+    /// Accuracy with Great and Just fractions only (no Good/Bad/Miss).
+    pub const fn new(great_fraction: f64, just_fraction: f64) -> Self {
+        Self { great_fraction, good_fraction: 0.0, bad_fraction: 0.0, miss_fraction: 0.0, just_fraction }
+    }
+
+    /// Whether any lower-judgement share (Good, Bad or Miss) is positive.
+    pub fn has_lower_judgements(&self) -> bool {
+        self.good_fraction > 0.0 || self.bad_fraction > 0.0 || self.miss_fraction > 0.0
+    }
 }
 
 impl Default for Accuracy {
     fn default() -> Self {
-        Accuracy { great_fraction: 0.0, just_fraction: 1.0 }
+        Accuracy::new(0.0, 1.0)
     }
 }
 
@@ -210,7 +236,10 @@ pub struct AccuracyCounts {
     /// Judged notes.
     pub total: usize,
     pub great: usize,
-    /// The notes not hit Great that can be judged Just.
+    pub good: usize,
+    pub bad: usize,
+    pub miss: usize,
+    /// The notes not hit Great/Good/Bad/Miss that can be judged Just.
     pub just_eligible: usize,
     pub just: usize,
     pub perfect: usize,
@@ -239,12 +268,12 @@ fn in_windows(windows: &[(usize, usize)], frame: usize) -> bool {
     windows.iter().any(|&(first, last)| first <= frame && frame < last)
 }
 
-/// Frame times at [`THEORETICAL_FPS`] from 0 up to `end` ms.
-fn theoretical_frames(end: i64) -> Vec<i32> {
+/// Frame times at `fps` Hz from 0 up to `end` ms.
+fn theoretical_frames_at_fps(end: i64, fps: i64) -> Vec<i32> {
     let mut frames = Vec::new();
     let mut k = 0i64;
     loop {
-        let t = k * 1000 / THEORETICAL_FPS;
+        let t = k * 1000 / fps;
         if t > end {
             break;
         }
@@ -252,6 +281,21 @@ fn theoretical_frames(end: i64) -> Vec<i32> {
         k += 1;
     }
     frames
+}
+
+fn check_fps(fps: i64) -> Result<(), Error> {
+    if !SUPPORTED_FRAME_RATES.contains(&fps) {
+        return Err(Error::Input(format!("frameRate {fps} is not supported (expected one of 30, 60, 90, 120)")));
+    }
+    Ok(())
+}
+
+fn delta_times_for_fps(frame_count: usize, fps: i64) -> Option<Vec<f32>> {
+    if fps == THEORETICAL_FPS {
+        None
+    } else {
+        Some(vec![1.0f32 / fps as f32; frame_count])
+    }
 }
 
 /// The latest time of any chart note (judged or not) or skill event: the end a complete play's clock must reach.
@@ -267,10 +311,16 @@ impl JudgementStream {
     /// time reaches its chart time, with the chart time as its judgement time, in the order (chart time, note id)
     /// within a frame. Gekisou off never enables the Just judgement, so Perfect is the highest; the random seed is 0.
     pub fn theoretical_best(chart: &Chart) -> JudgementStream {
+        Self::theoretical_best_at_fps(chart, THEORETICAL_FPS).expect("60 fps is supported")
+    }
+
+    /// Theoretical best play with Gekisou off at a declared frame rate (`30 | 60 | 90 | 120` Hz).
+    pub fn theoretical_best_at_fps(chart: &Chart, fps: i64) -> Result<JudgementStream, Error> {
+        check_fps(fps)?;
         let mut judged: Vec<_> = chart.notes.iter().filter(|n| is_judgement_note(n.note_type)).collect();
         judged.sort_by_key(|n| (n.time_ms, n.id));
         let last = chart_end_ms(chart).max(0);
-        let frames = theoretical_frames(last as i64 + THEORETICAL_TAIL_MS as i64);
+        let frames = theoretical_frames_at_fps(last as i64 + THEORETICAL_TAIL_MS as i64, fps);
         let rows = judged
             .iter()
             .map(|n| {
@@ -278,7 +328,8 @@ impl JudgementStream {
                 [f as i32, n.id, SIMULATE_PERFECT as i32, n.time_ms]
             })
             .collect();
-        JudgementStream { frames, judged: rows, base_seed: 0, assist: false, delta_times: None }
+        let delta_times = delta_times_for_fps(frames.len(), fps);
+        Ok(JudgementStream { frames, judged: rows, base_seed: 0, assist: false, delta_times })
     }
 
     /// The default play ("theoretical best") of a live with Gekisou on, at [`THEORETICAL_FPS`] with delta time
@@ -293,12 +344,23 @@ impl JudgementStream {
         judgement_types: &[i32],
         rule: &JustRule,
     ) -> Result<JudgementStream, Error> {
+        Self::theoretical_best_gekisou_at_fps(chart, judgement_types, rule, THEORETICAL_FPS)
+    }
+
+    /// Theoretical best play with Gekisou on at a declared frame rate (`30 | 60 | 90 | 120` Hz).
+    pub fn theoretical_best_gekisou_at_fps(
+        chart: &Chart,
+        judgement_types: &[i32],
+        rule: &JustRule,
+        fps: i64,
+    ) -> Result<JudgementStream, Error> {
+        check_fps(fps)?;
         check_types(chart, judgement_types)?;
         let mut judged: Vec<_> =
             chart.notes.iter().zip(judgement_types).filter(|(n, _)| is_judgement_note(n.note_type)).collect();
         judged.sort_by_key(|(n, _)| (n.time_ms, n.id));
         let last = chart_end_ms(chart).max(rule.last_fever_end()).max(0);
-        let frames = theoretical_frames(last as i64 + THEORETICAL_TAIL_MS as i64);
+        let frames = theoretical_frames_at_fps(last as i64 + THEORETICAL_TAIL_MS as i64, fps);
         let windows = rule.windows(&frames);
         let rows = judged
             .iter()
@@ -309,53 +371,118 @@ impl JudgementStream {
                 [f as i32, n.id, j, n.time_ms]
             })
             .collect();
-        Ok(JudgementStream { frames, judged: rows, base_seed: 0, assist: false, delta_times: None })
+        let delta_times = delta_times_for_fps(frames.len(), fps);
+        Ok(JudgementStream { frames, judged: rows, base_seed: 0, assist: false, delta_times })
     }
 
-    /// The play of a stated accuracy, built from the theoretical best play (Gekisou off: [`Self::theoretical_best`],
-    /// on: [`Self::theoretical_best_gekisou`] with `rule`). Only judgements change; frames, notes and their order stay.
-    /// Of the `n` judged notes, in stream order, `round(n * greatFraction)` are judged Great, spread evenly over the
-    /// order (see `choose_evenly`). Of the remaining notes, the ones the theoretical best play judges Just (their
-    /// judgement type allows Just and the Just judgement is enabled in their frame) can be judged Just:
-    /// `round(m * justFraction)` of these `m` notes, spread evenly over their order, are judged Just and every other
-    /// note Perfect. Rounding takes halves up. The play is one deterministic plan, not an expectation over plans.
-    /// An Input error when a fraction is not in `[0, 1]`, or when Gekisou is off and `justFraction` is not 0
-    /// (the Just judgement is never enabled).
+    /// The play of a stated accuracy at 60 fps, built from the theoretical best play.
     pub fn with_accuracy(
         chart: &Chart,
         judgement_types: &[i32],
         rule: Option<&JustRule>,
         accuracy: Accuracy,
     ) -> Result<(JudgementStream, AccuracyCounts), Error> {
-        let Accuracy { great_fraction, just_fraction } = accuracy;
-        for (name, value) in [("greatFraction", great_fraction), ("justFraction", just_fraction)] {
+        Self::with_accuracy_at_fps(chart, judgement_types, rule, accuracy, THEORETICAL_FPS)
+    }
+
+    /// The play of a stated accuracy at `fps` (`30 | 60 | 90 | 120` Hz).
+    /// When Good/Bad/Miss are zero, selects Great notes via `choose_evenly(total, great)` identically to the original
+    /// Great/Just builder. When any of Good/Bad/Miss are positive, spreads the combined non-Perfect share evenly across
+    /// the chart and partitions those positions evenly across Miss, Bad, Good and Great.
+    pub fn with_accuracy_at_fps(
+        chart: &Chart,
+        judgement_types: &[i32],
+        rule: Option<&JustRule>,
+        accuracy: Accuracy,
+        fps: i64,
+    ) -> Result<(JudgementStream, AccuracyCounts), Error> {
+        check_fps(fps)?;
+        let Accuracy { great_fraction, good_fraction, bad_fraction, miss_fraction, just_fraction } = accuracy;
+        for (name, value) in [
+            ("greatFraction", great_fraction),
+            ("goodFraction", good_fraction),
+            ("badFraction", bad_fraction),
+            ("missFraction", miss_fraction),
+            ("justFraction", just_fraction),
+        ] {
             if !(0.0..=1.0).contains(&value) {
                 return Err(Error::Input(format!("accuracy {name} {value} is not in [0, 1]")));
             }
         }
+        if great_fraction + good_fraction + bad_fraction + miss_fraction > 1.0 + 1e-9 {
+            return Err(Error::Input(
+                "accuracy greatFraction + goodFraction + badFraction + missFraction must not exceed 1".into(),
+            ));
+        }
         let mut stream = match rule {
-            Some(rule) => Self::theoretical_best_gekisou(chart, judgement_types, rule)?,
+            Some(rule) => Self::theoretical_best_gekisou_at_fps(chart, judgement_types, rule, fps)?,
             None if just_fraction != 0.0 => {
                 return Err(Error::Input("accuracy justFraction must be 0 with Gekisou off".into()));
             }
             None => {
                 check_types(chart, judgement_types)?;
-                Self::theoretical_best(chart)
+                Self::theoretical_best_at_fps(chart, fps)?
             }
         };
         let total = stream.judged.len();
-        let great = rounded_share(total, great_fraction);
+        let mut great = rounded_share(total, great_fraction);
+        let mut good = rounded_share(total, good_fraction);
+        let mut bad = rounded_share(total, bad_fraction);
+        let mut miss = rounded_share(total, miss_fraction);
+        let mut excess = (great + good + bad + miss).saturating_sub(total);
+        for bucket in [&mut miss, &mut bad, &mut good, &mut great] {
+            let cut = excess.min(*bucket);
+            *bucket -= cut;
+            excess -= cut;
+        }
         let mut grade = vec![SIMULATE_PERFECT as i32; total];
-        choose_evenly(total, great, |i| grade[i] = SIMULATE_GREAT);
-        let eligible: Vec<usize> =
-            (0..total).filter(|&i| grade[i] != SIMULATE_GREAT && stream.judged[i][2] == SIMULATE_JUST).collect();
+        if good == 0 && bad == 0 && miss == 0 {
+            choose_evenly(total, great, |i| grade[i] = SIMULATE_GREAT);
+        } else {
+            let non_perfect = great + good + bad + miss;
+            let mut slots = Vec::with_capacity(non_perfect);
+            choose_evenly(total, non_perfect, |i| slots.push(i));
+            let assign = |pool: &mut Vec<usize>, count: usize, code: i32, out: &mut [i32]| {
+                if count == 0 {
+                    return;
+                }
+                let mut picked = vec![false; pool.len()];
+                choose_evenly(pool.len(), count, |k| picked[k] = true);
+                let mut next = Vec::with_capacity(pool.len() - count);
+                for (k, &idx) in pool.iter().enumerate() {
+                    if picked[k] {
+                        out[idx] = code;
+                    } else {
+                        next.push(idx);
+                    }
+                }
+                *pool = next;
+            };
+            assign(&mut slots, miss, SIMULATE_MISS, &mut grade);
+            assign(&mut slots, bad, SIMULATE_BAD, &mut grade);
+            assign(&mut slots, good, SIMULATE_GOOD, &mut grade);
+            for idx in slots {
+                grade[idx] = SIMULATE_GREAT;
+            }
+        }
+        let eligible: Vec<usize> = (0..total)
+            .filter(|&i| grade[i] == SIMULATE_PERFECT as i32 && stream.judged[i][2] == SIMULATE_JUST)
+            .collect();
         let just = rounded_share(eligible.len(), just_fraction);
         choose_evenly(eligible.len(), just, |k| grade[eligible[k]] = SIMULATE_JUST);
         for (row, g) in stream.judged.iter_mut().zip(grade) {
             row[2] = g;
         }
-        let counts =
-            AccuracyCounts { total, great, just_eligible: eligible.len(), just, perfect: total - great - just };
+        let counts = AccuracyCounts {
+            total,
+            great,
+            good,
+            bad,
+            miss,
+            just_eligible: eligible.len(),
+            just,
+            perfect: total - great - good - bad - miss - just,
+        };
         Ok((stream, counts))
     }
 

@@ -82,9 +82,11 @@ struct TableRaw {
     rows: Vec<Vec<Box<RawValue>>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct AssetRaw {
+    #[serde(default)]
     key: String,
+    #[serde(default)]
     sha256: String,
 }
 
@@ -114,6 +116,7 @@ struct FeversRaw {
 #[serde(rename_all = "camelCase")]
 struct ChartRaw {
     score_id: i64,
+    #[serde(default)]
     asset: AssetRaw,
     notes: NotesRaw,
     skill_events: TimesRaw,
@@ -233,8 +236,9 @@ impl DeckData {
         for c in raw.charts {
             charts.push(chart_of(c, &master)?);
         }
-        if charts.windows(2).any(|w| w[0].score_id >= w[1].score_id) {
-            return Err(Error::Input("deck data: charts are not sorted by score id".into()));
+        charts.sort_by_key(|c| c.score_id);
+        if let Some(dup) = charts.windows(2).find(|w| w[0].score_id == w[1].score_id) {
+            return Err(Error::Input(format!("deck data: duplicate chart for score id {}", dup[0].score_id)));
         }
         Ok(DeckData { provenance: raw.provenance, sha256: Some(sha256), master, charts })
     }

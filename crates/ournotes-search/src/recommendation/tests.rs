@@ -126,6 +126,21 @@ fn certified_team_keeps_rational_bounds_without_fabricating_exact_values_or_orde
         exclusions: Exclusions::default(),
         k: 5,
         search,
+        custom_event_effects: None,
+        manual_event: false,
+        bonus_event_id: None,
+        bonus_type: None,
+        parking_active: false,
+        parking_event_id: None,
+        targets: Vec::new(),
+        multi_song_mode: None,
+        arena_sections: None,
+        just_window_constraint: None,
+        luck_samples: 0,
+        play_options: crate::recommendation::play::PlayOptions::default(),
+        raw_play_accuracy: None,
+        raw_miss_every: 0,
+        range_ranks: None,
     };
     let outcome = RecommendationOutcome {
         format: crate::types::RESULT_FORMAT,
@@ -160,7 +175,7 @@ fn certified_team_keeps_rational_bounds_without_fabricating_exact_values_or_orde
             order_outcomes: vec![],
         }],
     };
-    let rows = teams(&outcome, &parsed, true).unwrap();
+    let rows = teams(&outcome, &parsed, None, true).unwrap();
     let wire = serde_json::to_value(&rows[0]).unwrap();
     assert!(wire["value"]["exact"].is_null());
     assert!(wire["orders"].is_null());
@@ -213,7 +228,30 @@ fn capabilities_report_missing_domains_without_calling_them_complete() {
     assert_eq!(value["aggregations"]["expected"], value["metrics"]);
     assert_eq!(value["aggregations"]["maximum"], value["metrics"]);
     assert_eq!(value["aggregationTieBreak"]["maximum"][0], "maximumPayoff");
-    assert_eq!(value["luckGreatConversions"], false);
+    assert_eq!(value["luckGreatConversions"], true);
+    assert_eq!(value["ranks"], json!([1, 2, 3, 4, 5]));
+    assert_eq!(value["gekisouRank"], true);
+    assert_eq!(value["gekisouRangeRanks"], true);
+    assert_eq!(value["frameRates"], json!([30, 60, 90, 120]));
+    assert_eq!(value["rewardRoomModes"], json!(["battle", "solo"]));
+    assert_eq!(value["manualEventBonuses"], true);
+    assert_eq!(value["songRules"], true);
+    assert_eq!(value["arenaRules"], true);
+    assert_eq!(value["arenaSections"], true);
+    assert_eq!(value["crossSong"], true);
+    assert_eq!(value["crossSongMean"], true);
+    assert_eq!(value["resume"], true);
+    assert_eq!(value["teamGrowth"], true);
+    assert_eq!(value["eventParking"], true);
+    assert_eq!(value["minMissionMembers"], true);
+    assert_eq!(value["minComboBonus"], true);
+    assert_eq!(value["minJustWindow"], true);
+    assert_eq!(value["justWindowCoverage"], true);
+    assert_eq!(value["luckSampling"], true);
+    assert_eq!(value["orderTiming"], true);
+    assert_eq!(value["optimalTimingGuide"], true);
+    assert_eq!(value["gekisoTimingGuide"], true);
+    assert_eq!(value["cumulativeTiming"], true);
     assert_eq!(value["requestFormat"], REQUEST_FORMAT);
     assert_eq!(value["support"]["freeLive"]["scoreAndLife"], "proven");
     assert_eq!(value["support"]["tryLive"]["score"], "proven");

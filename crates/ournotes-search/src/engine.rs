@@ -187,8 +187,24 @@ pub fn recommend_account(
     crate::recommendation::recommend(data, account_json, request_json, progress)
 }
 
+/// [`recommend_account`] with optional candidate continuation JSON (`seedJson`) from a previous run.
+pub fn recommend_account_with_seed(
+    data: &DeckData,
+    account_json: &str,
+    request_json: &str,
+    progress: Option<AnswerProgress<'_>>,
+    seed_json: Option<&str>,
+) -> Answer {
+    crate::recommendation::recommend_with_seed(data, account_json, request_json, progress, seed_json)
+}
+
 /// What [`recommend_account`] computes: goals, metrics per goal, accuracy, ranks and the goals whose power reads the
 /// held events.
 pub fn capabilities() -> serde_json::Value {
     crate::recommendation::capabilities()
+}
+
+/// Evaluate single-step, cap, and full-upgrade growth scenarios for a fixed team (`moenotes.deck-growth/1`).
+pub fn evaluate_growth(data: &DeckData, account_json: &str, request_json: &str, team_json: &str) -> String {
+    crate::growth::evaluate_growth(data, account_json, request_json, team_json)
 }

@@ -121,10 +121,9 @@ pub(crate) fn negative_scores_unpaid(
     paid: impl Fn(i64) -> bool,
 ) -> bool {
     use ournotes_sim::event;
-    use ournotes_sim::scenario::Scenario;
     let Some(music) = pool.master.live_music(context.resolved.live_music_id) else { return false };
     let group = music.live_score_rank_group;
-    if !matches!(context.scenario, Scenario::Battle(_) | Scenario::Arena { .. }) {
+    if !context.uses_multiplayer_score_rank(input) {
         return event::score_rank(pool.master, group, -1).is_err();
     }
     input.multiplayer_score_policy.as_ref().and_then(|policy| policy.total_and_count(-1).ok()).is_some_and(

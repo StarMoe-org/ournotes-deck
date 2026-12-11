@@ -200,6 +200,9 @@ fn visit(
         }
     }
     if depth == 5 {
+        if !domain.check_members_complete(e.pool, &p.members) {
+            return Ok(true);
+        }
         let bare = PhysicalDeck { members: p.members, snaps: [None; 5] };
         let base = e.pool.deck_power(&bare.as_deck(), e.song, e.event)?.power();
         for (bound, power, deck) in bounds.frontier(domain, p, i64::from(base), k)? {
