@@ -6,6 +6,7 @@ mod common;
 use common::{Rng, Synth, extend_table, replace_table, set_column, synth_snaps};
 use ournotes_search::engine::{self, evaluate_growth, recommend_account, recommend_account_with_seed};
 use ournotes_search::recommendation::Status;
+use ournotes_search::search::Completion;
 use ournotes_search::types::{Execution, Limits, Metric, RecommendationRequest, Scene, Strategy};
 use ournotes_sim::cards::Roster;
 use ournotes_sim::data::DeckData;
@@ -53,17 +54,9 @@ fn rich_fixture() -> (DeckData, Value, Roster) {
     replace_table(
         &mut s,
         "MasterCharacter",
-        Value::Array(
-            (1..=characters)
-                .map(|id| json!({"_id": id, "_bandID": if id <= 6 { 1 } else { 2 }}))
-                .collect(),
-        ),
+        Value::Array((1..=characters).map(|id| json!({"_id": id, "_bandID": if id <= 6 { 1 } else { 2 }})).collect()),
     );
-    replace_table(
-        &mut s,
-        "MasterBand",
-        json!([{"_id": 1}, {"_id": 2}]),
-    );
+    replace_table(&mut s, "MasterBand", json!([{"_id": 1}, {"_id": 2}]));
     set_column(&mut s, "MasterCharacterRank", &mut |row| {
         row["_exp"] = json!((row["_rank"].as_i64().unwrap() - 1) * 100);
     });
@@ -267,11 +260,7 @@ fn rich_fixture() -> (DeckData, Value, Roster) {
             "_conditionTargetIDs": [], "_maxCumulativeCount": 5
         })],
     );
-    extend_table(
-        &mut s,
-        "MasterLiveSkill",
-        vec![json!({"_id": 10, "_skillCategories": [1]})],
-    );
+    extend_table(&mut s, "MasterLiveSkill", vec![json!({"_id": 10, "_skillCategories": [1]})]);
     extend_table(
         &mut s,
         "MasterLiveSkillEffect",
@@ -598,6 +587,8 @@ fn rich_fixture() -> (DeckData, Value, Roster) {
 #[test]
 fn constraints_exhaustive_matches_branch_and_bound() {
     let (data, _account, roster) = rich_fixture();
+    // Compare completed Top-K results: the default deadline can leave different partial frontiers.
+    let limits = Limits { time_limit_ms: None, ..Default::default() };
 
     // Test 1: includeSnaps + bindings (paired & explicit unbound) + band_id on Power & FreeLive.
     for (exec, scene) in [
@@ -640,7 +631,7 @@ fn constraints_exhaustive_matches_branch_and_bound() {
             },
             k: 3,
             strategy: Strategy::Exhaustive,
-            limits: Limits::default(),
+            limits: limits.clone(),
             network_confirmations: None,
             simulation: Default::default(),
             initial_decks: Vec::new(),
@@ -649,6 +640,16 @@ fn constraints_exhaustive_matches_branch_and_bound() {
         let exh = engine::recommend(&data, &roster, &base).unwrap();
         base.strategy = Strategy::BranchAndBound;
         let bnb = engine::recommend(&data, &roster, &base).unwrap();
+        assert_eq!(
+            (exh.completion, bnb.completion),
+            (Completion::Complete, Completion::Complete),
+            "{:?}: exhaustive {:?} ({:.0}ms), branch-and-bound {:?} ({:.0}ms)",
+            base.execution,
+            exh.exit_reason,
+            exh.elapsed_ms,
+            bnb.exit_reason,
+            bnb.elapsed_ms,
+        );
         assert_eq!(exh.results.len(), bnb.results.len());
         assert!(!exh.results.is_empty());
         for (a, b) in exh.results.iter().zip(bnb.results.iter()) {
@@ -662,6 +663,7 @@ fn constraints_exhaustive_matches_branch_and_bound() {
             assert!(b.snaps.contains(&Some(5)), "snap 5 included");
             assert!(!b.members.contains(&7), "band 2 member 7 excluded by band_id=1");
         }
+        assert_eq!(exh.results, bnb.results, "{:?}", base.execution);
     }
 
     // Test 2: minMissionMembers (including ALL=4 counting for COMBO, LUCK, AND JUST) + minComboBonus.
@@ -686,7 +688,7 @@ fn constraints_exhaustive_matches_branch_and_bound() {
         },
         k: 3,
         strategy: Strategy::Exhaustive,
-        limits: Limits::default(),
+        limits,
         network_confirmations: None,
         simulation: Default::default(),
         initial_decks: Vec::new(),
@@ -695,6 +697,15 @@ fn constraints_exhaustive_matches_branch_and_bound() {
     let exh = engine::recommend(&data, &roster, &gek_req).unwrap();
     gek_req.strategy = Strategy::BranchAndBound;
     let bnb = engine::recommend(&data, &roster, &gek_req).unwrap();
+    assert_eq!(
+        (exh.completion, bnb.completion),
+        (Completion::Complete, Completion::Complete),
+        "mission constraints: exhaustive {:?} ({:.0}ms), branch-and-bound {:?} ({:.0}ms)",
+        exh.exit_reason,
+        exh.elapsed_ms,
+        bnb.exit_reason,
+        bnb.elapsed_ms,
+    );
     assert!(!exh.results.is_empty());
     assert_eq!(exh.results.len(), bnb.results.len());
     for (a, b) in exh.results.iter().zip(bnb.results.iter()) {
@@ -702,6 +713,7 @@ fn constraints_exhaustive_matches_branch_and_bound() {
         assert!(b.members.contains(&1) && b.members.contains(&6), "minComboBonus=5 requires members 1 and 6");
         assert!(b.members.contains(&3) && b.members.contains(&4), "min JUST=2 requires member 3 (JUST) and 4 (ALL)");
     }
+    assert_eq!(exh.results, bnb.results, "mission constraints");
 }
 
 #[test]
@@ -803,7 +815,8 @@ fn song_rules_arena_custom_and_cross_song_resume() {
     assert!(res.optimality.proven);
     assert!(res.teams.iter().all(|t| t.song.is_some()));
     let seed_json = serde_json::to_string(&cross_ans).unwrap();
-    let resumed = recommend_account_with_seed(&data, &account.to_string(), &cross_req.to_string(), None, Some(&seed_json));
+    let resumed =
+        recommend_account_with_seed(&data, &account.to_string(), &cross_req.to_string(), None, Some(&seed_json));
     assert_eq!(resumed.status, Status::Ok);
     assert_eq!(
         resumed.result.as_ref().unwrap().teams[0].value.as_ref().unwrap().score,

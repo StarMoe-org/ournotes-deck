@@ -11,6 +11,7 @@ fn with_life<T>(life: i32, f: impl FnOnce(&mut CheckCtx) -> T) -> T {
         current_combo: 0,
         judged: &[],
         events: &[],
+        live_effects: &[],
         gk: None,
         prev_confirmed_rank: None,
     })
@@ -384,4 +385,88 @@ fn cumulative_factory_life_initial_cap_and_signed_judgements() {
     let f = Factory::new(&master, &[], 0, 0, 0);
     assert!(f.cumulative(0, 0).unwrap().is_none());
     assert!(f.cumulative(1, 0).is_err());
+}
+
+#[test]
+fn condition_5022_snap_member_live_skill_effecting_exact_semantics() {
+    use super::super::{END_FRAME, EXECUTE_FRAME, EXECUTING, STAY};
+    use serde_json::json;
+
+    let rows = json!({"_allData": [
+        {"_id": 1, "_conditionType": 5022, "_conditionValues": [], "_conditionTargetIDs": [], "_isPositive": true}
+    ]})
+    .to_string();
+    let master = Master::from_json_tables(|n| (n == "MasterSkillCondition").then_some(rows.as_str())).unwrap();
+    let mut c = Factory::new(&master, &[], 1000, 0, 0).one(1, 1).unwrap().unwrap();
+    assert!(!c.count_resettable());
+
+    const EXACT_BOUNDARY: [LiveEffectSnapshot; 1] = [LiveEffectSnapshot {
+        member: 1,
+        state: EXECUTING,
+        act: 1.0,
+        execute_ms: 100,
+        extended_ms: 0.0,
+    }];
+    const EXTENDED: [LiveEffectSnapshot; 1] = [LiveEffectSnapshot { extended_ms: 500.0, ..EXACT_BOUNDARY[0] }];
+    const NON_EXPIRING: [LiveEffectSnapshot; 1] = [LiveEffectSnapshot {
+        member: 1,
+        state: EXECUTE_FRAME,
+        act: 0.0,
+        execute_ms: 100,
+        extended_ms: 0.0,
+    }];
+    const IGNORED: [LiveEffectSnapshot; 3] = [
+        LiveEffectSnapshot { state: STAY, ..NON_EXPIRING[0] },
+        LiveEffectSnapshot { state: END_FRAME, ..NON_EXPIRING[0] },
+        LiveEffectSnapshot { member: 2, ..NON_EXPIRING[0] },
+    ];
+
+    with_life(1000, |ctx| {
+        // Step A: first matching event sets OverrideTimeMs and wins over active effects.
+        ctx.frame_time = 500;
+        ctx.events = &[(0, 480), (1, 490), (1, 495)];
+        assert_eq!(c.check(ctx).unwrap(), (true, 1));
+        assert_eq!(c.override_time(), Some(490));
+
+        // Step B: no matching event -> scans active live effects, clears OverrideTimeMs.
+        ctx.events = &[(0, 500)];
+        // elapsed = 1000 == act * 1000 (strict `<` means NOT expired).
+        ctx.frame_time = 1100;
+        ctx.live_effects = &EXACT_BOUNDARY;
+        assert_eq!(c.check(ctx).unwrap(), (true, 1));
+        assert_eq!(c.override_time(), None);
+
+        // 1 ms past expiry -> expired (false).
+        ctx.frame_time = 1101;
+        assert_eq!(c.check(ctx).unwrap(), (false, 0));
+
+        // 15000 extension keeps it alive at 1101 ms.
+        ctx.live_effects = &EXTENDED;
+        assert_eq!(c.check(ctx).unwrap(), (true, 1));
+        ctx.frame_time = 1601;
+        assert_eq!(c.check(ctx).unwrap(), (false, 0));
+
+        // act <= 0.0 never expires via IsActivationTimeExpired while ExecuteFrame / Executing.
+        ctx.frame_time = 99_999;
+        ctx.live_effects = &NON_EXPIRING;
+        assert_eq!(c.check(ctx).unwrap(), (true, 1));
+
+        // STAY and END_FRAME do not match; another member's active effect does not match.
+        ctx.live_effects = &IGNORED;
+        assert_eq!(c.check(ctx).unwrap(), (false, 0));
+
+        // move_positions remaps member index and reset clears override_ms.
+        ctx.events = &[(1, 490)];
+        assert_eq!(c.check(ctx).unwrap(), (true, 1));
+        assert_eq!(c.override_time(), Some(490));
+        c.reset(ctx).unwrap();
+        assert_eq!(c.override_time(), None);
+        c.move_positions(&[0, 3, 2, 1, 4]);
+        ctx.events = &[(1, 490)];
+        ctx.live_effects = &[];
+        assert_eq!(c.check(ctx).unwrap(), (false, 0));
+        ctx.events = &[(3, 520)];
+        assert_eq!(c.check(ctx).unwrap(), (true, 1));
+        assert_eq!(c.override_time(), Some(520));
+    });
 }

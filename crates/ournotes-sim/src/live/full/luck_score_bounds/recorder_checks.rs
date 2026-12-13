@@ -16,6 +16,7 @@ pub(crate) fn deterministic(checker: &Checker) -> bool {
         | Checker::LiveComboAtLeast(_)
         | Checker::ElapsedTime { .. }
         | Checker::SameMemberLiveSkill(_)
+        | Checker::SnapMemberLiveSkillEffecting { .. }
         | Checker::NoteJudgementMatch { .. }
         | Checker::NoteJudgementCount { .. }
         | Checker::ComboAtLeast { .. }
@@ -79,6 +80,9 @@ pub(crate) fn check_conditioned_recorder(model: &LiveModel, skills: &LuckSkills)
 fn recorded_predicate(checker: &Checker, conditioned: bool) -> bool {
     match checker {
         Checker::ConditionedProbability(_) => conditioned,
+        // Under conditioned branching a probabilistic score-only LiveSkill can change its ExecuteFrame/Executing
+        // lifetime across branches, which would let a 5022-gated non-score skill diverge from the shared DP law.
+        Checker::SnapMemberLiveSkillEffecting { .. } => !conditioned,
         Checker::And { items, .. } | Checker::Or { items, .. } => items.iter().all(|c| recorded_predicate(c, conditioned)),
         Checker::Not(inner) => recorded_predicate(inner, conditioned),
         _ => deterministic(checker),

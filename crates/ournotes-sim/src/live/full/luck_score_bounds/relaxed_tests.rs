@@ -64,7 +64,7 @@ fn relaxed_evaluations_enclose_the_exact_ones() {
                     live.play,
                     order.probe_phase_bound,
                     live.setup.fevers.len(),
-                    ranking.is_none(),
+                    true,
                     None,
                     false,
                     LuckExactProfile::default(),

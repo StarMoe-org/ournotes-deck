@@ -216,6 +216,28 @@ pub(crate) struct LiveSetting {
     pub delta_times: Vec<f32>,
 }
 
+impl LiveSetting {
+    /// Assemble one deck's context from request-local immutable settings and its already resolved power.
+    /// The caller validates the deck before preparing these settings; performers always come from this deck.
+    pub(crate) fn context(&self, pool: &Pool, physical: &PhysicalDeck, power: i32) -> Result<FiniteSeedContext, Error> {
+        let performers = super::snaps::deck_performers(pool, &physical.as_deck())?
+            .try_into()
+            .map_err(|_| Error::Input("exactly five physical performers required".into()))?;
+        Ok(FiniteSeedContext {
+            physical: *physical,
+            performers,
+            notes: self.notes.clone(),
+            events: self.events.clone(),
+            play: self.play.clone(),
+            params: LiveParams { total_power: power, ..self.params },
+            gekisou: self.gekisou.clone(),
+            rank_confirmations: self.rank_confirmations.clone(),
+            delta_times: self.delta_times.clone(),
+            lottery_free: None,
+        })
+    }
+}
+
 pub(crate) fn live_setting(pool: &Pool, objective: &Objective) -> Result<LiveSetting, Error> {
     let objective = normalized_objective(objective);
     let setup = full_setup(pool, &objective)?.ok_or_else(|| {

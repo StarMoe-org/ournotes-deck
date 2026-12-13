@@ -2,12 +2,18 @@
 
 use super::*;
 
+#[cfg(test)]
+#[path = "prepared_context_tests.rs"]
+mod prepared_context_tests;
+
 pub(super) struct Engine<'a, 'm> {
     /// How the payoffs of a team's performance orders combine into the team's value.
     pub(super) aggregation: Aggregation,
     pub(super) pool: &'a Pool<'m>,
     pub(super) domain: &'a crate::domain::CandidateDomain,
     pub(super) request: &'a SearchRequest,
+    /// Deck-independent live inputs, prepared at first use within the existing request budget.
+    pub(super) prepared_live: std::cell::OnceCell<expectation::LiveSetting>,
     pub(super) metric: &'a Metric,
     pub(super) event_input: Option<&'a EventPayoffInput>,
     pub(super) simulation: &'a SimulationInput,
@@ -69,6 +75,31 @@ pub(super) struct Offered {
 pub(super) type BoundMark = crate::search::telemetry::PhaseMark;
 
 impl Engine<'_, '_> {
+    /// The original context's deck validation, request settings and performers, reusing the power already resolved
+    /// for this physical deck. The request/pool are immutable for this Engine's lifetime. Preparing at first use
+    /// keeps zero/expired-budget paths free of extra live preparation and charges the work to the existing budget.
+    pub(super) fn prepared_context(&self, physical: &PhysicalDeck, power: i32) -> Result<FiniteSeedContext, Error> {
+        self.pool.check_deck(&physical.as_deck())?;
+        let live = match self.prepared_live.get() {
+            Some(live) => live,
+            None => {
+                let mut live = expectation::live_setting(self.pool, &self.request.objective)?;
+                // context validates the original objective after preparing the normalized live. Keep that validation
+                // and its error ordering even though the compiled plan already resolved the song and deck power.
+                crate::search::objective_song(self.pool, &self.request.objective)?;
+                if let Some(value) = self.simulation.music_length_ms {
+                    live.params.music_length_ms = value;
+                }
+                if let Some(value) = self.simulation.score_music_length_ms {
+                    live.params.score_music_length_ms = Some(value);
+                }
+                self.prepared_live.set(live).expect("request live is initialized once");
+                self.prepared_live.get().expect("request live just initialized")
+            }
+        };
+        live.context(self.pool, physical, power)
+    }
+
     /// Formal deterministic objectives also retain the leader and four unordered member/Snap pairs.
     /// The explicit v1 session cursor and fixed deterministic evaluation keep their physical-deck contracts.
     pub(super) fn team_identity(&self) -> bool {

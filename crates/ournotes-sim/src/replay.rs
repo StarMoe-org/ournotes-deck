@@ -95,7 +95,7 @@ pub enum ReplayMode {
     FixedSoloGekisou {
         ranks: [i32; 3],
     },
-    /// Explicit external confirmation inputs with native network snapshots; no simulated opponents.
+    /// Explicit external confirmation inputs with 1.3.1 completion-time range-score queries; no simulated opponents.
     ExternalGekisou {
         confirmations: Vec<RankConfirmation>,
     },

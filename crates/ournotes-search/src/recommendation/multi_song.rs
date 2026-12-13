@@ -168,6 +168,7 @@ fn parsed_for_target(parsed: &Parsed, target: &SongTarget, req: RecommendationRe
 }
 
 /// Execute a cross-song individual search across `parsed.targets`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_individual(
     data: &DeckData,
     roster: &Roster,
@@ -392,6 +393,9 @@ pub(crate) fn run_individual(
 /// Canonical team identity `(leader, sorted_others)` and physical layout `[m0, m1, leader, m3, m4]`.
 type CanonicalKey = (Pair, [Pair; 4]);
 
+/// A team's member and Snap ids in slot order.
+type DeckIds = ([i64; 5], [Option<i64>; 5]);
+
 #[derive(Clone)]
 struct SharedEval {
     key: CanonicalKey,
@@ -507,7 +511,7 @@ pub(crate) fn enumerate_small_domain(
     pool: &Pool<'_>,
     domain: &crate::domain::CandidateDomain,
     cap: usize,
-) -> Option<Vec<([i64; 5], [Option<i64>; 5])>> {
+) -> Option<Vec<DeckIds>> {
     if !domain.is_feasible() {
         return Some(Vec::new());
     }
@@ -521,6 +525,7 @@ pub(crate) fn enumerate_small_domain(
     let mut m_slots = [0usize; 5];
     let mut s_slots = [None; 5];
 
+    #[allow(clippy::too_many_arguments)]
     fn rec_snaps(
         slot: usize,
         pool: &Pool<'_>,
@@ -654,6 +659,7 @@ pub(crate) fn enumerate_small_domain(
 }
 
 /// Execute a shared multi-song mean search (`multiSong: "mean"` or `arena.mode: "shared"`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_shared_mean(
     data: &DeckData,
     roster: &Roster,
@@ -752,6 +758,7 @@ pub(crate) fn run_shared_mean(
     let mut evaluated = 0usize;
     let last_report = Instant::now();
 
+    #[allow(clippy::too_many_arguments)]
     fn consider_deck(
         pool: &Pool<'_>,
         domain: &crate::domain::CandidateDomain,
@@ -846,7 +853,7 @@ pub(crate) fn run_shared_mean(
                 break;
             }
             let mut req = build_target_search_request(data, parsed, target, Some(per_song_ms), Vec::new())?;
-            req.k = parsed.k.max(8).min(MAX_K);
+            req.k = parsed.k.clamp(8, MAX_K);
             if let Ok(outcome) = crate::engine::recommend_hooked(data, roster, &req, None) {
                 let u = if outcome.optimality == Optimality::Proven {
                     outcome.results.first().and_then(|d| {

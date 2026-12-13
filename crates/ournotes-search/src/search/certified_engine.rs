@@ -576,13 +576,8 @@ impl Engine<'_, '_> {
                 }
                 continue;
             };
-            let mut input = expectation::context(self.pool, &physical, &self.request.objective)?;
-            if let Some(value) = self.simulation.music_length_ms {
-                input.params.music_length_ms = value;
-            }
-            if let Some(value) = self.simulation.score_music_length_ms {
-                input.params.score_music_length_ms = Some(value);
-            }
+            let power = self.certified.as_ref().expect("certified request").entries[&id].power;
+            let mut input = self.prepared_context(&physical, power)?;
             if canonicalize_performers(&mut input) != program {
                 return Err(Error::Domain("certified refinement changed the performer order basis".into()));
             }
@@ -689,13 +684,7 @@ impl Engine<'_, '_> {
     fn materialize_certified_refinement(&mut self, id: u64) -> Result<bool, Error> {
         let entry = &self.certified.as_ref().expect("certified request").entries[&id];
         let (physical, power) = (entry.physical, entry.power);
-        let mut input = expectation::context(self.pool, &physical, &self.request.objective)?;
-        if let Some(value) = self.simulation.music_length_ms {
-            input.params.music_length_ms = value;
-        }
-        if let Some(value) = self.simulation.score_music_length_ms {
-            input.params.score_music_length_ms = Some(value);
-        }
+        let mut input = self.prepared_context(&physical, power)?;
         if !ournotes_sim::live::full::LuckExactBudget::admits_chart(input.notes.len(), input.play.frames.len()) {
             return Ok(false);
         }
@@ -749,14 +738,12 @@ impl Engine<'_, '_> {
 
     /// The context of `physical` as the certified evaluation plays it, its performers in the canonical order of its
     /// program identity, which comes with it.
-    fn certified_context(&self, physical: &PhysicalDeck) -> Result<(expectation::FiniteSeedContext, Vec<u8>), Error> {
-        let mut input = expectation::context(self.pool, physical, &self.request.objective)?;
-        if let Some(value) = self.simulation.music_length_ms {
-            input.params.music_length_ms = value;
-        }
-        if let Some(value) = self.simulation.score_music_length_ms {
-            input.params.score_music_length_ms = Some(value);
-        }
+    fn certified_context(
+        &self,
+        physical: &PhysicalDeck,
+        power: i32,
+    ) -> Result<(expectation::FiniteSeedContext, Vec<u8>), Error> {
+        let mut input = self.prepared_context(physical, power)?;
         let program = canonicalize_performers(&mut input);
         Ok((input, program))
     }
@@ -809,7 +796,7 @@ impl Engine<'_, '_> {
             .collect();
         let mut candidates = Vec::with_capacity(overlapping.len());
         for (id, physical, power, payoff) in overlapping {
-            let (input, program) = self.certified_context(&physical)?;
+            let (input, program) = self.certified_context(&physical, power)?;
             candidates.push((id, power, payoff, program, input));
         }
         let skills = self.certified_luck_skills()?;
@@ -880,7 +867,7 @@ impl Engine<'_, '_> {
         let state = self.certified.as_ref().expect("certified request");
         let Some(entry) = state.entries.get(&id) else { return Ok(()) };
         let (physical, power) = (entry.physical, entry.power);
-        let (input, _) = self.certified_context(&physical)?;
+        let (input, _) = self.certified_context(&physical, power)?;
         let Some(setup) = input.gekisou.as_ref() else { return Ok(()) };
         let skills = self.certified_luck_skills()?;
         self.tel.lottery_refinement.residue_candidates += 1;
@@ -1008,7 +995,7 @@ impl Engine<'_, '_> {
             if let std::collections::btree_map::Entry::Vacant(vacant) = contexts.entry(id) {
                 let entry = &state.entries[&id];
                 let kept = entry.refinement.as_ref().expect("kept above").program.clone();
-                let (input, program) = self.certified_context(&entry.physical)?;
+                let (input, program) = self.certified_context(&entry.physical, entry.power)?;
                 if program != kept {
                     return Err(Error::Domain("certified refinement changed the performer order basis".into()));
                 }
@@ -1169,7 +1156,7 @@ impl Engine<'_, '_> {
     /// to the candidate's physical slots by the same stable sort [`canonicalize_performers`] applies. The score and
     /// reward are the order's values rounded down, from their exact values or their proved lower bounds.
     fn certified_best_order(&self, entry: &CertifiedEntry, best: CertifiedBest) -> Result<OrderResult, Error> {
-        let input = expectation::context(self.pool, &entry.physical, &self.request.objective)?;
+        let input = self.prepared_context(&entry.physical, entry.power)?;
         let keys: Vec<String> = input.performers.iter().map(|performer| format!("{performer:?}")).collect();
         let mut slots: Vec<usize> = (0..keys.len()).collect();
         slots.sort_by(|&a, &b| keys[a].cmp(&keys[b]));

@@ -4,6 +4,7 @@
 //! - the caller explicitly requests `goal.luckSamples > 0`, or
 //! - the play contains Great judgements that a held judgement-conversion skill can convert
 //!   (where exact lottery DP cannot certify),
+//!
 //! this module evaluates candidate formations across all 120 performance orders and deterministic
 //! fixed root seeds `0..root_seeds` using `ournotes-sim`'s exact `LiveModel`, and performs
 //! warm-started local search (or full enumeration on small domains).
@@ -354,6 +355,7 @@ fn sampled_to_team(
 }
 
 /// Run finite-root LUCK sampling search for a single song.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_sampled(
     data: &DeckData,
     roster: &Roster,
@@ -468,7 +470,7 @@ pub(crate) fn run_sampled(
                 aggregation: Aggregation::Expected,
                 goal: None,
                 constraints: parsed.search.constraints.clone(),
-                k: parsed.k.max(12).min(MAX_K),
+                k: parsed.k.clamp(12, MAX_K),
                 strategy: Strategy::BranchAndBound,
                 limits: crate::types::Limits {
                     time_limit_ms: Some(total_limit_ms.map(|m| (m / 6).max(30)).unwrap_or(100)),
@@ -497,7 +499,7 @@ pub(crate) fn run_sampled(
                     gekisou: *gekisou,
                     play: PlayPolicy::TheoreticalBest,
                 };
-                tb_req.k = parsed.k.max(8).min(MAX_K);
+                tb_req.k = parsed.k.clamp(8, MAX_K);
                 tb_req.limits.time_limit_ms = Some(total_limit_ms.map(|m| (m / 4).max(50)).unwrap_or(200));
                 if let Ok(out) = crate::engine::recommend_hooked(data, roster, &tb_req, None) {
                     for d in out.results {

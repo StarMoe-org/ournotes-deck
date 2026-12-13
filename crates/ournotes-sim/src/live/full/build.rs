@@ -232,6 +232,7 @@ impl LiveModel {
             live,
             live_pools,
             enabled_live: Vec::new(),
+            reads_live_effects: factory.live_effects_read(),
             cond,
             guards: FxHashMap::default(),
             life_reductions: FxHashMap::default(),

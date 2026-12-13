@@ -504,6 +504,17 @@ pub(crate) fn full_setup(pool: &Pool, o: &Objective) -> Result<Option<FullSetup>
     Ok(Some(setup))
 }
 
+/// Whether a play frame lies beyond `2^24` ms, where the binary32 elapsed clock rounds single milliseconds: a
+/// timed skill can then outlive its modelled finish while a Gekisou range score is frozen. Negative and other
+/// invalid clocks keep their own validation errors.
+pub(crate) fn inexact_play_clock(objective: &Objective) -> bool {
+    matches!(
+        objective.inner(),
+        Objective::LiveScore { play: PlayInput::Stream { stream, .. }, .. }
+            if stream.frames.iter().any(|&time| time > 1 << 24)
+    )
+}
+
 /// Deck power and score of one deck under an objective (a live score through the general calculator, or through the
 /// whole-live simulation with snap skills; with Gekisou on, the floor of the mean over the seed set).
 pub fn evaluate(pool: &Pool, deck: &Deck, objective: &Objective) -> Result<(i32, Option<i32>), Error> {
@@ -603,6 +614,11 @@ pub fn search_best_order_diagnostic(pool: &Pool, req: &SearchRequest) -> Result<
     if setup.as_ref().and_then(|s| s.gk.as_ref()).is_some_and(|g| g.confirmations.is_some()) {
         return Err(Error::Unsupported(
             "best-order diagnostic cannot prove monotonicity of external rank snapshots".into(),
+        ));
+    }
+    if inexact_play_clock(&req.objective) {
+        return Err(Error::Unsupported(
+            "best-order diagnostic cannot bound a play clock beyond exact binary32 milliseconds".into(),
         ));
     }
     let snap_live = match &setup {

@@ -28,6 +28,7 @@ pub(crate) struct Factory<'a> {
     pub skill_target_music_type: i64,
     /// Whether a built checker read the formation beyond its holder.
     formation_read: std::cell::Cell<bool>,
+    live_effects_read: std::cell::Cell<bool>,
 }
 
 impl<'a> Factory<'a> {
@@ -45,6 +46,7 @@ impl<'a> Factory<'a> {
             initial_time_ms,
             skill_target_music_type,
             formation_read: std::cell::Cell::new(false),
+            live_effects_read: std::cell::Cell::new(false),
         }
     }
 
@@ -57,6 +59,10 @@ impl<'a> Factory<'a> {
     /// Whether a checker built so far depends on performers other than its holder: on the whole formation.
     pub(crate) fn formation_read(&self) -> bool {
         self.formation_read.get()
+    }
+
+    pub(crate) fn live_effects_read(&self) -> bool {
+        self.live_effects_read.get()
     }
 
     /// The formation, as a condition over the whole deck reads it.
@@ -130,11 +136,18 @@ impl<'a> Factory<'a> {
             },
             4010 | 5020 => Checker::SameMemberLiveSkill(k as i32),
             5021 => Checker::SnapGekisouStart { previous: -1 },
+            5022 => {
+                self.live_effects_read.set(true);
+                Checker::SnapMemberLiveSkillEffecting { member: k as i32, override_ms: None }
+            }
             4012 => {
                 let mut hit = false;
                 for i in 0..targets.len() {
                     let mt = target(i)?.live_music_type;
-                    if mt != 0 && (self.skill_target_music_type == crate::calc::MUSIC_TYPE_ALL || mt == self.skill_target_music_type) {
+                    if mt != 0
+                        && (self.skill_target_music_type == crate::calc::MUSIC_TYPE_ALL
+                            || mt == self.skill_target_music_type)
+                    {
                         hit = true;
                         break;
                     }

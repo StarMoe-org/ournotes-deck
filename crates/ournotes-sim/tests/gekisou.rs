@@ -410,18 +410,27 @@ fn external_confirmations_wait_for_completion_and_capture_all_completed_ranges()
     let m = master();
     let (notes, events) = chart();
     let (p, dts) = play(&notes, |_| 6);
-    let setup = GekisouSetup { fevers: vec![(START, END); 4], missions: vec![1, 3, 4, 1] };
+    // Distinct 40ms end_ms score frames so all four fixed bonuses can be filed across consecutive frames.
+    let setup = GekisouSetup {
+        fevers: vec![(START, END), (START, END + 40), (START, END + 80), (START, END + 120)],
+        missions: vec![1, 3, 4, 1],
+    };
     let mut lm = LiveModel::new_gekisou_external(&m, &[], &notes, &events, params(&notes), &setup).unwrap();
+    let mut unranked = LiveModel::new_gekisou_external(&m, &[], &notes, &events, params(&notes), &setup).unwrap();
     for idx in 0..4 {
         lm.queue_gekisou_rank_confirmation(idx, idx as i32 + 1, 100).unwrap();
     }
     lm.frame_timed(0, &[], 0.0).unwrap();
     assert!(lm.gekisou_rank_bonuses().is_empty());
     lm.run_timed(&p, &dts).unwrap();
+    unranked.run_timed(&p, &dts).unwrap();
     assert_eq!(lm.gekisou_rank_bonuses().len(), 4);
-    for (idx, &(range, rank, _, percent)) in lm.gekisou_rank_bonuses().iter().enumerate() {
+    let mut bonus_sum = 0i32;
+    for (idx, &(range, rank, bonus, percent)) in lm.gekisou_rank_bonuses().iter().enumerate() {
         assert_eq!((range, rank, percent), (idx, idx as i32 + 1, 100));
+        bonus_sum = bonus_sum.wrapping_add(bonus);
     }
+    assert_eq!(lm.score(), unranked.score().wrapping_add(bonus_sum));
     assert!(lm.queue_gekisou_rank_confirmation(4, 1, 100).is_err());
     assert!(lm.queue_gekisou_rank_confirmation(0, 0, 100).is_err());
 }
@@ -446,34 +455,31 @@ fn snap_gekisou_active_is_a_range_start_event_not_member_skill_state() {
     assert_eq!(model.current_life(), 1010);
 }
 
-/// Network ranking must retain the controller's frame snapshots even while solo ranking
-/// later queries the exact chart timestamps. This also prevents a completion-frame rewind.
+/// Client 1.3.1: MultiLive (`App.Runtime/App.Live/MultiLiveStatePlayingStateNode.OnTryConnectGekisouResult`)
+/// invokes `FetchGekisouRangeScore` at `Complete(7)`, querying `(start_ms, end_ms)` and rewinding the
+/// incremental calculator just like Solo while freezing the queried range score for late confirmation.
 #[test]
-fn external_completion_keeps_controller_score_snapshots_and_current_score() {
+fn external_completion_queries_timestamps_and_rewinds_calculator() {
     let m = master();
     let (notes, events) = chart();
     let (p, dts) = play(&notes, |_| 6);
-    let setup = GekisouSetup { fevers: vec![(START, END)], missions: vec![3] };
+    let setup = GekisouSetup { fevers: vec![(START, END)], missions: vec![3, 3, 3] };
+    let mut solo = LiveModel::new_gekisou(&m, &[], &notes, &events, params(&notes), &setup).unwrap();
     let mut lm = LiveModel::new_gekisou_external(&m, &[], &notes, &events, params(&notes), &setup).unwrap();
-    let mut start_score = None;
-    let mut end_score = None;
     let mut completed = false;
     for (f, &dt) in p.frames.iter().zip(&dts) {
         let before_score = lm.score();
+        solo.frame_timed(f.time_ms, &f.judged, dt).unwrap();
         lm.frame_timed(f.time_ms, &f.judged, dt).unwrap();
         let r = lm.gekisou_ranges()[0];
-        if r.start_score != 0 && start_score.is_none() {
-            start_score = Some(r.start_score);
-        }
-        if r.end_score != 0 && end_score.is_none() {
-            end_score = Some(r.end_score);
-        }
         if r.state == 7 && !completed {
             completed = true;
+            let sr = solo.gekisou_ranges()[0];
             assert!(f.judged.is_empty(), "the completion frame has no notes");
-            assert_eq!(lm.score(), before_score, "completion must not rewind the current calculator");
-            assert_eq!(Some(r.start_score), start_score, "retain the original start snapshot");
-            assert_eq!(Some(r.end_score), end_score, "retain the fever-end snapshot");
+            assert_eq!(lm.frame_score(), before_score, "frame_score retains pre-ranking value");
+            assert_ne!(lm.score(), before_score, "1.3.1 FetchGekisouRangeScore rewinds calculator to end_ms");
+            assert_eq!((r.start_score, r.end_score), (sr.start_score, sr.end_score));
+            assert_eq!(lm.score(), r.end_score);
         }
     }
     assert!(completed);
@@ -541,8 +547,10 @@ fn frame_result_score_retains_pre_ranking_value_while_calculator_rewinds() {
         unranked.frame_timed(frame.time_ms, &frame.judged, dt).unwrap();
         if solo.gekisou_ranges()[0].state == 7 {
             completed = true;
-            assert_eq!(solo.frame_score(), unranked.score());
+            assert_eq!(solo.frame_score(), unranked.frame_score());
             assert_ne!(solo.frame_score(), solo.score());
+            assert_ne!(unranked.frame_score(), unranked.score());
+            assert_eq!(solo.score(), unranked.score());
             break;
         }
     }

@@ -110,6 +110,9 @@ impl JointBounds {
         {
             return Err(unavailable("explicit duration/delta clocks require exhaustive fallback"));
         }
+        if crate::search::inexact_play_clock(&request.objective) {
+            return Err(unavailable("play frames beyond exact binary32 milliseconds require exhaustive fallback"));
+        }
         let n = pool.members.len();
         if n.saturating_mul(n.saturating_add(domain.snaps().len() + 1)) > 1_000_000 {
             return Err(unavailable("joint preparation exceeds bounded table capacity"));

@@ -313,13 +313,7 @@ impl Engine<'_, '_> {
                     }
                 }
             }
-            let mut input = expectation::context(self.pool, physical, &self.request.objective)?;
-            if let Some(v) = self.simulation.music_length_ms {
-                input.params.music_length_ms = v;
-            }
-            if let Some(v) = self.simulation.score_music_length_ms {
-                input.params.score_music_length_ms = Some(v);
-            }
+            let mut input = self.prepared_context(physical, power)?;
             self.admit_certified_refinement(input.notes.len(), input.play.frames.len());
             let program = crate::search::certified_search::canonicalize_performers(&mut input);
             let master = self.pool.master;
@@ -451,13 +445,7 @@ impl Engine<'_, '_> {
                 .collect::<Result<Vec<_>, Error>>()?;
             return Ok(Leaf::Evaluated(expectation::aggregate(outcomes)?));
         }
-        let mut input = expectation::context(self.pool, physical, &self.request.objective)?;
-        if let Some(v) = self.simulation.music_length_ms {
-            input.params.music_length_ms = v;
-        }
-        if let Some(v) = self.simulation.score_music_length_ms {
-            input.params.score_music_length_ms = Some(v);
-        }
+        let mut input = self.prepared_context(physical, power)?;
         input.lottery_free = self.lottery_free.clone();
         let performers = input.performers.clone();
         let cached = self.programs.get_partial(physical.members, &performers, power, &mut self.tel.caches.programs);

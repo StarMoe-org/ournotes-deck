@@ -99,6 +99,7 @@ fn record_before(
             current_combo: 0,
             judged: &[],
             events: &[],
+            live_effects: &[],
             gk,
             prev_confirmed_rank: None,
         };

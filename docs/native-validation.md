@@ -48,7 +48,21 @@ OURNOTES_FIXTURES=/path/to/fixtures cargo test --release --features native-fixtu
 
 计分操作门控与生命、连击、回调处理分别保留；未执行条件池的执行与结束时间为 -1。Just 任务在原始判定前切换 Just 开关，结束时恢复客户端设置。音频/技能长度与计分表长度有独立来源：后者取最后音符位置的时间加 1,000 ms。适性分别计算最高判定与 Perfect 两端，并用完整名义期望校验区间预测。
 
-单人排名会按区间时间查询计算器，多人排名使用控制器冻结的帧快照。`frame_score()` 表示排名前的显示缓存，`score()` 表示排名后的计算器值，两者是不同的观察阶段。固定名次统计使用 `new_gekisou_ranked` 的 Solo 取分定义；Network 模拟使用 `new_gekisou_external` 的帧快照，固定名次估计不模拟对手或服务器确认。
+1.3.1 的 Solo 与 MultiLive 都在区间 `Complete(7)` 时，按起止时间调用计分器并冻结区间分。Solo 每帧只处理第一个完成区间，MultiLive 处理该帧全部完成区间；外部排名确认每帧最多应用一个。`new_gekisou_ranked` 保留 Solo 的单区间调度，`new_gekisou_external` 使用 MultiLive 的调度。固定名次估计不模拟对手或服务器确认。`frame_score()` 表示排名前的显示缓存，`score()` 表示排名后的计算器值，两者是不同的观察阶段。
+
+排名奖励使用完成时冻结的区间分；之后音符被迟到判定或技能结束命令重算，奖励基数仍不变。`AddFixedScore` 只设置待处理槽，下一次计分先按普通命令执行撤销与重算，再登记固定分；收到 packet 本身不按区间终点新增一次重算。
+
+本地静态核对的 1.3.1 B 服原生库 MD5 为 `df2683fe37e70edd110beaadb22d2a5a`。以下地址为该文件的 RVA，文件偏移比 RVA 少 `0x4000`：
+
+| 行为 | 原生入口或指令位置 |
+|---|---|
+| 起止时间查询与冻结区间分 | `GetScoreAtTimeMs` `0x59A7818`；MultiLive 调用 `0x6882BE4`；区间差值 getter `0x59B7674` |
+| 设置固定分待处理槽 | `AddFixedScore` `0x59C4E3C`；`AddFixedScoreCommand` `0x59C1D9C` |
+| 先重算、后登记固定分 | `Calculate` `0x59C1F48`；Undo `0x59C200C`、Execute `0x59C2024`、待处理槽 `0x59C2098`、加分 `0x59C20F0` |
+| 带解除条件的技能跳过第一次超时检查 | `UpdateExecuteFrame` `0x5A000F4`；`0x5A001BC` 至 `0x5A001C0` 的解除条件分支 |
+| 持续技能结束时间向上取整并加发动时间 | `UpdateExecuting` `0x5A002F8`；`0x5A0069C` 至 `0x5A006B8` |
+
+`client_1_3_1` 回归保留了完成后迟判 Miss 导致音符降分但最终仍为 50,000 分的例子，以及带解除条件的短技能回溯结束、最终为 70,000 分的例子。它们验证推导出的模拟器语义；这些合成回归与静态反汇编核对不等同于新增的客户端逐帧捕获。
 
 ## 比较结果的含义
 

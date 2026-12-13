@@ -187,6 +187,7 @@ fn neighbours(w: &Warm<'_>, d: &PhysicalDeck, e: &Engine<'_, '_>) -> Vec<Physica
                     || s == d.snaps[slot]
                     || (0..5).any(|t| t != slot && pool.members[d.members[t]].character_id == character)
                     || (s.is_some() && (0..5).any(|t| t != slot && d.snaps[t] == s))
+                    || !domain.allows_pair(m, s)
                 {
                     continue;
                 }
@@ -202,6 +203,7 @@ fn neighbours(w: &Warm<'_>, d: &PhysicalDeck, e: &Engine<'_, '_>) -> Vec<Physica
                 let character = pool.members[m].character_id;
                 if (0..5).any(|s| s != slot && pool.members[d.members[s]].character_id == character)
                     || m == d.members[slot]
+                    || !domain.allows_pair(m, d.snaps[slot])
                 {
                     continue;
                 }
@@ -212,7 +214,10 @@ fn neighbours(w: &Warm<'_>, d: &PhysicalDeck, e: &Engine<'_, '_>) -> Vec<Physica
         }
         for choice in 0..=domain.snaps().len() {
             let s = snap_of(domain, choice);
-            if s == d.snaps[slot] || (s.is_some() && (0..5).any(|t| t != slot && d.snaps[t] == s)) {
+            if s == d.snaps[slot]
+                || (s.is_some() && (0..5).any(|t| t != slot && d.snaps[t] == s))
+                || !domain.allows_pair(d.members[slot], s)
+            {
                 continue;
             }
             let mut n = *d;
@@ -229,6 +234,7 @@ fn neighbours(w: &Warm<'_>, d: &PhysicalDeck, e: &Engine<'_, '_>) -> Vec<Physica
         }
     }
     out.iter_mut().for_each(|n| *n = uniform::canonical(pool, n));
+    out.retain(|n| domain.check_deck(pool, n));
     out
 }
 
@@ -289,11 +295,16 @@ fn dive(w: &Warm<'_>, leader: (usize, usize), e: &mut Engine<'_, '_>) -> Result<
                 || domain.required().iter().any(|&r| r != m && pool.members[r].character_id == character)
                 || (missing.len() == 5 - depth && !missing.contains(&m))
                 || (snap.is_some() && SLOTS[..depth].iter().any(|&s| p.snaps[s] == snap))
+                || !domain.allows_pair(m, snap)
+                || !bounds.allows(slot, choice)
             {
                 continue;
             }
             p.members[slot] = m;
             p.snaps[slot] = snap;
+            if !domain.can_complete_snaps(&p.snaps, 4 - depth) {
+                continue;
+            }
             let value = bounds.warm_upper(pool, domain, &p, depth + 1, &w.orders)?;
             if best.is_none_or(|b| value > b.0) {
                 best = Some((value, m, choice));
@@ -303,7 +314,8 @@ fn dive(w: &Warm<'_>, leader: (usize, usize), e: &mut Engine<'_, '_>) -> Result<
         p.members[slot] = m;
         p.snaps[slot] = snap_of(domain, choice);
     }
-    Ok(Some(p))
+    // Required Snaps, mission members and the COMBO bonus are completion-wide, not per pair.
+    Ok(domain.check_deck(pool, &p).then_some(p))
 }
 
 /// Exactly evaluates `d` unless it was evaluated before or the traversal would prune it by its leaf bound `value`;
@@ -498,7 +510,7 @@ fn seed_inner(w: &Warm<'_>, e: &mut Engine<'_, '_>, deadline: Option<Instant>) -
 #[cfg(test)]
 mod tests {
     use crate::search::budget::{self, test_clock};
-    use crate::search::gate_tests::common::{Rng, extend_table, replace_table, roster, set_column, synth_snaps};
+    use crate::search::gate_tests::common::{Rng, Synth, extend_table, replace_table, roster, set_column, synth_snaps};
     use crate::search::{Completion, Constraints, GekisouObjective, Objective, PlayInput, SearchRequest, SeedSet};
     use crate::types::{Limits, Metric, SimulationInput, Strategy};
     use ournotes_sim::live::model::JudgementStream;
@@ -519,9 +531,10 @@ mod tests {
         assert!(super::suffix_maxima(std::iter::empty()).is_empty());
     }
 
-    #[test]
-    fn certified_seed_allocation_yields_to_the_complete_domain() {
-        let mut source = synth_snaps(&mut Rng::new(91), 5, 0, &[]);
+    /// Gekisou battle data on five members with distinct characters and `snaps` Snaps, the mission pattern of
+    /// `Mission(10)`.
+    fn gekisou_source(rng: &mut Rng, snaps: i64) -> Synth {
+        let mut source = synth_snaps(rng, 5, snaps, &[]);
         set_column(&mut source, "MasterMemberCard", &mut |row| {
             row["_characterID"] = row["_id"].clone();
             row["_leaderSkillID"] = json!(4);
@@ -572,7 +585,12 @@ mod tests {
                     .collect::<Vec<_>>()
             ),
         );
-        let master = source.master();
+        source
+    }
+
+    #[test]
+    fn certified_seed_allocation_yields_to_the_complete_domain() {
+        let master = gekisou_source(&mut Rng::new(91), 0).master();
         let owned = roster(&mut Rng::new(92), &master);
         let pool = Pool::new(&master, &owned).unwrap();
         let chart = Chart::from_notes(
@@ -631,6 +649,80 @@ mod tests {
             assert_eq!(seed.candidates, completed);
             assert_eq!(result.telemetry.leaves.partial, 0);
             assert!(result.telemetry.phases.iter().any(|phase| phase.name == "search" && phase.candidates > 0));
+        }
+    }
+
+    /// A fully fixed team (leader, every member, every member bound to its Snap) is the whole domain: the warm
+    /// start's dives and moves must propose only that team, never a pair the bindings exclude.
+    #[test]
+    fn fixed_bound_team_seeds_its_only_legal_deck() {
+        let mut source = gekisou_source(&mut Rng::new(93), 5);
+        // The synthetic support skills have no proved deterministic luck schedule; the fixed team's legality is the
+        // point here, not their scores.
+        replace_table(&mut source, "MasterSupportSkillEffect", json!([]));
+        let master = source.master();
+        let owned = roster(&mut Rng::new(94), &master);
+        let pool = Pool::new(&master, &owned).unwrap();
+        let chart = Chart::from_notes(
+            vec![ChartNote { id: 1, time_ms: 100, note_type: 1 }],
+            vec![],
+            &LiveScoreSettings::from_master(&master).unwrap(),
+        )
+        .unwrap();
+        let stream = JudgementStream::theoretical_best(&chart);
+        let context = ContextInput {
+            power_snapshot: PowerSnapshotInput { event_ids: vec![], captured_jst_ticks: None },
+            result_clock: None,
+            event_payoff: None,
+        }
+        .resolve(&master, Scenario::Mission(10), Some(1004), &[(50, 150)])
+        .unwrap();
+        let request = SearchRequest {
+            objective: Objective::LiveScore {
+                score_id: 1004,
+                chart,
+                play: PlayInput::Stream { stream, judgement_types: vec![1] },
+                event: false,
+                exclude_snap_skills: false,
+                gekisou: Some(GekisouObjective { seeds: SeedSet::List(vec![0]), fevers: vec![(50, 150)] }),
+            }
+            .in_scenario(context),
+            k: 1,
+            constraints: Constraints {
+                leader: Some(1),
+                include_members: vec![1, 2, 3, 4, 5],
+                bindings: (1..=5).map(|id| (id, Some(id))).collect(),
+                ..Default::default()
+            },
+            time_limit: None,
+        };
+        let limits = Limits { time_limit_ms: Some(3_000), max_candidates: None, cache_entries: 64 };
+        let result = super::super::solve_physical_impl(
+            &pool,
+            &request,
+            &Metric::Score,
+            None,
+            &limits,
+            &Strategy::BranchAndBound,
+            None,
+            &SimulationInput::default(),
+            crate::types::Aggregation::Expected,
+            None,
+            &[],
+            None,
+            budget::now(),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(result.completion, Completion::Complete);
+        assert_eq!(result.results.len(), 1);
+        assert!(result.telemetry.incumbents.warm_start.evaluations > 0, "the dive must evaluate the fixed team");
+        let deck = &result.results[0];
+        assert_eq!(deck.members[2], 1);
+        for member in 1..=5 {
+            let slot = deck.members.iter().position(|&m| m == member).expect("the fixed team");
+            assert_eq!(deck.snaps[slot], Some(member));
         }
     }
 }

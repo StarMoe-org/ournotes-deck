@@ -164,6 +164,30 @@ impl Checker {
                 let ok = ctx.events.iter().any(|&(index, _)| index == *k);
                 Ok((ok, ok as i64))
             }
+            Checker::SnapMemberLiveSkillEffecting { member, override_ms } => {
+                *override_ms = None;
+                for &(index, ev_ms) in ctx.events {
+                    if index == *member {
+                        *override_ms = Some(ev_ms);
+                        return Ok((true, 1));
+                    }
+                }
+                if let Ok(member_usize) = usize::try_from(*member) {
+                    for snap in ctx.live_effects {
+                        if snap.member == member_usize
+                            && matches!(snap.state, super::super::EXECUTE_FRAME | super::super::EXECUTING)
+                        {
+                            let expired = snap.act > 0.0f32
+                                && (snap.act * 1000.0f32 + snap.extended_ms)
+                                    < (ctx.frame_time.wrapping_sub(snap.execute_ms) as f32);
+                            if !expired {
+                                return Ok((true, 1));
+                            }
+                        }
+                    }
+                }
+                Ok((false, 0))
+            }
             // LUCK coefficient lives draw no lottery, so the luck chain effects a probability gates do nothing
             // (`LiveModel::set_luck_weights` admits no other gated effect).
             Checker::Probability(_) if ctx.gk.is_some_and(|g| g.ctrl.luck_weighted) => Ok((false, 0)),

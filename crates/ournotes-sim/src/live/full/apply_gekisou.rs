@@ -3,8 +3,9 @@
 use super::*;
 
 impl LiveModel {
-    /// The Gekisou update after the frame: the ranges take the judged notes; the first range that completed this
-    /// frame gets its start and end scores and its rank bonus.
+    /// The Gekisou update after the frame: the ranges take the judged notes; completing ranges freeze their
+    /// timestamp-queried start and end scores (`SoloGekisou` stops after the first completion per frame, whereas
+    /// `MultiLive` queries every completing range), and at most one ready rank confirmation applies `add_fixed` per frame.
     pub(super) fn gekisou_after(&mut self, t: i32, results: &[(LiveNote, i32)]) -> Result<(), Error> {
         let Some(gk) = self.gk.as_mut() else { return Ok(()) };
         let mut judged = std::mem::take(&mut self.scratch.gk_judged);
@@ -15,22 +16,6 @@ impl LiveModel {
             let mut h = Handle { sc: &mut self.scorectl, score: &mut self.score };
             let mut env = Env { random: &mut self.random, handle: &mut h };
             gk.ctrl.update(t, &judged, &gk.fever_updates, current, &mut env)?;
-        }
-        if gk.external_ranking && !gk.solo_score_queries {
-            let expression = self.score.program_snapshot();
-            for &(idx, state) in &gk.fever_updates {
-                if state == gekisou::FEVER_END {
-                    gk.program_rank_snapshots[idx].1 = expression;
-                }
-            }
-        }
-        if gk.external_ranking && !gk.solo_score_queries {
-            let query = self.score.bounds_last_query();
-            for &(idx, state) in &gk.fever_updates {
-                if state == gekisou::FEVER_END {
-                    gk.rank_snapshot_queries[idx].1 = query;
-                }
-            }
         }
         if self.score.bounds_trace.is_some() {
             // A lottery may file Rush commands at any judged chart time, or at this frame's pending draw.
@@ -46,33 +31,36 @@ impl LiveModel {
         gk.prev_lots.extend_from_slice(&gk.ctrl.lot_results);
         gk.prev_lot_ms = if gk.prev_lots.is_empty() { 0 } else { t };
         if gk.external_ranking {
-            // Network ranking reads the range's score snapshots taken by the controller. Unlike solo
-            // ranking, it does not rewind the score calculator to the range's start and end timestamps.
+            // Client 1.3.1: App.Runtime/App.Live/MultiLiveStatePlayingStateNode.OnTryConnectGekisouResult calls
+            // FetchGekisouRangeScore (GetScoreAtTimeMs(startMs, endMs) + UpdateRangeScore) for EVERY
+            // completing range in state_updates without breaking, freezing the timestamp-queried range
+            // score before App.Runtime/App.Live/NetworkGekisouRankingUpdater later applies AddFixedScore(endMs, bonus).
+            // The counterfactual fixed-rank solo adapter (`solo_score_queries`) shares the same timestamp
+            // queries but preserves App.Runtime/App.Live/SoloGekisouRankingUpdater's first-completion-only `break`.
             for idx in gk.ctrl.state_updates.iter().copied() {
                 if gk.ctrl.states[idx].state != S_COMPLETE || gk.completed_scores[idx] {
                     continue;
                 }
-                // The fixed-rank solo adapter retains solo's timestamp queries explicitly; network
-                // ranking keeps the controller snapshots and never enters this branch.
-                if gk.solo_score_queries {
-                    let r = &gk.ctrl.ranges[idx];
-                    let info = Some(&gk.ctrl as &dyn GekisouComboInfo);
-                    let s0 = self.score.calculate(r.start_ms, &self.combo, info)?;
-                    gk.program_rank_snapshots[idx].0 = self.score.program_snapshot();
-                    gk.rank_snapshot_queries[idx].0 = self.score.bounds_last_query();
-                    let s1 = self.score.calculate(r.end_ms, &self.combo, info)?;
-                    gk.program_rank_snapshots[idx].1 = self.score.program_snapshot();
-                    gk.rank_snapshot_queries[idx].1 = self.score.bounds_last_query();
-                    gk.ctrl.states[idx].start_score = s0;
-                    gk.ctrl.states[idx].end_score = s1;
-                }
+                let r = &gk.ctrl.ranges[idx];
+                let info = Some(&gk.ctrl as &dyn GekisouComboInfo);
+                let s0 = self.score.calculate(r.start_ms, &self.combo, info)?;
+                gk.program_rank_snapshots[idx].0 = self.score.program_snapshot();
+                gk.rank_snapshot_queries[idx].0 = self.score.bounds_last_query();
+                let s1 = self.score.calculate(r.end_ms, &self.combo, info)?;
+                gk.program_rank_snapshots[idx].1 = self.score.program_snapshot();
+                gk.rank_snapshot_queries[idx].1 = self.score.bounds_last_query();
+                gk.ctrl.states[idx].start_score = s0;
+                gk.ctrl.states[idx].end_score = s1;
                 gk.completed_scores[idx] = true;
-                // SoloGekisouRankingUpdater returns after the first completed range, including when
-                // overlapping ranges complete together. Keep that schedule in the solo adapter.
+                // App.Runtime/App.Live/SoloGekisouRankingUpdater returns after the first completed range, including
+                // when overlapping ranges complete together. Keep that schedule in the solo adapter.
                 if gk.solo_score_queries {
                     break;
                 }
             }
+            // App.Runtime/App.Live/GekisouLogic.ContainsCanUpdateGekisouRanking yields at most one confirmable range
+            // per frame, matching the score calculator's single pending fixed-score slot (remaining ready ranges
+            // apply on subsequent frames).
             for idx in 0..gk.pending_ranks.len() {
                 if !gk.completed_scores[idx] {
                     continue;
@@ -89,6 +77,7 @@ impl LiveModel {
                 gk.rank_bonus.push((idx, rank, bonus, pct));
                 gk.rank_applications.push((self.trace.len(), idx));
                 self.prev_confirmed_rank = Some(rank);
+                break;
             }
             return Ok(());
         }

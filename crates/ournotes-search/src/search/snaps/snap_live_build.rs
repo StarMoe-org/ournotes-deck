@@ -195,6 +195,18 @@ impl<'a> SnapLive<'a> {
                 }
             }
         }
+        for row in all_rows().filter(|r| r.release != 0 && env.has_judgement_release(r.release)) {
+            // Positive windows are insufficient if a native release subtracts a factor before its start. A
+            // judgement release needs the timestamp certificate from every source, including support and
+            // Gekisou rows, against the whole-pool conversion closure.
+            env.certify_judgement_release(row.release, &setup.play.frames, &entries)?;
+        }
+        // Ordinary judgement counters use wrapping i32 increments. They see
+        // each entry at most once in its effect's phase; reject a stream that
+        // could wrap before the peak/count-churn proof is applied.
+        if entries.len() > i32::MAX as usize && all_rows().any(|r| !r.gk && r.effect_type == 2001) {
+            return Err(Error::Domain("ordinary cumulative judgement counter can wrap".into()));
+        }
         // life: the judgements each stream entry can reach (conversions of any allowed card registered when the
         // entry is judged), damage and recovery
         let frames: Vec<i32> = setup.play.frames.iter().map(|f| f.time_ms).collect();
@@ -424,6 +436,7 @@ impl<'a> SnapLive<'a> {
             let a = attr(v);
             for r in &live[&(v.live_skill_id, v.live_skill_level)] {
                 let o = env.group(r.condition, a)?;
+                env.group(r.release, a)?;
                 member_live[m].push(LiveRow { row: r.clone(), out: o, partner: None });
             }
             // rows whose conditions negate each other start at most one of the two at an event
@@ -434,6 +447,7 @@ impl<'a> SnapLive<'a> {
                         && lr[j].partner.is_none()
                         && lr[i].row.effect_type == lr[j].row.effect_type
                         && lr[i].row.act.to_bits() == lr[j].row.act.to_bits()
+                        && lr[i].row.release == lr[j].row.release
                         && env.negations(lr[i].row.condition, lr[j].row.condition)
                     {
                         lr[i].partner = Some(j);
@@ -483,7 +497,7 @@ impl<'a> SnapLive<'a> {
                             limit: r.limit,
                             execute_limit: r.execute_limit,
                             targets: r.targets.clone(),
-                            max_value: if r.gk { r.max_value } else { 0 },
+                            max_value: if r.gk || r.effect_type == 2001 { r.max_value } else { 0 },
                         });
                         rows.push(active_row(&env, r, can_start, event_bound)?);
                     }
@@ -560,10 +574,7 @@ impl<'a> SnapLive<'a> {
                         })
                     })
                 };
-                let overrides = (
-                    has_kind(|ty| matches!(ty, 7010 | 7020)),
-                    has_kind(|ty| (7001..=7007).contains(&ty)),
-                );
+                let overrides = (has_kind(|ty| matches!(ty, 7010 | 7020)), has_kind(|ty| (7001..=7007).contains(&ty)));
                 // each allowed member's Gekisou combo bonus windows, one list per distinct list over its classes
                 let member_cb: Vec<Vec<Vec<ComboBonusRow>>> = members
                     .iter()
@@ -591,7 +602,6 @@ impl<'a> SnapLive<'a> {
                     overrides,
                     current,
                     &member_cb,
-                    &command_floors,
                 )?)
             }
             _ => None,
@@ -1013,8 +1023,9 @@ impl<'a> SnapLive<'a> {
         {
             fine.exec_profile = exec.e.clone();
         }
-        let snapshot_frame_limit = fine.network_ranking.then_some(fine.score_frames.last());
-        let geo = Geo { frames: &frames, times: &coef.times, exec: &exec, snapshot_frame_limit };
+        // Client 1.3.1 MultiLive queries (start_ms, end_ms) at Complete(7) after frames[c] > maxt,
+        // identical to Solo, so no historical pre-end score-frame snapshot envelope is required.
+        let geo = Geo { frames: &frames, times: &coef.times, exec: &exec, snapshot_frame_limit: None };
         let mut contrib: Vec<Vec<[Contrib; 5]>> = vec![Vec::new(); n];
         // command and factor totals for the drift margin: per position, the largest over members and classes
         let mut cmd_k = [0f64; 5];

@@ -406,7 +406,9 @@ fn certify(model: &LiveModel) -> Result<IntegerBounds, Error> {
             return Err(refuse("a live skill writes Gekisou state"));
         }
     }
-    let live_activation = |checker: &Checker| !matches!(checker, Checker::SameMemberLiveSkill(_));
+    let live_activation = |checker: &Checker| {
+        !matches!(checker, Checker::SameMemberLiveSkill(_) | Checker::SnapMemberLiveSkillEffecting { .. })
+    };
     let mut bonuses = 1i64;
     for skill in &model.cond {
         for (index, effect) in skill.updater.effects().iter().enumerate() {
@@ -826,7 +828,7 @@ fn splice_block(
             live.play,
             *phase,
             live.setup.fevers.len(),
-            live.ranking.is_none(),
+            true,
             None,
             details,
             LuckExactProfile::default(),

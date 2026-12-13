@@ -956,6 +956,7 @@ mod lifecycle_tests {
             frame_time: time,
             judged,
             events: &[],
+            live_effects: &[],
             gk: None,
             prev_confirmed_rank: None,
             current_combo: 0,

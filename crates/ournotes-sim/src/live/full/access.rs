@@ -10,10 +10,12 @@ impl LiveModel {
     }
 
     /// Queue a confirmed rank and its explicit bonus percentage for an externally ranked adapter.
-    /// `new_gekisou_external` uses native network frame snapshots; `new_gekisou_ranked` uses solo timestamp
-    /// queries for counterfactual fixed ranks. Applied after the range has completed.
+    /// In client 1.3.1 both `new_gekisou_external` (`App.Runtime/App.Live/MultiLiveStatePlayingStateNode` ->
+    /// `FetchGekisouRangeScore`) and `new_gekisou_ranked` query `(start_ms, end_ms)` at range `Complete(7)`;
+    /// `new_gekisou_external` queries every completing range in a frame without Solo's first-completion `break`.
+    /// At most one ready confirmation is applied per frame (`App.Runtime/App.Live/GekisouLogic.ContainsCanUpdateGekisouRanking`),
+    /// matching the score calculator's single pending fixed-score slot.
     /// Identical retries are idempotent; conflicting confirmations are errors. These are adapter policies.
-    /// Multiple confirmations applied together publish the last range's rank through the native scalar event.
     pub fn queue_gekisou_rank_confirmation(&mut self, range: usize, rank: i32, percent: i64) -> Result<(), Error> {
         let g = self.gk.as_mut().ok_or_else(|| Error::Input("rank confirmation without Gekisou".into()))?;
         if !g.external_ranking {

@@ -155,7 +155,7 @@ impl Env<'_> {
                 let v = v0.ok_or_else(no_value)?;
                 Out { yes: lo <= v, no: hi > v, impure: !self.life_rigid }
             }
-            4010 => Out { yes: true, no: true, impure: false },
+            4010 | 5020 | 5022 => Out { yes: true, no: true, impure: false },
             4011 => {
                 let v = v0.ok_or_else(no_value)?;
                 Out { yes: v as f32 / 100f32 > 0f32, no: true, impure: true }
@@ -171,6 +171,15 @@ impl Env<'_> {
                 Out { yes: fixed, no: !fixed, impure: false }
             }
             8000 => Out { yes: false, no: true, impure: false },
+            1020 => {
+                // Judgement-match conditions have no numeric threshold. Their
+                // result and override timestamp depend on this frame's notes;
+                // relax both outcomes without inventing an own-event trigger.
+                for i in 0..c.condition_target_ids.len() {
+                    target(i)?;
+                }
+                Out { yes: true, no: true, impure: false }
+            }
             1030 => {
                 v0.ok_or_else(no_value)?;
                 for i in 0..c.condition_target_ids.len() {
@@ -236,6 +245,75 @@ impl Env<'_> {
             }
         }
         Ok(any)
+    }
+
+    /// Whether a release group holds a judgement condition (1020), the release whose override time is a judged
+    /// note's chart time. The other release conditions of support and Gekisou rows keep their earlier treatment.
+    pub(super) fn has_judgement_release(&self, gid: i64) -> bool {
+        self.sets.get(&gid).into_iter().flatten().any(|set| {
+            set.iter().any(|&cid| self.master.skill_condition(cid).is_some_and(|c| c.condition_type == 1020))
+        })
+    }
+
+    /// Certify possible positive timestamp overrides before positive factor windows are used.
+    /// A judgements release first runs two updates after its one-shot start. A matching
+    /// note whose chart timestamp is at least the previous processing frame cannot
+    /// undo a factor before execution. Other timestamp-emitting release kinds fall back.
+    pub(super) fn certify_judgement_release(
+        &self,
+        gid: i64,
+        frames: &[ournotes_sim::live::full::PlayFrame],
+        entries: &[(usize, LiveNote, i32)],
+    ) -> Result<(), Error> {
+        if frames.iter().any(|f| !(0..=1 << 24).contains(&f.time_ms))
+            || frames.windows(2).any(|w| w[0].time_ms > w[1].time_ms)
+            || self.events.iter().any(|&(_, t)| !(0..=1 << 24).contains(&t))
+            || entries.iter().any(|&(_, note, _)| !(0..=1 << 24).contains(&note.time_ms))
+        {
+            return Err(Error::Domain("judgement release requires an exact nondecreasing play clock".into()));
+        }
+        for set in self.sets.get(&gid).into_iter().flatten() {
+            for &cid in set.iter() {
+                let c = self
+                    .master
+                    .skill_condition(cid)
+                    .ok_or_else(|| Error::Master(format!("unknown skill condition {cid}")))?;
+                let overrides = c.is_positive
+                    && !matches!(
+                        c.condition_type,
+                        0 | 2000..=2006 | 3000..=3005 | 4000..=4012 | 5000 | 7011 | 7012 | 7021 | 8000 | 1020
+                    );
+                if overrides {
+                    return Err(Error::Domain("live release condition outside the certified timestamp domain".into()));
+                }
+                if c.condition_type != 1020 {
+                    continue;
+                }
+                let targets = self.targets(&c.condition_target_ids)?;
+                if targets.iter().any(|&j| j != -1 && !(1..=6).contains(&j)) {
+                    return Err(Error::Domain(
+                        "judgement release target outside the certified comparison ranks".into(),
+                    ));
+                }
+                if !c.is_positive {
+                    continue;
+                }
+                for &(frame, note, raw) in entries {
+                    if !(0..8).contains(&raw) {
+                        return Err(Error::Domain("judgement release outside the certified judgement range".into()));
+                    }
+                    let reach = self.count_reach[raw as usize];
+                    let hits = (1..=6).any(|j| {
+                        reach & (1u8 << j) != 0 && targets.iter().any(|&target| target != -1 && j as i64 <= target)
+                    });
+                    let previous = frame.checked_sub(1).map_or(0, |i| frames[i].time_ms);
+                    if hits && note.time_ms < previous {
+                        return Err(Error::Domain("judgement release can precede its execution: note timestamp is before the previous play frame".into()));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Whether a group is exactly one positive "same member's live skill fired" condition (its hits are the frames
@@ -513,10 +591,9 @@ pub(super) fn live_rows(env: &Env, id: i64, level: i64) -> Result<Vec<Row>, Erro
     rows.sort_by_key(|(_, r)| r.id);
     rows.iter()
         .map(|&(index, r)| {
-            if r.skill_release_condition_group != 0 || r.skill_cumulative_condition_id != 0 || r.effect_limit_count != 0
-            {
+            if r.skill_cumulative_condition_id != 0 || r.effect_limit_count != 0 {
                 return Err(Error::Unsupported(format!(
-                    "live skill effect {}: release condition, cumulative condition or effect limit",
+                    "live skill effect {}: cumulative condition or effect limit",
                     r.id
                 )));
             }
@@ -533,7 +610,7 @@ pub(super) fn live_rows(env: &Env, id: i64, level: i64) -> Result<Vec<Row>, Erro
                 trigger_type: 0,
                 trigger: 0,
                 condition: r.skill_condition_group,
-                release: 0,
+                release: r.skill_release_condition_group,
                 reset: 0,
                 cumulative: 0,
                 effect_type: r.skill_effect_type,
@@ -661,8 +738,31 @@ pub(super) fn support_status(env: &Env, r: &Row, a: Attr<'_>) -> Result<(Status,
     let modelled = if r.gk {
         GK_TYPES.contains(&r.effect_type)
     } else {
-        matches!(r.effect_type, 2000 | 2004 | 3001 | 3003 | 3004 | 12006 | 13005 | 15000)
+        matches!(r.effect_type, 2000 | 2001 | 2004 | 3001 | 3003 | 3004 | 12006 | 13005 | 15000)
     };
+    if !r.gk && r.effect_type == 2001 {
+        // Ordinary apply_cumulative_score narrows both operands and the cap to
+        // i32 before a wrapping multiplication. A positive cap cannot repair a
+        // wrapped product. Certify the full product before using the GK peak.
+        let count = if r.cumulative == 0 {
+            0
+        } else {
+            let c = env.master.cumulative_condition(r.cumulative).expect("validated cumulative condition");
+            if c.condition_type != 1000 {
+                return Err(Error::Domain("ordinary cumulative score requires a nonnegative judgement counter".into()));
+            }
+            if c.max_cumulative_count < 1 { i32::MAX as i64 } else { c.max_cumulative_count }
+        };
+        if !(0..=i32::MAX as i64).contains(&r.value)
+            || !(i32::MIN as i64..=i32::MAX as i64).contains(&r.max_value)
+            || !(0..=i32::MAX as i64).contains(&count)
+            || r.value as i128 * count as i128 > i32::MAX as i128
+        {
+            return Err(Error::Domain(
+                "ordinary cumulative note score product or cap outside the certified i32 range".into(),
+            ));
+        }
+    }
     if !modelled && can_start {
         return Err(Error::Unsupported(format!("skill effect type {}", r.effect_type)));
     }
