@@ -7,8 +7,8 @@ use ournotes_sim::cards::{MemberView, OwnedMember, Player};
 use ournotes_sim::event::{
     EventPointRequest, EventResultRoute, LocalEvent, RANK_A, RANK_S, TryMissionMusicTarget, apply_event_bonus,
     compute_event_point_gain, gekisou_ranking_event_point, gekisou_ranking_event_point_count,
-    gekisou_ranking_event_point_value, preview_client_event_points, resolve_skip_score_rank,
-    try_mission_matches_music, try_mission_matches_music_type,
+    gekisou_ranking_event_point_value, preview_client_event_points, resolve_skip_score_rank, try_mission_matches_music,
+    try_mission_matches_music_type,
 };
 use ournotes_sim::live::full::{
     GekisouSetup, JudgedNote, LiveModel, LiveNote, LiveParams, LivePlay, OrderedLive, Performer, PlayFrame,
@@ -313,11 +313,8 @@ fn sustained_2001_updates_cumulative_count_dynamically_in_1_3_1() {
     let buff_deck = [Performer { support_skills: vec![(1, 1)], ..Default::default() }];
     let mut buff_lm = LiveModel::new(&m, &buff_deck, &notes, &[], params).unwrap();
     for (i, t) in [(0, 40), (1, 100), (2, 200), (3, 300)] {
-        let judged: Vec<JudgedNote> = if i > 0 {
-            vec![JudgedNote { note_id: i, judgement: 5, judgement_time_ms: t }]
-        } else {
-            vec![]
-        };
+        let judged: Vec<JudgedNote> =
+            if i > 0 { vec![JudgedNote { note_id: i, judgement: 5, judgement_time_ms: t }] } else { vec![] };
         base_lm.frame(t, &judged).unwrap();
         buff_lm.frame(t, &judged).unwrap();
     }
@@ -380,11 +377,9 @@ fn luck_dp_and_score_bounds_match_native_7021_s_end_boundary_cases() {
     let skills = luck_skills(&m).unwrap();
     let deck = [Performer { gekisou_skill: Some((1, 1)), ..Default::default() }];
     let setup = GekisouSetup { fevers: vec![(100, 500)], missions: vec![2, 1, 1] };
-    for (name, end_frame_t, music_length_ms) in [
-        ("end_before_frame", 520, 1200),
-        ("end_at_frame", 500, 1200),
-        ("clamped_to_music_length", 500, 500),
-    ] {
+    for (name, end_frame_t, music_length_ms) in
+        [("end_before_frame", 520, 1200), ("end_at_frame", 500, 1200), ("clamped_to_music_length", 500, 500)]
+    {
         let notes = [
             LiveNote { note_id: 1, time_ms: 150, note_operate_type: 1, judgement_type: 1 },
             LiveNote { note_id: 2, time_ms: 250, note_operate_type: 1, judgement_type: 1 },
@@ -413,10 +408,9 @@ fn luck_dp_and_score_bounds_match_native_7021_s_end_boundary_cases() {
         let dp = luck_rush_dp_certified(&m, &skills, &notes, params, &setup, &play, &dt, &deck, None).unwrap();
         let exact =
             luck_exact_score(&m, &skills, &deck, &notes, &[], params, &setup, &play, &dt, None, None, false).unwrap();
-        let joint =
-            luck_joint_score(&m, &skills, &deck, &notes, &[], params, &setup, &play, &dt, None, &mut || false)
-                .unwrap()
-                .unwrap();
+        let joint = luck_joint_score(&m, &skills, &deck, &notes, &[], params, &setup, &play, &dt, None, &mut || false)
+            .unwrap()
+            .unwrap();
 
         let seeds: Vec<i32> = (1..=32).collect();
         let sampled = luck_rush_samples(&m, &skills, &notes, params, &setup, &play, &dt, &deck, None, &seeds).unwrap();
@@ -504,7 +498,8 @@ fn real_1_3_1_masterdata_loads_and_resolves_all_new_tables() {
     let base_music_id = master.live_musics[0].id;
     let mut all_type_regs = 0usize;
     for reg in &master.arena_league_regulations {
-        let resolved = Scenario::Arena { live_music_id: base_music_id, regulation_id: reg.id }.resolve(&master).unwrap();
+        let resolved =
+            Scenario::Arena { live_music_id: base_music_id, regulation_id: reg.id }.resolve(&master).unwrap();
         assert!(!resolved.calc_event_parameter);
         if reg.live_music_type == MUSIC_TYPE_ALL {
             assert_eq!(resolved.power_music.music_type, MUSIC_TYPE_ALL);
@@ -560,6 +555,314 @@ fn minimal_live_tables() -> serde_json::Value {
             {"_id": 6, "_missionPattern": 3, "_count": 3, "_rank": 1, "_scoreBonusPercent": 100}
         ]
     })
+}
+
+fn frozen_rank_combo_fixture() -> (Master, Vec<LiveNote>, LiveParams, GekisouSetup, LivePlay) {
+    let mut tables = minimal_live_tables();
+    tables["MasterLiveComboScoreBonus"] = json!([
+        {"_id": 1, "_comboBonusType": 0, "_requiredComboCount": 2, "_bonusFactor": 1.0},
+        {"_id": 2, "_comboBonusType": 1, "_requiredComboCount": 0, "_bonusFactor": 0.0}
+    ]);
+    let notes: Vec<_> = [40, 80, 160, 240]
+        .into_iter()
+        .enumerate()
+        .map(|(i, time_ms)| LiveNote { note_id: i as i32 + 1, time_ms, note_operate_type: 1, judgement_type: 1 })
+        .collect();
+    let frames = [0, 100, 240, 320, 450, 600, 750, 900, 1000, 1100]
+        .into_iter()
+        .enumerate()
+        .map(|(i, time_ms)| PlayFrame {
+            time_ms,
+            judged: match i {
+                1 => vec![
+                    JudgedNote { note_id: 1, judgement: 5, judgement_time_ms: 40 },
+                    JudgedNote { note_id: 2, judgement: 5, judgement_time_ms: 80 },
+                ],
+                2 => vec![JudgedNote { note_id: 4, judgement: 5, judgement_time_ms: 240 }],
+                6 => vec![JudgedNote { note_id: 3, judgement: 1, judgement_time_ms: 160 }],
+                _ => vec![],
+            },
+        })
+        .collect();
+    let params = LiveParams {
+        total_power: 10_000,
+        music_level: 5,
+        converted_note_count: 4,
+        music_length_ms: 2000,
+        score_music_length_ms: None,
+        skill_target_music_type: 1,
+        assist_factor: 1.0,
+    };
+    let setup = GekisouSetup { fevers: vec![(100, 300)], missions: vec![3; 3] };
+    (master_from(tables), notes, params, setup, LivePlay { frames, base_seed: 0 })
+}
+
+#[test]
+fn completed_rank_score_stays_frozen_after_a_late_combo_break() {
+    let (master, notes, params, setup, play) = frozen_rank_combo_fixture();
+    let mut model = LiveModel::new_gekisou_external(&master, &[], &notes, &[], params, &setup).unwrap();
+    model.set_rank_confirmation_timeline(&[RankConfirmation { frame: 8, range: 0, rank: 1, percent: 100 }]).unwrap();
+    let mut completed_at = None;
+    for (index, frame) in play.frames.iter().enumerate() {
+        model.frame_timed(frame.time_ms, &frame.judged, 1.0).unwrap();
+        let range = model.gekisou_ranges()[0];
+        if range.state == 7 {
+            completed_at.get_or_insert(index);
+            assert_eq!((range.start_score, range.end_score), (20_000, 40_000), "frame {index}");
+            assert_eq!(range.end_score - range.start_score, 20_000, "frame {index}");
+        }
+        match index {
+            2 | 5 => {
+                assert_eq!(model.score(), 40_000);
+                #[cfg(feature = "search-diagnostics")]
+                assert_eq!(model.filed_scores().0.iter().find(|n| n.1 == 4).unwrap().2, 20_000);
+            }
+            6 | 7 => {
+                assert_eq!(model.score(), 30_000, "late Miss must rescore note 4 from 20,000 to 10,000");
+                #[cfg(feature = "search-diagnostics")]
+                assert_eq!(model.filed_scores().0.iter().find(|n| n.1 == 4).unwrap().2, 10_000);
+            }
+            8 => {
+                assert_eq!(model.gekisou_rank_bonuses(), &[(0, 1, 20_000, 100)]);
+                assert_eq!(model.score(), 30_000, "AddFixedScore only sets the pending slot");
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(completed_at, Some(5));
+    assert_eq!(model.rank_confirmation_applications(), &[(8, 0)]);
+    assert_eq!(model.gekisou_rank_bonuses(), &[(0, 1, 20_000, 100)]);
+    assert_eq!(model.score(), 50_000, "30,000 final note score + 20,000 frozen rank bonus");
+    assert_eq!(model.rank_bonus_score(), 0, "filing a fixed score must not trigger a rewind");
+    // Weighting only the final note scores would yield 30,000 + 10,000 = 40,000, below the actual result.
+    assert_ne!(model.score(), 40_000);
+}
+
+#[test]
+fn delayed_rank_packets_preserve_completion_snapshots_and_pending_fixed_timing() {
+    let (master, notes, params, setup, play) = frozen_rank_combo_fixture();
+    for packet_frame in [0, 6, 8] {
+        let mut model = LiveModel::new_gekisou_external(&master, &[], &notes, &[], params, &setup).unwrap();
+        model
+            .set_rank_confirmation_timeline(&[RankConfirmation {
+                frame: packet_frame,
+                range: 0,
+                rank: 1,
+                percent: 100,
+            }])
+            .unwrap();
+        let applied_at = packet_frame.max(5);
+        for (index, frame) in play.frames.iter().enumerate() {
+            model.frame_timed(frame.time_ms, &frame.judged, 1.0).unwrap();
+            let base = if index == 0 {
+                0
+            } else if index == 1 {
+                20_000
+            } else if index < 6 {
+                40_000
+            } else {
+                30_000
+            };
+            let filed = index > applied_at;
+            assert_eq!(model.score(), base + if filed { 20_000 } else { 0 }, "packet={packet_frame}, frame={index}");
+            if index >= 5 {
+                let range = model.gekisou_ranges()[0];
+                assert_eq!(
+                    (range.start_score, range.end_score),
+                    (20_000, 40_000),
+                    "packet={packet_frame}, frame={index}"
+                );
+            }
+        }
+        assert_eq!(model.rank_confirmation_applications(), &[(applied_at, 0)]);
+        assert_eq!(model.gekisou_rank_bonuses(), &[(0, 1, 20_000, 100)]);
+        assert_eq!(model.score(), 50_000);
+        assert_eq!(model.rank_bonus_score(), 0);
+    }
+}
+
+#[test]
+fn fixed_rank_scores_do_not_rewind_dense_late_judgements() {
+    let master = master_from(minimal_live_tables());
+    let notes: Vec<_> = [160, 161, 200, 201, 240, 241, 280, 281]
+        .into_iter()
+        .enumerate()
+        .map(|(i, time_ms)| LiveNote { note_id: i as i32 + 1, time_ms, note_operate_type: 1, judgement_type: 1 })
+        .collect();
+    let params = LiveParams {
+        total_power: 20_000,
+        music_level: 5,
+        converted_note_count: notes.len() as i32,
+        music_length_ms: 2000,
+        score_music_length_ms: None,
+        skill_target_music_type: 1,
+        assist_factor: 1.0,
+    };
+    let setup = GekisouSetup { fevers: vec![(100, 300)], missions: vec![3; 3] };
+    for packet_frame in [5, 8] {
+        let mut ranked = LiveModel::new_gekisou_external(&master, &[], &notes, &[], params, &setup).unwrap();
+        let mut unranked = LiveModel::new_gekisou_external(&master, &[], &notes, &[], params, &setup).unwrap();
+        ranked
+            .set_rank_confirmation_timeline(&[RankConfirmation {
+                frame: packet_frame,
+                range: 0,
+                rank: 1,
+                percent: 100,
+            }])
+            .unwrap();
+        for (index, time_ms) in [0, 100, 240, 320, 450, 600, 750, 900, 1000, 1100].into_iter().enumerate() {
+            // Even IDs arrive first; the earlier notes in each 40 ms score frame arrive after Complete.
+            let judged: Vec<_> = notes
+                .iter()
+                .filter(|n| (index == 3 && n.note_id % 2 == 0) || (index == 7 && n.note_id % 2 == 1))
+                .map(|n| JudgedNote { note_id: n.note_id, judgement: 5, judgement_time_ms: n.time_ms })
+                .collect();
+            ranked.frame_timed(time_ms, &judged, 1.0).unwrap();
+            unranked.frame_timed(time_ms, &judged, 1.0).unwrap();
+            assert_eq!(ranked.score(), unranked.score() + if index > packet_frame { 40_000 } else { 0 });
+            if index >= 5 {
+                let range = ranked.gekisou_ranges()[0];
+                assert_eq!((range.start_score, range.end_score), (0, 40_000));
+            }
+            #[cfg(feature = "search-diagnostics")]
+            {
+                let (ranked_notes, fixed) = ranked.filed_scores();
+                assert_eq!(ranked_notes, unranked.filed_scores().0, "packet={packet_frame}, frame={index}");
+                assert_eq!(fixed, if index > packet_frame { vec![(8, 40_000)] } else { vec![] });
+            }
+        }
+        assert_eq!(ranked.gekisou_rank_bonuses(), &[(0, 1, 40_000, 100)]);
+        assert_eq!(ranked.score(), 120_000);
+        // Only the actual late-note rewind at frame 7 can replay the already filed fixed score.
+        assert_eq!(ranked.rank_bonus_score(), if packet_frame == 5 { 40_000 } else { 0 });
+    }
+}
+
+#[test]
+fn completed_rank_score_stays_frozen_after_release_delays_skill_expiry() {
+    let mut tables = minimal_live_tables();
+    for row in tables["MasterLiveJudgementParameter"].as_array_mut().unwrap() {
+        if row["_noteSimulateJudgement"] == 3 {
+            row["_scorePercent"] = json!(100);
+        }
+    }
+    tables["MasterSkillTarget"] = json!([{"_id": 1, "_skillTargetType": 4, "_judgement": 3}]);
+    tables["MasterSkillCondition"] = json!([
+        {"_id": 1, "_conditionType": 1030, "_conditionValues": [1], "_conditionTargetIDs": [1], "_isPositive": true},
+        {"_id": 2, "_conditionType": 8000, "_conditionValues": [], "_conditionTargetIDs": [], "_isPositive": true}
+    ]);
+    tables["MasterSkillConditionSet"] = json!([
+        {"_id": 1, "_group": 1, "_conditionIds": [1]},
+        {"_id": 2, "_group": 2, "_conditionIds": [2]}
+    ]);
+    tables["MasterGekisouSkill"] = json!([{"_id": 1, "_gekisouMissionType": 3}]);
+    tables["MasterGekisouSkillEffect"] = json!([{
+        "_id": 1, "_gekisouSkillID": 1, "_level": 1, "_skillTriggerType": 1,
+        "_skillTriggerConditionGroup": 1, "_skillConditionGroup": 0, "_skillReleaseConditionGroup": 2,
+        "_skillTargetIDs": [], "_skillEffectType": 2000, "_activationTimeSecond": 0.001,
+        "_effectValue": 10000, "_maxEffectValue": 0, "_effectLimitCount": 0,
+        "_skillCumulativeConditionID": 0, "_effectExecuteLimitCount": 1,
+        "_effectExecuteLimitResetConditionGroup": 0
+    }]);
+    let master = master_from(tables);
+    let deck = [Performer { gekisou_skill: Some((1, 1)), ..Default::default() }];
+    let notes = [
+        LiveNote { note_id: 1, time_ms: 240, note_operate_type: 1, judgement_type: 1 },
+        LiveNote { note_id: 2, time_ms: 280, note_operate_type: 1, judgement_type: 1 },
+    ];
+    let params = LiveParams {
+        total_power: 5000,
+        music_level: 5,
+        converted_note_count: 2,
+        music_length_ms: 2000,
+        score_music_length_ms: None,
+        skill_target_music_type: 1,
+        assist_factor: 1.0,
+    };
+    let setup = GekisouSetup { fevers: vec![(100, 300)], missions: vec![3; 3] };
+    let mut model = LiveModel::new_gekisou_external(&master, &deck, &notes, &[], params, &setup).unwrap();
+    model.set_rank_confirmation_timeline(&[RankConfirmation { frame: 8, range: 0, rank: 1, percent: 100 }]).unwrap();
+    let mut completed_at = None;
+    for (index, time_ms) in [0, 100, 240, 320, 450, 600, 750, 900, 1000, 1100].into_iter().enumerate() {
+        let judged = match index {
+            3 => vec![JudgedNote { note_id: 2, judgement: 5, judgement_time_ms: 280 }],
+            4 => vec![JudgedNote { note_id: 1, judgement: 3, judgement_time_ms: 240 }],
+            _ => vec![],
+        };
+        model.frame_timed(time_ms, &judged, 1.0).unwrap();
+        let range = model.gekisou_ranges()[0];
+        if range.state == 7 {
+            completed_at.get_or_insert(index);
+            assert_eq!((range.start_score, range.end_score), (0, 40_000), "frame {index}");
+        }
+        match index {
+            4 | 5 => assert_eq!(model.score(), 40_000, "release checker postpones expiry for the executing transition"),
+            6..=8 => assert_eq!(model.score(), 30_000, "finish_ms=241 must remove the boost from note 2"),
+            _ => {}
+        }
+        #[cfg(feature = "search-diagnostics")]
+        if index == 5 || index == 6 {
+            let (notes, _) = model.filed_scores();
+            assert_eq!(notes.iter().find(|n| n.1 == 1).unwrap().2, 20_000);
+            assert_eq!(notes.iter().find(|n| n.1 == 2).unwrap().2, if index == 5 { 20_000 } else { 10_000 });
+        }
+    }
+    assert_eq!(completed_at, Some(5));
+    assert_eq!(model.gekisou_rank_bonuses(), &[(0, 1, 40_000, 100)]);
+    assert_eq!(
+        model.score(),
+        70_000,
+        "30,000 final note score + 40,000 frozen bonus; final-note weighting gives 60,000"
+    );
+    assert_eq!(model.rank_confirmation_applications(), &[(8, 0)]);
+    assert_eq!(model.rank_bonus_score(), 0, "the late packet must not replay the score frames");
+}
+
+#[test]
+fn completed_rank_score_stays_frozen_at_the_binary32_duration_boundary() {
+    const END: i32 = 16_777_216;
+    let mut tables = minimal_live_tables();
+    tables["MasterLiveSettings"][0]["_value"] = json!("1");
+    tables["MasterLiveSkill"] = json!([{"_id": 1}]);
+    tables["MasterLiveSkillEffect"] = json!([{
+        "_id": 1, "_liveSkillID": 1, "_level": 1, "_skillEffectType": 2000,
+        "_effectValue": 10000, "_activationTimeSecond": 16777.216
+    }]);
+    let master = master_from(tables);
+    let deck = [Performer { live_skill: Some((1, 1)), ..Default::default() }];
+    let notes = [LiveNote { note_id: 1, time_ms: END, note_operate_type: 1, judgement_type: 1 }];
+    let params = LiveParams {
+        total_power: 10_000,
+        music_level: 5,
+        converted_note_count: 1,
+        music_length_ms: 17_000_000,
+        score_music_length_ms: None,
+        skill_target_music_type: 1,
+        assist_factor: 1.0,
+    };
+    let setup = GekisouSetup { fevers: vec![(100, END)], missions: vec![3; 3] };
+    let mut model = LiveModel::new_gekisou_external(&master, &deck, &notes, &[(0, 0)], params, &setup).unwrap();
+    model.set_rank_confirmation_timeline(&[RankConfirmation { frame: 7, range: 0, rank: 1, percent: 100 }]).unwrap();
+    let mut completed_at = None;
+    for (index, time_ms) in [0, 40, 100, END, END, END + 1, END + 2, END + 4, END + 24].into_iter().enumerate() {
+        let judged =
+            if index == 3 { vec![JudgedNote { note_id: 1, judgement: 5, judgement_time_ms: END }] } else { vec![] };
+        model.frame_timed(time_ms, &judged, 1.0).unwrap();
+        let range = model.gekisou_ranges()[0];
+        if range.state == 7 {
+            completed_at.get_or_insert(index);
+            assert_eq!((range.start_score, range.end_score), (0, 20_000), "frame {index}");
+        }
+        match index {
+            3..=5 => assert_eq!(model.score(), 20_000, "f32(END + 1) equals f32(END), so expiry is still false"),
+            6 | 7 => assert_eq!(model.score(), 10_000, "expiry files its end at END, removing the note's boost"),
+            _ => {}
+        }
+    }
+    assert_eq!(completed_at, Some(5));
+    assert_eq!(model.gekisou_rank_bonuses(), &[(0, 1, 20_000, 100)]);
+    assert_eq!(model.score(), 30_000, "10,000 final note score + 20,000 frozen rank bonus");
+    assert_eq!(model.rank_bonus_score(), 0);
 }
 
 #[test]
@@ -641,18 +944,9 @@ fn multilive_completes_all_overlapping_ranges_and_recounts_retroactive_scores() 
         let expected = fresh.run_timed(&play, &dt).unwrap();
         assert_eq!(program.evaluate(power), expected, "ScoreProgram mismatch at power={power}");
     }
-    let bounds = luck_score_bounds_with_ranking(
-        &m,
-        &deck,
-        &notes,
-        &events,
-        params,
-        &single,
-        &play,
-        &dt,
-        Some(&confirmations),
-    )
-    .unwrap();
+    let bounds =
+        luck_score_bounds_with_ranking(&m, &deck, &notes, &events, params, &single, &play, &dt, Some(&confirmations))
+            .unwrap();
     assert!(bounds.final_mean.lower <= f64::from(base_score) && f64::from(base_score) <= bounds.final_mean.upper);
     let skills = luck_skills(&m).unwrap();
     let exact = luck_exact_score(
@@ -754,8 +1048,7 @@ fn condition_5022_runtime_override_expiry_extension_phase_and_orders() {
     let dt = vec![1.0; play.frames.len()];
 
     let deck_none = [Performer { live_skill: Some((1, 1)), ..Default::default() }];
-    let deck_5022 =
-        [Performer { live_skill: Some((1, 1)), support_skills: vec![(1, 1)], ..Default::default() }];
+    let deck_5022 = [Performer { live_skill: Some((1, 1)), support_skills: vec![(1, 1)], ..Default::default() }];
     let deck_5022_ext =
         [Performer { live_skill: Some((1, 1)), support_skills: vec![(1, 1), (2, 1)], ..Default::default() }];
 

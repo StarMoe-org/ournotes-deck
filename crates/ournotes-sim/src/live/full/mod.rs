@@ -340,6 +340,7 @@ pub struct LiveModel {
     live: Vec<LiveSkill>,
     live_pools: Vec<LivePool>,
     enabled_live: Vec<usize>,
+    reads_live_effects: bool,
     cond: Vec<CondSkill>,
     guards: FxHashMap<StateKey, i32>,
     life_reductions: FxHashMap<StateKey, i32>,

@@ -2,6 +2,10 @@
 
 use super::*;
 
+#[cfg(test)]
+#[path = "fallback_warm_tests.rs"]
+mod fallback_warm_tests;
+
 /// Low-level exact-model search; request.time_limit is respected in addition to Limits.
 /// Played input is COMPLETE declared judgement/clock data; a played live is valued by its mean payoff over the
 /// 120 performance orders (`crate::search::uniform`).
@@ -244,6 +248,7 @@ pub(crate) fn solve_physical_impl(
         } else {
             None
         },
+        prepared_live: std::cell::OnceCell::new(),
         splice_skills: None,
         seen: HashSet::new(),
         fifo: VecDeque::new(),
@@ -330,6 +335,9 @@ pub(crate) fn solve_physical_impl(
                     engine.rec.frontier.clear();
                     engine.tel.environment.traversal =
                         if plan.joint.is_some() { Traversal::Joint } else { Traversal::Exhaustive };
+                    if matches!(strategy, Strategy::BranchAndBound) && plan.joint.is_none() {
+                        fallback_power_seed(&mut engine)?;
+                    }
                     engine.rec.begin(&mut engine.tel, "search", None);
                     maximum::search(&mut engine, &plan.domain, plan.joint.as_ref())?;
                     engine.rec.end(&mut engine.tel);
@@ -496,6 +504,9 @@ pub(crate) fn solve_physical_impl(
                     engine.tel.environment.bounds.resource = engine.resource;
                 } else if joint_next {
                     engine.tel.environment.traversal = Traversal::Exhaustive;
+                    if matches!(strategy, Strategy::BranchAndBound) {
+                        fallback_power_seed(&mut engine)?;
+                    }
                     engine.rec.begin(&mut engine.tel, "search", None);
                     engine.rec.tracked = true;
                     members_rec(0, 0, &mut physical, candidates, required, leader, snaps, &mut engine)?;
@@ -633,6 +644,93 @@ pub(crate) fn solve_physical_impl(
     engine.finish_telemetry(standing);
     let telemetry = std::mem::take(&mut engine.tel);
     Ok(engine.outcome(strategy, exit_reason, fixed.is_some(), results, telemetry, start.elapsed()))
+}
+
+/// Power-ranked proposals for the exhaustive fallback, evaluated by the traversal's exact scorer. This only
+/// changes visit order: every other team is still enumerated, and evaluated seeds remain cache hits even with the
+/// candidate cache disabled. Failure of the optional Power solver leaves the original traversal intact.
+fn fallback_power_seed(engine: &mut Engine<'_, '_>) -> Result<(), Error> {
+    if crate::search::snaps::ablated(crate::search::ablate::NO_WARM_START)
+        || engine.limits.max_candidates.is_some_and(|limit| engine.tel.leaves.visited >= limit)
+        || engine.expired()
+    {
+        return Ok(());
+    }
+    let started = crate::search::budget::now();
+    let duration = engine
+        .budget
+        .deadline()
+        .map_or(Duration::from_secs(1), |deadline| deadline.saturating_duration_since(started) / 4)
+        .min(Duration::from_secs(1));
+    if duration.is_zero() {
+        return Ok(());
+    }
+    let global_budget = engine.budget;
+    // Preparation, regular-path Power verification, conversion and cold exact evaluations share this deadline.
+    // Expiring it pauses warmup only; the exhaustive traversal keeps the original deadline and stop semantics.
+    engine.budget = crate::search::budget::SearchBudget::new(started, Some(duration))?;
+    engine.rec.begin(&mut engine.tel, "seed", Some("fallbackPower".into()));
+    let (_, resume) = engine.rec.clock.lap(slot::WARM);
+    let result = fallback_power_seed_inner(engine);
+    engine.budget = global_budget;
+    if engine.stop == Some(ExitReason::TimeLimit) && !global_budget.expired() {
+        engine.stop = None;
+    }
+    engine.rec.clock.lap(resume);
+    engine.rec.end(&mut engine.tel);
+    engine.tel.incumbents.warm_start.kth =
+        engine.safe_cutoff().filter(|_| engine.certified.is_none()).map(|(threshold, _)| threshold.to_string());
+    result
+}
+
+fn fallback_power_seed_inner(engine: &mut Engine<'_, '_>) -> Result<(), Error> {
+    let power = Objective::Power { music_id: None, event: engine.event };
+    let objective = match engine.request.objective.context() {
+        Some(context) => power.in_scenario(context.clone()),
+        None => Objective::Power { music_id: engine.song.map(|song| song.id), event: engine.event },
+    };
+    let mut request = SearchRequest {
+        objective,
+        // A small shortlist avoids spending the fallback on cold evaluations of every physical layout.
+        k: engine.request.k.clamp(3, 16),
+        constraints: engine.request.constraints.clone(),
+        time_limit: None,
+    };
+    if engine.expired() {
+        return Ok(());
+    }
+    request.time_limit =
+        engine.budget.deadline().map(|deadline| deadline.saturating_duration_since(crate::search::budget::now()));
+    let seeds = match crate::search::search(engine.pool, &request) {
+        Ok(seeds) => seeds.results,
+        // Some legal exact domains (e.g. nonintegral/wrapping power) also refuse the fast Power decomposition.
+        Err(_) => return Ok(()),
+    };
+    for seed in seeds {
+        if engine.expired() || engine.limits.max_candidates.is_some_and(|limit| engine.tel.leaves.visited >= limit) {
+            break;
+        }
+        let deck = engine.pool.deck(seed.members, seed.snaps, [0, 1, 2, 3, 4])?;
+        let physical = PhysicalDeck { members: deck.members, snaps: deck.snaps };
+        // Legacy Power search does not enforce every domain constraint (in particular Snap bindings and mission
+        // counts). Reject its proposals before any simulation; Pool::deck also checked unique characters/Snaps.
+        if !engine.domain.check_deck(engine.pool, &physical) {
+            continue;
+        }
+        let physical = if engine.team_identity() { uniform::canonical(engine.pool, &physical) } else { physical };
+        let evaluated = engine.tel.leaves.evaluated;
+        let keep_going = engine.consider(physical)?;
+        if engine.tel.leaves.evaluated > evaluated {
+            engine.tel.incumbents.warm_start.evaluations += 1;
+            engine.seeded.insert(physical);
+            #[cfg(test)]
+            crate::search::budget::test_clock::stage("fallback-seed-evaluated");
+        }
+        if !keep_going {
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// The answer of [`orders_below`].

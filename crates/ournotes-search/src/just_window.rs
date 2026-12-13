@@ -440,6 +440,7 @@ pub(crate) fn deck_meets_just_constraint(
 /// Guarantees every returned team satisfies `constraint` (verified via `RawJudgementRuntime`).
 /// On small domains (<= 192 legal canonical decks) enumerates all decks and proves optimality;
 /// on larger domains warm-starts with widening-focused proposals and runs local search over `CandidateDomain`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_filtered_search(
     data: &ournotes_sim::data::DeckData,
     roster: &ournotes_sim::cards::Roster,
@@ -551,7 +552,7 @@ pub(crate) fn run_filtered_search(
         // 2) Unconstrained top proposals.
         if !expired() {
             let mut req = parsed.search.clone();
-            req.k = parsed.k.max(12).min(MAX_K);
+            req.k = parsed.k.clamp(12, MAX_K);
             req.limits.time_limit_ms = Some(total_limit_ms.map(|ms| (ms / 5).max(30)).unwrap_or(150));
             if let Ok(out) = crate::engine::recommend_hooked(data, roster, &req, None) {
                 for d in out.results {

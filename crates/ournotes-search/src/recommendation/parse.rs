@@ -264,6 +264,7 @@ pub(crate) fn build_network_confirmations(
         .collect())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_play_for_song(
     data: &DeckData,
     kind: GoalKind,
@@ -1324,9 +1325,7 @@ pub(crate) fn parse_request(data: &DeckData, w: RequestWire, issues: &mut Issues
     }
     let time_limit_ms = w.limits.and_then(|l| l.time_limit_ms);
 
-    let Some(metric) = metric else {
-        return None;
-    };
+    let metric = metric?;
     if kind != GoalKind::Power && parsed_scene.is_none() {
         return None;
     }

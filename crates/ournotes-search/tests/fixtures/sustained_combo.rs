@@ -1,4 +1,4 @@
-//! Synthetic regression for a sustained COMBO factor held across playing ranges.
+//! Synthetic regression for a sustained COMBO factor refreshed across playing ranges.
 //! The fixed evaluator is the oracle for these declared inputs; this is not native-game evidence.
 
 use super::common::{extend_table, replace_table, set_column};
@@ -51,8 +51,9 @@ fn inputs() -> (Value, Value, Value) {
     data["provenance"]["source"] = json!("tests/fixtures/sustained_combo.rs + synthetic_master");
     data["charts"][0]["notes"] = json!({"id":(1..=times.len()).collect::<Vec<_>>(),
         "op":vec![1;times.len()],"judgementType":vec![1;times.len()],"timeMs":times});
-    // The Miss starts LifeAtMost(990) in the first range. The later ranges have no
-    // inside judgements, so their zero COMBO count must not erase the held factor.
+    // The Miss starts LifeAtMost(990) in the first range. Client 1.3.1
+    // `SkillEffectUpdater.UpdateCumulativeValueOnly` refreshes the COMBO count on every frame of a sustained effect, so
+    // the later ranges' zero COMBO lowers the factor instead of holding the first range's value.
     data["charts"][0]["fevers"] = json!({"startMs":[100,700,1100],"endMs":[400,710,1110]});
     let mut request = joint_request_json("mission", true, json!({"kind":"score"}));
     request["constraints"]["leader"] = json!(1);
@@ -87,7 +88,7 @@ pub(super) fn export(out: &Path) -> String {
 
 #[cfg(feature = "search-diagnostics")]
 #[test]
-fn sustained_combo_held_factor_is_bounded_across_playing_ranges() {
+fn sustained_combo_refreshes_and_stays_bounded_across_playing_ranges() {
     use ournotes_search::{
         auxiliary::evaluate_fixed,
         handler,
@@ -110,7 +111,7 @@ fn sustained_combo_held_factor_is_bounded_across_playing_ranges() {
     assert_eq!(deck.power, 119_687);
     assert_eq!(deck.order_outcomes.len(), 120);
     assert_eq!(payoff.denominator, "120");
-    assert_eq!(actual, 421_578_360, "the sustained factor must remain active after the range changes");
+    assert_eq!(actual, 47_565_840, "the 1.3.1 sustained updater refreshes the COMBO count in the later ranges");
 
     request.strategy = Strategy::BranchAndBound;
     let mut built = handler::build_card_pool(&data, &roster, &request).unwrap();

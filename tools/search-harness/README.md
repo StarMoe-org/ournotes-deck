@@ -28,6 +28,67 @@ docker run --rm -v "$PWD":/src -w /src ournotes-deck-check bash tools/search-har
 
 The first harness build generates its standalone lockfile; subsequent builds use it frozen. Experiments run in a fixed order within a report.
 
+## Frozen page benchmarks and Haneoka comparison
+
+`page-bench.py` exercises the page's account envelope and recommendation-request/2 protocol, rather than the internal snapshot/search-request protocol. Real inputs stay in ignored `work/`. Freeze the local worker inputs once, then export page cases with the frontend's own account/goal builders (Node, Bun, Python 3 and Rust are required). Set `BASE_JSON`, `MASTER_JSON`, `CHARTS_JSON` and `FRONTEND_ROOT` to the local source paths; use fresh output directories when repeating exports:
+
+```sh
+node tools/search-harness/freeze-real.mjs \
+  --base "$BASE_JSON" --master "$MASTER_JSON" --charts "$CHARTS_JSON" \
+  --expected-sha256 3d112f2dcf7933a2380a08db2074afa88dd9cb7f81b606d922854764665ee405 \
+  --out work/frozen-real-3d112f2d
+bun tools/search-harness/export-page-cases.mjs \
+  --frozen work/frozen-real-3d112f2d --frontend "$FRONTEND_ROOT" \
+  --time-limit-ms 1000 --out work/real-page-cases-1s
+bun tools/search-harness/export-page-cases.mjs \
+  --frozen work/frozen-real-3d112f2d --frontend "$FRONTEND_ROOT" \
+  --time-limit-ms 60000 --out work/real-page-cases-60s
+```
+
+This frozen corpus has 89 members, 92 Snaps and 404 charts; its small roster has 19 members and 6 Snaps. The accounts use theoretical maximum cultivation, not a measured player population. The suite records frontend builder hashes and includes Power, Free, Battle, Mission and explicit `[3,3,3]` Battle variants. The following focused run selects only full-roster Free. Set `BASELINE_ROOT` and `CANDIDATE_ROOT` to stable source checkouts; do not edit their cores during a build:
+
+```sh
+python -I tools/search-harness/page-bench.py build \
+  --source-root "$BASELINE_ROOT" --label baseline \
+  --out work/page-engines/baseline-repro.json
+python -I tools/search-harness/page-bench.py build \
+  --source-root "$CANDIDATE_ROOT" --label candidate \
+  --out work/page-engines/candidate-repro.json
+python -I tools/search-harness/page-bench.py run \
+  --suite work/real-page-cases-1s/suite.json --case-filter full89x92-free \
+  --engine work/page-engines/baseline-repro.json \
+  --engine work/page-engines/candidate-repro.json \
+  --repeat 3 --out work/page-repro-1s
+python -I tools/search-harness/page-bench.py compare \
+  --baseline work/page-repro-1s/full89x92-free.baseline.0.sample.json \
+  --candidate work/page-repro-1s/full89x92-free.candidate.0.sample.json \
+  --out work/page-repro-1s/comparison.json
+```
+
+Use the 60s suite with a new output directory for a longer budget, or `--case-filter full89x92-battle` for Battle. Runs are serial; do not run competing benchmarks concurrently. Native build manifests retain the core source manifest, executable hash, build command and Rust version. WASM engines use a config such as `{"kind":"wasm","label":"haneoka-existing-wasm","glue":"ABSOLUTE/solver.mjs","wasm":"ABSOLUTE/team-engine.wasm","sourceAttestation":"existing artifact; build unverified"}` passed as another `--engine CONFIG.json`. Existing WASM commit labels are not verified build provenance.
+
+Compare identical dataset/account/request/seed hashes. A 1s request and a 60s request have different identities. `sameQualityAndProof` requires equal complete ordered returned Top-K results and the same proof flag; `top1QualityAndProofEqual` checks only the exact top1 value and proof flag, without establishing team identity or Top-K equality. Power is an exact integer fallback only for an explicit Power goal. Rounded score displays and Haneoka answers without exact fractions cannot establish exact score equality. Reports distinguish process wall, setup, search, first observed equal-quality and proof times; progress-derived times are observation upper bounds. Raw speed ratios at different quality/proof levels are not equal-quality speedups.
+
+For a scorer comparison, rescore Haneoka's unchanged proposals. Save its `result.teams[*].layout` objects as a JSON array; keep each leader in slot 2 and each member paired with its original Snap. Build this evaluator against the chosen stable scorer:
+
+```sh
+cargo build --release --locked --manifest-path tools/search-harness/Cargo.toml \
+  --bin evaluate_page_fixed --target-dir tools/search-harness/target-fixed
+for goal in free battle; do
+  tools/search-harness/target-fixed/release/evaluate_page_fixed \
+    work/frozen-real-3d112f2d/deck-data.json \
+    work/real-page-cases-1s/full89x92.account.json \
+    "work/real-page-cases-1s/full89x92-${goal}.request.json" \
+    "work/haneoka-rescore-${goal}-teams.json" "work/${goal}-fixed-repro.json"
+done
+```
+
+The evaluator binds all five members/Snaps, including null Snaps, fixes the leader, removes the time limit and requires a complete single-team result with an exact fraction. It rejects pre-existing domain restrictions that need explicit validation. Whole member–Snap pairs may be canonically reordered; a changed leader or pairing fails. Reports retain input/returned layouts and identity evidence. `fixedDomainComplete:true` proves only evaluation of that fixed team; `globalOptimalityProven:false` remains explicit. Keep original Haneoka `optimality.proven`/`rankCertified` flags separately; they do not transfer to Rust rescoring.
+
+The local `work/haneoka-rescore-handoff/comparison.json` records the saved Free/Battle Top-5 rescoring and original proof/timing evidence. With those ignored inputs and the recorded binary still present, regenerate and validate that report with `node work/haneoka-rescore-handoff/compare-fixed.mjs "$PWD"`. `build.json` identifies clean PR1 core `5e5b60e4d68bafcb405133893ba86fc9d6ba184a`; this handoff linked the corrected wrapper to cached baseline release libraries, with the exact link command and library hashes retained. Free top1 is `1194606144/120 = 9955051.2` (Rust display `9955051`, Haneoka display `9955051.2`). Battle top1 is `8326716392/120 = 69389303.266666…` (Rust display `69389303`, Haneoka display `61466866.96666667`) for the same leader and member–Snap pairs. This Battle model discrepancy prevents transferring Haneoka's search certificate to the Rust objective. The same five teams rescored with `main` at `a6be0f5` give `69540603.7833…` for the first team, within 0.22% of PR1 `5e5b60e`, so the gap to Haneoka predates PR1's MultiLive alignment (`work/haneoka-rescore-handoff/battle-top5.main-a6be0f5.rescore.json`). Neither these fixed-team checks nor the frozen real inputs establish latest-game equivalence or global Rust search optimality.
+
+`neural-ranking.py` is an optional proposal-ranking prototype. The prepared `work/neural-64-v1` experiment contains candidate/features/split inputs only; it is untrained and unverified, with no measured accuracy or speed improvement. It is not required for these benchmarks, and proposal ranking cannot supply a search certificate.
+
 ## Domain and result contract
 
 Each case supplies immutable dataset, roster and search-request JSON paths, `oracleMaxCandidates`, experiments and optional dominance proposals. Paths resolve relative to the case file. Requests use the `ournotes-deck.search-request/1` contract. They must explicitly declare the scene, play and metric. Snap skills are included in the shared full simulation.

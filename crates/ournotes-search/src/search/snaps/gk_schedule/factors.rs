@@ -23,8 +23,8 @@ pub(crate) struct GkFactors {
     /// Per play frame: the earliest time a command filed in the frame can land at (besides the previous frame's time
     /// and the chart times of the frame's notes).
     pub(crate) exec_lo: Vec<i32>,
-    /// Per completing range `(start, time of its confirmation frame)`: the score frames after the start's up to the
-    /// confirmation's are undone and executed once more.
+    /// Per completing range `(start, completion frame time)`: the timestamp queries at Complete undo the score
+    /// frames after the start's and later play frames execute them again.
     pub(crate) confirm: Vec<(i32, i32)>,
     /// With a combo range: what a candidate's own Gekisou combo factor reads (`g` then bounds it for every deck).
     pub(crate) combo: Option<GkCombo>,
@@ -204,6 +204,7 @@ impl GkFactors {
             // before App.Runtime/App.Live/NetworkGekisouRankingUpdater later applies AddFixedScore(endMs, bonus).
             let mut seen = vec![false; ranges.len()];
             let mut confirmed_pct: Vec<Option<i64>> = vec![None; ranges.len()];
+            let mut earliest_application: Vec<Option<usize>> = vec![None; ranges.len()];
             for c in confirmations {
                 let r = ranges.get(c.range).ok_or_else(|| Error::Input("network range outside schedule".into()))?;
                 if seen[c.range] {
@@ -217,6 +218,7 @@ impl GkFactors {
                 let applied = complete.max(c.frame);
                 if applied < frames.len() {
                     confirmed_pct[c.range] = Some(c.percent);
+                    earliest_application[c.range] = Some(applied);
                 }
             }
             for (ri, r) in ranges.iter().enumerate() {
@@ -227,8 +229,13 @@ impl GkFactors {
                 let (fs, fe) = (sframe(r.start), sframe(r.end));
                 for (rj, q) in ranges.iter().enumerate() {
                     let x = sframe(q.end);
-                    if rj != ri && confirmed_pct[rj].is_some() && fs < x && x <= fe {
-                        return Err(Error::Unsupported("a rank bonus filed inside another range's score".into()));
+                    // All ranges completing this frame freeze before any new rank is queued. A bonus cannot be
+                    // visible in this query until a later frame flushes its pending fixed-score slot.
+                    if rj != ri && earliest_application[rj].is_some_and(|applied| applied < c) && fs < x && x <= fe {
+                        return Err(Error::Unsupported(
+                            "a confirmed rank bonus can be visible inside another range's frozen score; using exhaustive search"
+                                .into(),
+                        ));
                     }
                 }
                 let inw: Vec<usize> = (0..ne).filter(|&q| fs < sframe(times[q]) && sframe(times[q]) <= fe).collect();

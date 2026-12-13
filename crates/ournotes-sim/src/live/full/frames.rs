@@ -391,16 +391,18 @@ impl LiveModel {
                 phase_life[(ph - 1) as usize] = self.life.peek_life_at_ms(t)?;
             }
             live_effects.clear();
-            for &si in &self.enabled_live {
-                let s = &self.live[si];
-                for e in &s.effects {
-                    live_effects.push(conditions::LiveEffectSnapshot {
-                        member: s.member,
-                        state: e.state.state,
-                        act: e.act,
-                        execute_ms: e.state.execute_ms,
-                        extended_ms: e.state.extended_ms,
-                    });
+            if self.reads_live_effects {
+                for &si in &self.enabled_live {
+                    let s = &self.live[si];
+                    for e in &s.effects {
+                        live_effects.push(conditions::LiveEffectSnapshot {
+                            member: s.member,
+                            state: e.state.state,
+                            act: e.act,
+                            execute_ms: e.state.execute_ms,
+                            extended_ms: e.state.extended_ms,
+                        });
+                    }
                 }
             }
             let mut snapshot_offset = 0usize;
@@ -410,11 +412,13 @@ impl LiveModel {
                     let s = &mut self.live[si];
                     s.parent_state = STAY;
                     // Parent cleanup calls Stay; it must not reset cumulative counters.
-                    for (dst, e) in
-                        live_effects[snapshot_offset..snapshot_offset + effect_len].iter_mut().zip(&mut s.effects)
-                    {
+                    for e in &mut s.effects {
                         e.state.state = STAY;
-                        dst.state = STAY;
+                    }
+                    if self.reads_live_effects {
+                        for dst in &mut live_effects[snapshot_offset..snapshot_offset + effect_len] {
+                            dst.state = STAY;
+                        }
                     }
                     snapshot_offset += effect_len;
                     continue;
@@ -423,10 +427,11 @@ impl LiveModel {
                 for ei in 0..effect_len {
                     if ph < 1 || self.live[si].effects[ei].phase == ph {
                         let effect_changed = {
-                            let gk_view = self
-                                .gk
-                                .as_ref()
-                                .map(|g| GkView { ctrl: &g.ctrl, prev_lots: &g.prev_lots, prev_lot_ms: g.prev_lot_ms });
+                            let gk_view = self.gk.as_ref().map(|g| GkView {
+                                ctrl: &g.ctrl,
+                                prev_lots: &g.prev_lots,
+                                prev_lot_ms: g.prev_lot_ms,
+                            });
                             let mut ctx = CheckCtx {
                                 life: &mut self.life,
                                 random: &mut self.random,
@@ -443,11 +448,13 @@ impl LiveModel {
                         };
                         if effect_changed {
                             changed = true;
-                            let e = &self.live[si].effects[ei];
-                            let dst = &mut live_effects[snapshot_offset + ei];
-                            dst.state = e.state.state;
-                            dst.execute_ms = e.state.execute_ms;
-                            dst.extended_ms = e.state.extended_ms;
+                            if self.reads_live_effects {
+                                let e = &self.live[si].effects[ei];
+                                let dst = &mut live_effects[snapshot_offset + ei];
+                                dst.state = e.state.state;
+                                dst.execute_ms = e.state.execute_ms;
+                                dst.extended_ms = e.state.extended_ms;
+                            }
                         }
                     }
                 }

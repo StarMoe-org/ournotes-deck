@@ -78,6 +78,21 @@ impl Geo<'_> {
         (i < self.frames.len()).then_some(i)
     }
 
+    /// Latest finish including the release checker's skipped first elapsed
+    /// check. At the first frame that must observe expiration, a release can
+    /// still choose that frame's time. No release can finish later than it.
+    /// The caller's release certificate supplies the exact, ordered clock.
+    pub(super) fn release_end(&self, exec: i32, i0: usize, act: f32, ext: f64, unbounded: bool) -> i64 {
+        if act.is_nan() || act <= 0.0 || unbounded || ext >= (1 << 24) as f64 {
+            return i64::MAX;
+        }
+        let duration = act * 1000f32 + ext as f32;
+        let end = self.frames.partition_point(|&t| t.wrapping_sub(exec) as f32 <= duration).max(i0.saturating_add(2));
+        self.frames
+            .get(end)
+            .map_or(i64::MAX, |&time| (time as i64).max(exec as i64 + ournotes_sim::num::ceil_to_i32(duration) as i64))
+    }
+
     /// The latest finish time of an effect started at `exec` in frame `i0` with activation `act` s and extensions
     /// adding at most `ext` ms (`unbounded`: no bound): its factor holds for the notes at chart times in
     /// `[exec, finish)`. The effect ends in the next frame (finish = that frame's time) when its duration
@@ -215,7 +230,17 @@ pub(super) fn windows(
         for &ev in events {
             let Some(i0) = geo.first_frame(ev) else { continue };
             // a second event of the position restarts the effect without removing the first factor
-            let end = if events.len() >= 2 { i64::MAX } else { geo.end(ev, i0, r.act, ext, unbounded) };
+            // A release checker skips the first elapsed-time test and can
+            // retain zero-duration effects. The release certificate excludes a
+            // reverse window; its latest timed processing frame covers both a
+            // native timed finish and a release in that frame.
+            let end = if events.len() >= 2 {
+                i64::MAX
+            } else if r.release != 0 {
+                geo.release_end(ev, i0, r.act, ext, unbounded)
+            } else {
+                geo.end(ev, i0, r.act, ext, unbounded)
+            };
             push(&mut out, geo.range(ev as i64, end), note, judge, 0, 0);
             cmds = (cmds + 2.0 * c).next_up();
             cmds_plain = (cmds_plain + 2.0 * c).next_up();
@@ -333,19 +358,27 @@ pub(super) fn windows(
                 }
                 spans.push((a, b, (note + judge.iter().copied().fold(0f64, f64::max)) * mult));
             }
-        } else if r.event_bound && !r.churn {
+        } else if r.event_bound {
             for &ev in events {
                 let Some(i0) = geo.first_frame(ev) else { continue };
                 let exec = geo.frames[i0];
-                let end = geo.end(exec, i0, r.act, 0.0, false);
+                let end = geo.end(exec, i0, r.act, ext, unbounded);
+                // The own-event start count is exact; replacement churn is
+                // bounded by both its certified count and the finite active
+                // processing frames. Unstable mill quantization can replace on
+                // every such frame, but never after the timer ends.
                 push(&mut out, geo.range(exec as i64, end), note, judge, 0, 0);
-                cmds = (cmds + 2.0 * c).next_up();
-                cmds_plain = (cmds_plain + 2.0 * c).next_up();
-                add(&mut fac, note, judge, 1.0);
-                let op = product_up(
+                let count = command_count(
+                    1.0,
+                    1.0,
+                    geo.frames_in(exec as i64, end),
+                    r.churn.then_some(r.churn_max.unwrap_or(f64::INFINITY)),
                     c,
-                    (geo.exec.over(exec as i64, exec as i64) + geo.exec.over(exec as i64, end)).next_up(),
                 );
+                cmds = (cmds + count).next_up();
+                cmds_plain = (cmds_plain + count).next_up();
+                add(&mut fac, note, judge, 1.0);
+                let op = product_up(count, geo.exec.over(exec as i64, end));
                 ops = (ops + op).next_up();
                 ops_plain = (ops_plain + op).next_up();
                 spans.push((exec as i64, end, note + judge.iter().copied().fold(0f64, f64::max)));
@@ -389,6 +422,64 @@ mod lifetime_command_tests {
     use super::*;
     use ournotes_sim::live::score::ScoreFactorState;
     use ournotes_sim::live::skill::{FactorCommand, apply_factor};
+
+    fn live_release_row() -> Row {
+        Row {
+            identity: RowIdentity { source: RowSource::Live, index: 0, id: 56 },
+            trigger_type: 0,
+            trigger: 0,
+            condition: 0,
+            release: 13,
+            reset: 0,
+            cumulative: 0,
+            effect_type: 2000,
+            value: 1000,
+            act: 0.06,
+            limit: 0,
+            execute_limit: 0,
+            targets: Vec::new(),
+            max_value: 0,
+            gk: false,
+            gate: 0,
+        }
+    }
+
+    #[test]
+    fn live_event_release_timer_covers_the_skipped_elapsed_check_without_global_replay() {
+        let setup = FullSetup {
+            notes: Vec::new(),
+            events: vec![(0, 20)],
+            play: LivePlay {
+                frames: [0, 40, 80, 120, 160, 200]
+                    .into_iter()
+                    .map(|time_ms| ournotes_sim::live::full::PlayFrame { time_ms, judged: Vec::new() })
+                    .collect(),
+                base_seed: 0,
+            },
+            params: LiveParams {
+                skill_target_music_type: 0,
+                total_power: 1000,
+                music_level: 1,
+                converted_note_count: 1,
+                music_length_ms: 1000,
+                score_music_length_ms: None,
+                assist_factor: 1.0,
+            },
+            gk: None,
+        };
+        let mut row = live_release_row();
+        assert_eq!(command_floor_times(&setup, [&row].into_iter(), |_| false), [0, 0, 40, 80, 120, 160]);
+        let frames: Vec<_> = setup.play.frames.iter().map(|f| f.time_ms).collect();
+        let times = [20, 40, 80, 100, 120, 160];
+        let exec = Exec::new(&setup, &times, None, &[0; 6]);
+        let geo = Geo { frames: &frames, times: &times, exec: &exec, snapshot_frame_limit: None };
+        let live = vec![LiveRow { row: row.clone(), out: None, partner: None }];
+        let (windows, _, _, _, _, spans, _, _, _, _) = windows(&geo, 0, &live, &[], &[20]);
+        assert_eq!(spans[0].1, 120);
+        assert!(windows.iter().all(|w| w.hi <= 4), "release-aware timer must exclude notes after the processing end");
+        row.act = 0.059;
+        assert_eq!(command_floor_times(&setup, [&row].into_iter(), |_| false), [0; 6]);
+    }
 
     #[test]
     fn a_settled_suffix_keeps_earlier_tail_roundoff_in_the_certificate() {
@@ -581,6 +672,15 @@ pub(super) fn command_floor_times<'r>(
                 })
             })
     };
+    let live_starts_covered = |duration: f32| {
+        duration.is_finite()
+            && setup.events.iter().filter(|&&(position, _)| (0..5).contains(&position)).all(|&(_, time)| {
+                let start = frames.partition_point(|f| f.time_ms < time);
+                frames.get(start + 1).is_none_or(|next| {
+                    time as i64 + ournotes_sim::num::ceil_to_i32(duration) as i64 >= next.time_ms as i64
+                })
+            })
+    };
     let compact = frames.iter().all(|f| exact_clock(f.time_ms))
         && frames.windows(2).all(|w| w[0].time_ms <= w[1].time_ms)
         && setup.notes.iter().all(|n| exact_clock(n.time_ms))
@@ -591,9 +691,12 @@ pub(super) fn command_floor_times<'r>(
             let duration = r.act * 1000f32;
             let covers_play = duration.is_finite() && duration >= horizon;
             let may_expire = r.act > 0.0 && !covers_play;
+            let has_live_release = r.identity.source == RowSource::Live && r.release != 0;
             let started_release = r.trigger_type == 1 && range_start(r) && range_starts_covered(duration);
             !(r.effect_type == 15000 && r.value < 0
-                || may_expire && (r.release != 0 && !started_release || r.gk && r.trigger_type == 2))
+                || may_expire
+                    && (r.release != 0 && !started_release && !(has_live_release && live_starts_covered(duration))
+                        || r.gk && r.trigger_type == 2))
         });
     setup
         .play

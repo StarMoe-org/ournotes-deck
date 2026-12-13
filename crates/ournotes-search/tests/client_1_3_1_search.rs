@@ -221,7 +221,11 @@ fn try_played_and_try_skip_bounds_match_exhaustive_with_extra_pt_and_skip_rank()
         .unwrap();
         assert_eq!(bounded.completion, Completion::Complete);
         assert_eq!(bounded.optimality, Optimality::Proven);
-        assert!(bounded.telemetry.environment.bounds.compiled, "{metric:?}: {:?}", bounded.telemetry.environment.bounds);
+        assert!(
+            bounded.telemetry.environment.bounds.compiled,
+            "{metric:?}: {:?}",
+            bounded.telemetry.environment.bounds
+        );
         assert_eq!(bounded.results, exhaustive.results, "TryPlayed {metric:?}");
     }
 
@@ -386,7 +390,20 @@ fn external_gekisou_delayed_confirmation_branch_and_bound_matches_exhaustive() {
     }
     chart.last_timing_note_ms = 640;
     judgement_types.fill(1);
-    let fevers = vec![(160, 320)];
+    for fevers in [vec![(160, 320)], vec![(100, 260), (100, 300)]] {
+        check_delayed_external_ranges(&master, &owned, chart.clone(), judgement_types.clone(), fevers, true);
+    }
+    check_delayed_external_ranges(&master, &owned, chart, judgement_types, vec![(160, 320), (160, 640)], false);
+}
+
+fn check_delayed_external_ranges(
+    master: &ournotes_sim::master::Master,
+    owned: &ournotes_sim::cards::Roster,
+    chart: ournotes_sim::live::skip::Chart,
+    judgement_types: Vec<i32>,
+    fevers: Vec<(i32, i32)>,
+    late: bool,
+) {
     let input: ContextInput = serde_json::from_value(json!({
         "powerSnapshot": {"eventIds": [], "capturedJstTicks": 50},
         "resultClock": {"execution": "played", "savedStartJstTicks": 99, "serverNowJstTicks": 100},
@@ -398,13 +415,15 @@ fn external_gekisou_delayed_confirmation_branch_and_bound_matches_exhaustive() {
         }
     }))
     .unwrap();
-    let mut ctx = input.resolve(&master, Scenario::Battle(10), Some(1004), &fevers).unwrap();
-    let rule = JustRule::new(&master, &ctx.gekisou).unwrap();
+    let mut ctx = input.resolve(master, Scenario::Battle(10), Some(1004), &fevers).unwrap();
+    let rule = JustRule::new(master, &ctx.gekisou).unwrap();
     let stream = JudgementStream::theoretical_best_gekisou(&chart, &judgement_types, &rule).unwrap();
-    let delayed_frame = stream.frames.len().saturating_sub(2);
-    let network = vec![RankConfirmation { frame: delayed_frame, range: 0, rank: 1, percent: 25 }];
+    let delayed_frame = stream.frames.len().saturating_sub(fevers.len() + 1);
+    let network: Vec<_> = (0..fevers.len())
+        .map(|range| RankConfirmation { frame: if late { delayed_frame } else { 0 }, range, rank: 1, percent: 25 })
+        .collect();
     ctx.rank_confirmations = Some(network.clone());
-    let pool = ctx.pool(&master, &owned).unwrap();
+    let pool = ctx.pool(master, owned).unwrap();
     let req = SearchRequest {
         objective: Objective::LiveScore {
             score_id: 1004,
@@ -443,7 +462,12 @@ fn external_gekisou_delayed_confirmation_branch_and_bound_matches_exhaustive() {
     .unwrap();
     assert_eq!(bounded.completion, Completion::Complete);
     assert_eq!(bounded.optimality, Optimality::Proven);
-    assert!(bounded.telemetry.environment.bounds.compiled);
+    assert_eq!(bounded.telemetry.environment.bounds.compiled, late, "{:?}", bounded.telemetry.environment.bounds);
+    if !late {
+        assert!(bounded.telemetry.environment.bounds.fallback.as_deref().is_some_and(|reason| {
+            reason.contains("a confirmed rank bonus can be visible inside another range's frozen score")
+        }));
+    }
     assert_eq!(bounded.results, exhaustive.results);
 }
 

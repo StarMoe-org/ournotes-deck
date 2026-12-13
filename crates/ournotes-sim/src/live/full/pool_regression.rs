@@ -137,6 +137,15 @@ fn extension_survives_fifo_reuse_without_being_applied_again() {
 }
 
 #[test]
+fn live_without_5022_does_not_record_effect_snapshots() {
+    let mut model = pool_model(&[(0, 0)], true);
+    for time in [0, 1, 11, 12, 101, 102] {
+        model.frame(time, &[]).unwrap();
+        assert!(model.scratch.live_effects.is_empty(), "unused live-effect snapshots at {time}ms");
+    }
+}
+
+#[test]
 fn coalesced_same_member_events_use_last_matching_time() {
     let mut m = pool_model(&[(0, 0), (0, 10)], false);
     m.frame(10, &[]).unwrap();

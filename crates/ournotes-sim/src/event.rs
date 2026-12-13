@@ -442,6 +442,7 @@ pub struct LocalEvent {
 
 /// The event part of a normal or Try live's result: for each held event (in order) the event points of the rank
 /// (plus any flat `extra_for(event_id)` such as Try / Gekisou ranking PT), then the challenge points.
+#[allow(clippy::too_many_arguments)]
 pub fn consume_live_boost_events_with_extra(
     master: &Master,
     holding_event_ids: &[i64],

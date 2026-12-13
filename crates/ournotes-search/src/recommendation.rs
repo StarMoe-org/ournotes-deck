@@ -337,7 +337,7 @@ fn recommend_started_with_seed(
     let mut single_req = parsed.search.clone();
     if cumulative_mode.is_some() && !parsed.kind.gekisou() {
         // Widen internal Top-K slightly so candidates close to nominal best can win after cumulative timing shifts.
-        single_req.k = parsed.k.max(12).min(MAX_K);
+        single_req.k = parsed.k.clamp(12, MAX_K);
     }
     let built = match crate::handler::build_card_pool(effective_data, roster, &single_req) {
         Ok(b) => b,

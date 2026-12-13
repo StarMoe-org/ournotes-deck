@@ -243,9 +243,7 @@ pub(crate) fn analyze_normal_timing(
             if inside {
                 if earliest < span.start_ms {
                     worst_shifts.insert(note.note_id, earliest);
-                } else if latest > span.end_ms {
-                    worst_shifts.insert(note.note_id, latest);
-                } else if span.cumulative && after > 0 {
+                } else if latest > span.end_ms || (span.cumulative && after > 0) {
                     worst_shifts.insert(note.note_id, latest);
                 }
             }

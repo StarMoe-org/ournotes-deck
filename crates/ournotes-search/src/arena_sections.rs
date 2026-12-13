@@ -459,7 +459,7 @@ pub(crate) fn run_arena_sections(
     let ref_budget_ms = total_limit_ms.map(|ms| (ms * 35 / 100).max(50));
     let mut ref_parsed_search = parsed.search.clone();
     ref_parsed_search.limits.time_limit_ms = ref_budget_ms;
-    ref_parsed_search.k = parsed.k.max(8).min(MAX_K);
+    ref_parsed_search.k = parsed.k.clamp(8, MAX_K);
 
     let mut proposal_decks: Vec<([i64; 5], [Option<i64>; 5])> = Vec::new();
     let ref_team_layout: Option<Layout> = if shared {

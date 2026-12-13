@@ -48,7 +48,21 @@ Per-note replay accepts completed judgements or full `RawResult` values, with ex
 
 Score-operation registration is separate from life, combo and callback processing. Inactive conditional-pool execution and finish times are -1. Just missions switch Just enable state before raw grading and restore the client setting at the end. Audio/skill duration and score-table duration have independent sources: the latter is the last-note position time plus 1,000 ms. Aptitude computes both the best-grade and Perfect endpoints and checks full nominal expectations against interval predictions.
 
-Solo ranking queries the calculator at range times; Network ranking uses controller frame snapshots. `frame_score()` is the pre-ranking display cache and `score()` is the post-ranking calculator value; they are distinct observation stages. Fixed-rank statistics use `new_gekisou_ranked` with Solo score-query semantics; Network simulation uses `new_gekisou_external` snapshots. Fixed-rank estimates do not simulate opponents or server confirmations.
+In client 1.3.1, both Solo and MultiLive query the calculator at the range's start and end timestamps when the range reaches `Complete(7)`, freezing its score then. Solo handles only the first completion per frame; MultiLive handles every completing range. At most one external ranking confirmation applies per frame. `new_gekisou_ranked` retains Solo's scheduling, while `new_gekisou_external` uses MultiLive's scheduling. Fixed-rank estimates do not simulate opponents or server confirmations. `frame_score()` is the pre-ranking display cache and `score()` is the post-ranking calculator value; they are distinct observation stages.
+
+The ranking bonus uses the frozen range score even when a later judgement or skill-end command changes a note's final score. `AddFixedScore` only sets a pending slot. The next calculation first undoes and reexecutes ordinary commands, then files the fixed score; receiving a packet does not itself request another rewind at the range end.
+
+The locally inspected 1.3.1 Bilibili native library has MD5 `df2683fe37e70edd110beaadb22d2a5a`. These addresses are RVAs in that binary; file offsets are `0x4000` lower:
+
+| Behavior | Native entry or instruction |
+|---|---|
+| Timestamp queries and frozen range score | `GetScoreAtTimeMs` `0x59A7818`; MultiLive call `0x6882BE4`; range-difference getter `0x59B7674` |
+| Pending fixed-score slot | `AddFixedScore` `0x59C4E3C`; `AddFixedScoreCommand` `0x59C1D9C` |
+| Reexecute before filing the fixed score | `Calculate` `0x59C1F48`; Undo `0x59C200C`, Execute `0x59C2024`, pending slot `0x59C2098`, addition `0x59C20F0` |
+| Release checker bypasses the first expiry check | `UpdateExecuteFrame` `0x5A000F4`; release branch `0x5A001BC` through `0x5A001C0` |
+| Timed expiry rounds duration upward and adds execution time | `UpdateExecuting` `0x5A002F8`; `0x5A0069C` through `0x5A006B8` |
+
+The `client_1_3_1` regressions include a late Miss after completion whose final score remains 50,000, and a short skill with a release checker whose retroactive end leaves a final score of 70,000. They check the simulator semantics derived from this inspection. These synthetic regressions and static disassembly checks are separate from new client frame captures.
 
 ## What a comparison establishes
 

@@ -90,13 +90,7 @@ impl Engine<'_, '_> {
             self.tel.leaves.cheap_pruned += 1;
             return Ok(Leaf::Pruned);
         }
-        let mut input = expectation::context(self.pool, physical, &self.request.objective)?;
-        if let Some(value) = self.simulation.music_length_ms {
-            input.params.music_length_ms = value;
-        }
-        if let Some(value) = self.simulation.score_music_length_ms {
-            input.params.score_music_length_ms = Some(value);
-        }
+        let mut input = self.prepared_context(physical, power)?;
         input.lottery_free = self.lottery_free.clone();
         if let Some(scores) = self.team_scores.get(physical, power, &mut self.tel.caches.team_scores) {
             let outcomes = self
