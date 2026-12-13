@@ -31,6 +31,9 @@ impl<T: Copy + PartialOrd> Top<T> {
         }
         Top { entries }
     }
+    pub(super) fn entries(&self) -> &[(T, u32)] {
+        &self.entries
+    }
     /// The best value whose key is free, if any.
     pub(super) fn first(&self, taken: impl Fn(u32) -> bool) -> Option<T> {
         self.entries.iter().find(|e| !taken(e.1)).map(|e| e.0)

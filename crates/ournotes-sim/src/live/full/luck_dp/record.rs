@@ -559,11 +559,7 @@ fn record_frame(
     }
     let start =
         updates.iter().find_map(|&range| (ranges[range].2 == M_LUCK && states(range) == S_START).then_some(range));
-    let end_ms = updates
-        .iter()
-        .rev()
-        .find(|&&i| ranges[i].2 == M_LUCK && states(i) == S_END)
-        .map(|&i| ranges[i].1);
+    let end_ms = updates.iter().rev().find(|&&i| ranges[i].2 == M_LUCK && states(i) == S_END).map(|&i| ranges[i].1);
     let end = end_ms.is_some();
     let probe_ms = match end_ms {
         Some(end_ms) if !current_luck_active => {

@@ -153,7 +153,8 @@ pub(super) fn class_read(
     if previous > probability_ready || note_ms <= previous || note_ms > query_ms {
         return Err(refuse("a score snapshot reads a note outside its frame's lottery state"));
     }
-    let after_probe = matches!(probe_at, Some((boundary_ms, probe_ms)) if boundary_ms == query_ms && note_ms >= probe_ms);
+    let after_probe =
+        matches!(probe_at, Some((boundary_ms, probe_ms)) if boundary_ms == query_ms && note_ms >= probe_ms);
     let phase = match (note_ms < query_ms, after_probe) {
         (true, false) => 0,
         (false, true) => 1,
@@ -1493,14 +1494,7 @@ pub(super) fn evaluate_schedule(
                     }
                     masses.clear();
                     for law in &distinct_laws {
-                        masses.push(query_mass(
-                            law,
-                            frame_times,
-                            probability_ready,
-                            probe_at,
-                            *time_ms,
-                            note.time_ms,
-                        )?);
+                        masses.push(query_mass(law, frame_times, probability_ready, probe_at, *time_ms, note.time_ms)?);
                     }
                     entry.measure(
                         calc,

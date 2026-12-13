@@ -27,6 +27,7 @@ pub fn brute_force(pool: &Pool, req: &SearchRequest) -> Result<(Vec<RankedDeck>,
 
 /// Historical order-optimized diagnostic, not native expectation.
 pub fn brute_force_best_order_diagnostic(pool: &Pool, req: &SearchRequest) -> Result<(Vec<RankedDeck>, u64), Error> {
+    super::reject_stage_diagnostic(&req.objective)?;
     let (allowed, snaps) = resolve_allowed(pool, &req.constraints)?;
     let (song, event, skip) = objective_song(pool, &req.objective)?;
     let live = matches!(req.objective.inner(), Objective::LiveScore { .. });

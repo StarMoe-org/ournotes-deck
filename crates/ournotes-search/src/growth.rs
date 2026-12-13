@@ -133,8 +133,7 @@ fn read_metric_snapshot(parsed: &Parsed, deck: &RecommendedDeck) -> GrowthMetric
         Metric::Combined { .. } => {
             if let Some(levels) = &deck.level_payoffs {
                 // Convert each level fraction to a common denominator so compare_lex stays exact.
-                let parsed_fracs: Vec<(i128, u128)> =
-                    levels.iter().filter_map(|f| exact(f).ok()).collect();
+                let parsed_fracs: Vec<(i128, u128)> = levels.iter().filter_map(|f| exact(f).ok()).collect();
                 if !parsed_fracs.is_empty() {
                     let common = parsed_fracs.iter().map(|&(_, d)| d).max().unwrap_or(1);
                     let vec: Vec<String> = parsed_fracs
@@ -217,10 +216,7 @@ fn eval_fixed_roster(
         for target in &parsed.targets {
             let req = build_target_search_request(data, parsed, target, None, Vec::new())?;
             let out = crate::auxiliary::evaluate_fixed(data, roster, &req, phys_members, phys_snaps)?;
-            let deck = out
-                .results
-                .first()
-                .ok_or_else(|| Error::Domain("growth evaluation returned no deck".into()))?;
+            let deck = out.results.first().ok_or_else(|| Error::Domain("growth evaluation returned no deck".into()))?;
             let snap = read_metric_snapshot(parsed, deck);
             sum_score += snap.score.unwrap_or(snap.primary);
             sum_power += i64::from(snap.power);
@@ -236,27 +232,15 @@ fn eval_fixed_roster(
         });
     }
     let out = crate::auxiliary::evaluate_fixed(data, roster, &parsed.search, phys_members, phys_snaps)?;
-    let deck = out
-        .results
-        .first()
-        .ok_or_else(|| Error::Domain("growth evaluation returned no deck".into()))?;
+    let deck = out.results.first().ok_or_else(|| Error::Domain("growth evaluation returned no deck".into()))?;
     Ok(read_metric_snapshot(parsed, deck))
 }
 
 /// Pin a request JSON object to the fixed team's song(s) and cleared exclusion/threshold constraints.
-fn pin_request_json(
-    master: &Master,
-    raw_req: &Value,
-    team: &GrowthTeamInput,
-) -> Result<(RequestWire, String), String> {
+fn pin_request_json(master: &Master, raw_req: &Value, team: &GrowthTeamInput) -> Result<(RequestWire, String), String> {
     let mut val = raw_req.clone();
     let obj = val.as_object_mut().ok_or_else(|| "request must be a JSON object".to_string())?;
-    let goal_kind = obj
-        .get("goal")
-        .and_then(|g| g.get("kind"))
-        .and_then(Value::as_str)
-        .unwrap_or("power")
-        .to_string();
+    let goal_kind = obj.get("goal").and_then(|g| g.get("kind")).and_then(Value::as_str).unwrap_or("power").to_string();
     let metric_kind = obj
         .get("metric")
         .and_then(|m| m.get("kind"))
@@ -301,7 +285,9 @@ fn pin_request_json(
             if goal_kind == "challengeLive" {
                 let cids: Vec<i64> = agg_songs
                     .iter()
-                    .filter_map(|s| master.challenge_musics.iter().find(|r| r.live_music_id == s.music_id).map(|r| r.id))
+                    .filter_map(|s| {
+                        master.challenge_musics.iter().find(|r| r.live_music_id == s.music_id).map(|r| r.id)
+                    })
                     .collect();
                 goal.insert("challengeMusicIds".into(), json!(cids));
                 goal.remove("challengeMusicId");
@@ -328,9 +314,7 @@ fn pin_request_json(
             goal.remove("songs");
             goal.insert("musicId".into(), json!(song.music_id));
             goal.insert("difficulty".into(), json!(song.difficulty));
-        } else if goal_kind == "challengeLive"
-            || (goal_kind == "skip" && goal.contains_key("challengeMusicId"))
-        {
+        } else if goal_kind == "challengeLive" || (goal_kind == "skip" && goal.contains_key("challengeMusicId")) {
             if let Some(row) = master.challenge_musics.iter().find(|r| r.live_music_id == song.music_id) {
                 goal.insert("challengeMusicId".into(), json!(row.id));
             }
@@ -346,12 +330,7 @@ fn pin_request_json(
         }
     }
 
-    let bindings: Vec<Value> = team
-        .members
-        .iter()
-        .zip(team.snaps.iter())
-        .map(|(&m, &s)| json!([m, s]))
-        .collect();
+    let bindings: Vec<Value> = team.members.iter().zip(team.snaps.iter()).map(|(&m, &s)| json!([m, s])).collect();
     let include_snaps: Vec<i64> = team.snaps.iter().filter_map(|&s| s).collect();
     obj.insert(
         "constraints".into(),
@@ -779,5 +758,6 @@ pub fn evaluate_growth(data: &DeckData, account_json: &str, request_json: &str, 
         elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
         message: None,
     };
-    serde_json::to_string(&report).unwrap_or_else(|e| error_report("invalid", "power".into(), start, Some(e.to_string())))
+    serde_json::to_string(&report)
+        .unwrap_or_else(|e| error_report("invalid", "power".into(), start, Some(e.to_string())))
 }

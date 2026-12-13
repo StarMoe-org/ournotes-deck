@@ -160,6 +160,7 @@ impl LiveModel {
                 });
             }
             let key = sid.wrapping_mul(1000).wrapping_add(100).wrapping_add(k as i64);
+            let phases = EffectPhases::compile(effects.iter().map(|effect| effect.phase));
             let mut available = VecDeque::new();
             for index in 0..5 {
                 available.push_back(live.len());
@@ -169,6 +170,7 @@ impl LiveModel {
                     index,
                     parent_state: STAY,
                     trigger: TriggerResult::default(),
+                    phases,
                     effects: effects.clone(),
                 });
             }

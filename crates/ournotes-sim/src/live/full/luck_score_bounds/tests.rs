@@ -1093,8 +1093,5 @@ fn conditioned_recorder_rejects_condition_5022_while_unconditioned_admits_it() {
     let model = LiveModel::new_gekisou(&master, &deck, &notes, &[], params, &setup).unwrap();
     let skills = luck_skills(&master).unwrap();
     assert!(super::recorder_checks::check_recorder(&model, &skills).is_ok());
-    assert!(matches!(
-        super::recorder_checks::check_conditioned_recorder(&model, &skills),
-        Err(Error::Unsupported(_))
-    ));
+    assert!(matches!(super::recorder_checks::check_conditioned_recorder(&model, &skills), Err(Error::Unsupported(_))));
 }

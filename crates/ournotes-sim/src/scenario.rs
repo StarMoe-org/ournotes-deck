@@ -414,6 +414,10 @@ pub struct EventPayoffInput {
     /// Flat post-bonus event PT (`tryPoint + rankingPoint`) added on played boost routes.
     #[serde(default, skip_serializing_if = "is_zero_i32")]
     pub extra_event_point: i32,
+    /// Explicit final Gekisou placement for ranking event PT, independent of per-range score ranks.
+    /// Native nonpositive or missing rankings pay zero. None keeps the supplied flat extra unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gekisou_ranking: Option<i32>,
     /// Optional explicit room mode overriding the venue default (`Solo` on Battle/Arena, or `Battle` on Free).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room_mode: Option<EventRoomMode>,
@@ -531,10 +535,8 @@ impl ResolvedContext {
             }
         }
         if let Scenario::Try(id) = self.scenario {
-            let selected = master
-                .try_music(id)
-                .ok_or_else(|| Error::Master(format!("unknown try music {id}")))?
-                .event_id;
+            let selected =
+                master.try_music(id).ok_or_else(|| Error::Master(format!("unknown try music {id}")))?.event_id;
             if selected != target_event_id {
                 return Err(Error::Input(format!(
                     "try music {id} belongs to event {selected}, not target event {target_event_id}"
@@ -580,13 +582,20 @@ impl ResolvedContext {
             (_, EventResultClock::Played { .. }) => EventResultRoute::NormalPlayed,
             _ => return Err(Error::Input("skip event route is verified only for Free, Challenge and Try".into())),
         };
+        if input.gekisou_ranking.is_some()
+            && (!self.scenario.is_gekisou() || !matches!(route, EventResultRoute::NormalPlayed))
+        {
+            return Err(Error::Input("gekisouRanking requires a played Mission, Battle or Arena scenario".into()));
+        }
         if matches!(input.room_mode, Some(EventRoomMode::Battle))
             && !matches!(
                 self.scenario,
                 Scenario::Free(_) | Scenario::Battle(_) | Scenario::Arena { .. } | Scenario::ArenaCustom { .. }
             )
         {
-            return Err(Error::Input("battle reward room mode is only supported on Free, Battle and Arena lives".into()));
+            return Err(Error::Input(
+                "battle reward room mode is only supported on Free, Battle and Arena lives".into(),
+            ));
         }
         let multiplayer = self.uses_multiplayer_score_rank(input)
             && !matches!(
@@ -697,13 +706,38 @@ impl ResolvedContext {
         let rank = self.event_score_rank(pool.master, input, &request.route, final_score)?;
         let members = deck.members.map(|i| crate::bonus::event_member(pool.master, &pool.members[i]));
         let snaps = deck.snaps.map(|i| i.map(|i| crate::bonus::event_snap(&pool.snaps[i])));
-        crate::event::preview_client_event_points(
-            pool.master,
-            &request,
-            &members.each_ref().map(Some),
-            Some(&snaps.each_ref().map(|s| s.as_ref())),
-            rank,
-        )
+        let member_refs = members.each_ref().map(Some);
+        let snap_refs = snaps.each_ref().map(|s| s.as_ref());
+        if let Some(ranking) = input.gekisou_ranking {
+            // Ranking PT depends on this event's deck bonus and uses native Int32 wrapping before it enters
+            // ComputeEventPointGain as a flat extra. Settle each held event separately; groups may differ.
+            let mut points = Vec::new();
+            let mut challenge_points = Vec::new();
+            let mut local_events = request.local_events.clone();
+            let mut missing_point_rows = Vec::new();
+            let rate = crate::event::boost_bonus(pool.master, i64::from(input.consumed_count))?[4] as i32;
+            for &event_id in &request.holding_event_ids {
+                let bonus = crate::event::event_point_bonus_10000(
+                    &[crate::event::event_effects(pool.master, event_id)],
+                    &member_refs,
+                    Some(&snap_refs),
+                )?;
+                let ranking_point =
+                    crate::event::gekisou_ranking_event_point(pool.master, event_id, ranking, bonus, rate)?;
+                let mut one = request.clone();
+                one.holding_event_ids = vec![event_id];
+                one.local_events = local_events;
+                one.extra_event_point = input.extra_event_point.wrapping_add(ranking_point);
+                let preview =
+                    crate::event::preview_client_event_points(pool.master, &one, &member_refs, Some(&snap_refs), rank)?;
+                points.extend(preview.points);
+                challenge_points.extend(preview.challenge_points.into_iter().filter(|(id, _)| *id == event_id));
+                local_events = preview.local_events;
+                missing_point_rows.extend(preview.missing_point_rows);
+            }
+            return Ok(crate::event::EventPointPreview { points, challenge_points, local_events, missing_point_rows });
+        }
+        crate::event::preview_client_event_points(pool.master, &request, &member_refs, Some(&snap_refs), rank)
     }
 }
 

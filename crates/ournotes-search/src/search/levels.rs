@@ -5,7 +5,9 @@
 //! counted `multiplier` times. With `cap` the largest folded payoff of the levels after a level in one terminal
 //! result, that level's multiplier is `ORDERS * cap + 1`: the levels after it sum to at most `ORDERS * cap` over the
 //! performance orders, less than one unit of the level's own sum, so the folded sums of two teams compare as their
-//! levels do. The payoff of every evaluated terminal result is checked against the caps (`physical::payoff_of`), and
+//! levels do. Explicit signed ranking rewards are shifted by a fixed level offset before folding, preserving this
+//! argument; unfolding removes that offset over the evaluation's outcome count. The first level stays unshifted.
+//! The payoff of every evaluated terminal result is checked against the caps (`reward::payoff_of`), and
 //! an upper bound of the folded payoff is the weighted sum of the terms' bounds, so a node whose first-level bound
 //! ties the K-th team is still closed by the bounds of the later levels.
 use super::uniform::ORDERS;
@@ -18,6 +20,18 @@ const HEADROOM: i128 = 1 << 20;
 /// `metric` with its levels folded; `cap` is at least a term's payoff of one terminal result. None for a metric
 /// without levels.
 pub(crate) fn fold(metric: &Metric, cap: impl Fn(&Metric) -> i128) -> Result<Option<Metric>, Error> {
+    fold_with_offsets(metric, cap, |_| 0, 1)
+}
+
+/// Shift later levels by their certified negative floors. This path requires exhaustive evaluation: term bounds
+/// and certified LUCK payoff maps do not include the offsets. `outcomes` is the mass of the exact payoff numerator
+/// (120 for a played mean, one for a maximum or a deterministic result).
+pub(crate) fn fold_with_offsets(
+    metric: &Metric,
+    cap: impl Fn(&Metric) -> i128,
+    floor: impl Fn(&Metric) -> i128,
+    outcomes: usize,
+) -> Result<Option<Metric>, Error> {
     let Metric::Combined { levels } = metric else {
         return Ok(None);
     };
@@ -28,17 +42,29 @@ pub(crate) fn fold(metric: &Metric, cap: impl Fn(&Metric) -> i128) -> Result<Opt
     };
     let mut levels = levels.clone();
     let mut below = 0i128;
-    for level in levels.iter_mut().rev() {
+    for (at, level) in levels.iter_mut().enumerate().rev() {
         let multiplier = below.checked_mul(ORDERS as i128).and_then(|v| v.checked_add(1)).ok_or_else(wide)?;
+        let offset = if at == 0 {
+            0
+        } else {
+            level
+                .terms
+                .iter()
+                .try_fold(0i128, |sum, term| {
+                    sum.checked_add(floor(&term.metric).min(0).checked_neg()?.checked_mul(i128::from(term.weight))?)
+                })
+                .ok_or_else(wide)?
+        };
         let own = level
             .terms
             .iter()
-            .try_fold(0i128, |sum, term| {
+            .try_fold(offset, |sum, term| {
                 sum.checked_add(cap(&term.metric).max(0).checked_mul(i128::from(term.weight))?)
             })
             .ok_or_else(wide)?;
         let cap = own.checked_mul(multiplier).and_then(|v| v.checked_add(below)).ok_or_else(wide)?;
-        level.scale = LevelScale { multiplier, cap };
+        let sum_offset = offset.checked_mul(outcomes as i128).ok_or_else(wide)?;
+        level.scale = LevelScale { multiplier, cap, offset, sum_offset };
         below = cap;
     }
     if below > i128::MAX / HEADROOM {
@@ -59,7 +85,7 @@ pub(crate) fn unfold(metric: &Metric, folded: i128) -> Option<Vec<i128>> {
                 let unit = level.scale.multiplier.max(1);
                 let own = rest.div_euclid(unit);
                 rest = rest.rem_euclid(unit);
-                own
+                own - level.scale.sum_offset
             })
             .collect(),
     )

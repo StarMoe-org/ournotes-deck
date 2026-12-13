@@ -112,11 +112,8 @@ fn a_combination_captures_max_override_time_of_its_items() {
         };
         assert_eq!(and.check(ctx).unwrap(), (true, 1));
         assert_eq!(and.override_time(), Some(300));
-        let mut or = Checker::Or {
-            items: vec![judged(), Checker::Fixed(false)],
-            override_ms: None,
-            override_end_ms: None,
-        };
+        let mut or =
+            Checker::Or { items: vec![judged(), Checker::Fixed(false)], override_ms: None, override_end_ms: None };
         assert_eq!(or.check(ctx).unwrap(), (true, 1));
         assert_eq!(or.override_time(), Some(300));
     });
@@ -400,21 +397,11 @@ fn condition_5022_snap_member_live_skill_effecting_exact_semantics() {
     let mut c = Factory::new(&master, &[], 1000, 0, 0).one(1, 1).unwrap().unwrap();
     assert!(!c.count_resettable());
 
-    const EXACT_BOUNDARY: [LiveEffectSnapshot; 1] = [LiveEffectSnapshot {
-        member: 1,
-        state: EXECUTING,
-        act: 1.0,
-        execute_ms: 100,
-        extended_ms: 0.0,
-    }];
+    const EXACT_BOUNDARY: [LiveEffectSnapshot; 1] =
+        [LiveEffectSnapshot { member: 1, state: EXECUTING, act: 1.0, execute_ms: 100, extended_ms: 0.0 }];
     const EXTENDED: [LiveEffectSnapshot; 1] = [LiveEffectSnapshot { extended_ms: 500.0, ..EXACT_BOUNDARY[0] }];
-    const NON_EXPIRING: [LiveEffectSnapshot; 1] = [LiveEffectSnapshot {
-        member: 1,
-        state: EXECUTE_FRAME,
-        act: 0.0,
-        execute_ms: 100,
-        extended_ms: 0.0,
-    }];
+    const NON_EXPIRING: [LiveEffectSnapshot; 1] =
+        [LiveEffectSnapshot { member: 1, state: EXECUTE_FRAME, act: 0.0, execute_ms: 100, extended_ms: 0.0 }];
     const IGNORED: [LiveEffectSnapshot; 3] = [
         LiveEffectSnapshot { state: STAY, ..NON_EXPIRING[0] },
         LiveEffectSnapshot { state: END_FRAME, ..NON_EXPIRING[0] },

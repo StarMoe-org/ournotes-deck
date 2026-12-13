@@ -71,6 +71,7 @@ pub(super) struct LiveSkill {
     pub(super) index: usize,
     pub(super) parent_state: u8,
     pub(super) trigger: TriggerResult,
+    pub(super) phases: EffectPhases,
     pub(super) effects: Vec<LiveEffect>,
 }
 

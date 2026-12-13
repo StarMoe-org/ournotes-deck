@@ -104,10 +104,8 @@ pub(crate) fn compare_teams_desc(a: &Team, b: &Team, metric: &Metric) -> Orderin
             (None, Some(_)) => Ordering::Greater,
             (None, None) => Ordering::Equal,
         },
-        _ => match (
-            a.value.as_ref().and_then(|v| v.payoff.as_ref()),
-            b.value.as_ref().and_then(|v| v.payoff.as_ref()),
-        ) {
+        _ => match (a.value.as_ref().and_then(|v| v.payoff.as_ref()), b.value.as_ref().and_then(|v| v.payoff.as_ref()))
+        {
             (Some(pa), Some(pb)) => cmp_payoff(pb, pa).then_with(|| {
                 let sa = a.value.as_ref().map_or(0, |v| v.score);
                 let sb = b.value.as_ref().map_or(0, |v| v.score);
@@ -231,7 +229,9 @@ pub(crate) fn run_individual(
                 )?;
                 (res.teams, false, "sampled")
             } else if let Some(jw_c) = parsed.just_window_constraint
-                && (crate::just_window::base_just_window(&data.master).0.min(crate::just_window::base_just_window(&data.master).1) as f64)
+                && (crate::just_window::base_just_window(&data.master)
+                    .0
+                    .min(crate::just_window::base_just_window(&data.master).1) as f64)
                     < jw_c.minimum_ms
             {
                 let res = crate::just_window::run_filtered_search(
@@ -246,13 +246,14 @@ pub(crate) fn run_individual(
                 )?;
                 (res.teams, res.optimality.proven, res.exit_reason.unwrap_or("complete"))
             } else {
-                let outcome = crate::search::dispatch::execute(&built, None, Instant::now(), 0.0, None)?;
+                let outcome = crate::search::recommend_built(&built)?;
                 let mut ts = teams(&outcome, &song_parsed, Some((data, roster)), true)?;
                 if parsed.kind.live() {
                     if parsed.kind.gekisou() {
-                        let has_just_range = built.context.request.objective.context().is_some_and(|c| {
-                            c.gekisou.missions.iter().take(c.gekisou.fevers.len()).any(|&m| m == 3)
-                        });
+                        let has_just_range =
+                            built.context.request.objective.context().is_some_and(|c| {
+                                c.gekisou.missions.iter().take(c.gekisou.fevers.len()).any(|&m| m == 3)
+                            });
                         if has_just_range || parsed.just_window_constraint.is_some() {
                             for t in &mut ts {
                                 if t.just_window.is_none() {
@@ -295,8 +296,9 @@ pub(crate) fn run_individual(
 
         // Merge into global Top-K (deduplicated by canonical team + song).
         for team in song_teams {
-            if let Some(existing) =
-                global_teams.iter_mut().find(|t| t.leader == team.leader && t.others == team.others && t.song == team.song)
+            if let Some(existing) = global_teams
+                .iter_mut()
+                .find(|t| t.leader == team.leader && t.others == team.others && t.song == team.song)
             {
                 if compare_teams_desc(&team, existing, &parsed.search.metric) == Ordering::Less {
                     *existing = team;
@@ -471,10 +473,7 @@ fn eval_shared_deck(
 }
 
 fn compare_shared_desc(a: &SharedEval, b: &SharedEval) -> Ordering {
-    b.mean_score
-        .total_cmp(&a.mean_score)
-        .then_with(|| b.power.cmp(&a.power))
-        .then_with(|| a.key.cmp(&b.key))
+    b.mean_score.total_cmp(&a.mean_score).then_with(|| b.power.cmp(&a.power)).then_with(|| a.key.cmp(&b.key))
 }
 
 fn shared_eval_to_team(eval: &SharedEval, rank: usize, proven: bool) -> Team {
@@ -485,12 +484,7 @@ fn shared_eval_to_team(eval: &SharedEval, rank: usize, proven: bool) -> Team {
         leader: eval.key.0,
         others: eval.key.1,
         power: eval.power,
-        value: Some(TeamValue {
-            score: eval.mean_score.floor() as i64,
-            exact: None,
-            interval: None,
-            payoff: None,
-        }),
+        value: Some(TeamValue { score: eval.mean_score.floor() as i64, exact: None, interval: None, payoff: None }),
         bonus_percent: None,
         orders: None,
         best_order: None,
@@ -1074,8 +1068,7 @@ pub(crate) fn run_shared_mean(
         }
     }
 
-    let final_teams: Vec<Team> =
-        top.iter().enumerate().map(|(i, e)| shared_eval_to_team(e, i + 1, proven)).collect();
+    let final_teams: Vec<Team> = top.iter().enumerate().map(|(i, e)| shared_eval_to_team(e, i + 1, proven)).collect();
     let lower_bound = final_teams.first().and_then(|t| t.value.as_ref().map(|v| json!(v.score)));
     let best_gap = match (top.first(), upper_bound) {
         (Some(best), Some(u)) if u > 0.0 => Some(((u - best.mean_score).max(0.0)) / u),

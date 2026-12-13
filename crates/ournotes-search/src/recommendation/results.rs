@@ -415,6 +415,7 @@ fn build_team_parking(
             multiplayer,
             skip_score_rank: payoff_in.skip_score_rank,
             extra_event_point: payoff_in.extra_event_point,
+            gekisou_ranking: payoff_in.gekisou_ranking,
         },
     )
 }

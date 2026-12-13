@@ -168,6 +168,9 @@ pub struct Environment {
     /// Built without debug assertions.
     pub optimized: bool,
     pub data: Option<DataIdentity>,
+    /// Building this request's search Pool (including the frozen roster), within `prepare`.
+    /// Null when running a prebuilt problem. A measured zero is possible on coarse clocks.
+    pub pool_build_ms: Option<f64>,
     pub route: Option<crate::handler::SolverRoute>,
     pub traversal: Traversal,
     pub k: usize,
@@ -194,6 +197,7 @@ impl Default for Environment {
             os: std::env::consts::OS,
             optimized: !cfg!(debug_assertions),
             data: None,
+            pool_build_ms: None,
             route: None,
             traversal: Traversal::None,
             k: 0,
@@ -258,6 +262,9 @@ pub struct BoundSetup {
     /// Why branch-and-bound fell back to exhaustive traversal.
     pub fallback: Option<String>,
     pub compile_ms: f64,
+    /// `SnapLive::new` within the request's initial `boundCompile`, excluding later recompilations.
+    /// Null if no SnapLive was constructed for this request.
+    pub snap_live_ms: Option<f64>,
     /// Joint (member, Snap choice) list length: the branching of every joint depth.
     pub choices: usize,
     /// Correlated and resource node bounds enabled (for the last search part started).
@@ -1268,6 +1275,93 @@ pub(crate) fn gap(upper: i128, x: i128) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_construction_times_are_nested_and_only_reported_when_built() {
+        use crate::search::gate_tests::common::{Rng, roster, set_column, synth_snaps};
+        use crate::{engine, handler, search, types::RecommendationRequest};
+        use ournotes_sim::{
+            data::{DataChart, DeckData},
+            live::skip::ChartNote,
+        };
+        use serde_json::{Value, json};
+
+        let mut rng = Rng::new(735);
+        let mut source = synth_snaps(&mut rng, 5, 0, &[]);
+        set_column(&mut source, "MasterMemberCard", &mut |row| {
+            row["_characterID"] = row["_id"].clone();
+            row["_liveSkillID"] = json!(1);
+        });
+        let data = DeckData {
+            master: source.master(),
+            provenance: Value::Null,
+            sha256: None,
+            charts: vec![DataChart {
+                score_id: 1004,
+                asset_key: String::new(),
+                asset_sha256: String::new(),
+                notes: vec![ChartNote { id: 1, time_ms: 100, note_type: 1 }],
+                judgement_types: vec![1],
+                skill_event_ms: vec![],
+                fevers: vec![],
+            }],
+        };
+        let roster = roster(&mut rng, &data.master);
+        let live: RecommendationRequest = serde_json::from_value(json!({
+            "format": crate::types::REQUEST_FORMAT,
+            "execution": {"kind":"live","scoreId":1004,"gekisou":false,"play":{"kind":"theoreticalBest"}},
+            "scenario": {"kind":"free","musicId":10}, "metric":{"kind":"score"},
+            "constraints":{"leader":1}, "k":1, "limits":{"timeLimitMs":null}
+        }))
+        .unwrap();
+        let result = engine::recommend(&data, &roster, &live).unwrap();
+        let tel = &result.telemetry;
+        assert!(tel.environment.bounds.compiled, "{:?}", tel.environment.bounds.fallback);
+        let env = serde_json::to_value(&tel.environment).unwrap();
+        let phase_ms = |name| tel.phases.iter().find(|p| p.name == name).unwrap().wall_ms;
+        let pool = env["poolBuildMs"].as_f64().expect("built Pool");
+        let snap = env["bounds"]["snapLiveMs"].as_f64().expect("built SnapLive");
+        assert!((0.0..=phase_ms("prepare")).contains(&pool));
+        assert!((0.0..=phase_ms("boundCompile")).contains(&snap));
+        assert_eq!(phase_ms("boundCompile"), tel.environment.bounds.compile_ms);
+
+        let built = handler::build_card_pool(&data, &roster, &live).unwrap();
+        let reused = search::recommend_built(&built).unwrap();
+        assert_eq!(reused.results, result.results);
+        let env = serde_json::to_value(&reused.telemetry.environment).unwrap();
+        assert_eq!(env.get("poolBuildMs"), Some(&Value::Null));
+        assert_eq!(env["bounds"]["snapLiveMs"], json!(built.context.plan.snap_live_ms));
+
+        let repeated = engine::recommend(&data, &roster, &live).unwrap();
+        assert_eq!(repeated.results, result.results);
+        fn strip_times(value: &mut Value) {
+            match value {
+                Value::Object(map) => {
+                    map.retain(|key, _| !key.ends_with("Ms"));
+                    map.values_mut().for_each(strip_times);
+                }
+                Value::Array(items) => items.iter_mut().for_each(strip_times),
+                _ => {}
+            }
+        }
+        let mut first = serde_json::to_value(&result.telemetry).unwrap();
+        let mut repeat = serde_json::to_value(&repeated.telemetry).unwrap();
+        strip_times(&mut first);
+        strip_times(&mut repeat);
+        first.as_object_mut().unwrap().remove("memory");
+        repeat.as_object_mut().unwrap().remove("memory");
+        assert_eq!(repeat, first, "time measurements do not change non-time telemetry");
+
+        let power = serde_json::from_value(json!({
+            "format": crate::types::REQUEST_FORMAT, "execution":{"kind":"power","eventParameter":false},
+            "metric":{"kind":"power"}, "limits":{"timeLimitMs":null}
+        }))
+        .unwrap();
+        let result = engine::recommend(&data, &roster, &power).unwrap();
+        let env = serde_json::to_value(&result.telemetry.environment).unwrap();
+        assert!(env["poolBuildMs"].as_f64().unwrap() >= 0.0);
+        assert_eq!(env["bounds"].get("snapLiveMs"), Some(&Value::Null));
+    }
 
     #[test]
     fn frontier_fraction_is_the_mixed_radix_position() {

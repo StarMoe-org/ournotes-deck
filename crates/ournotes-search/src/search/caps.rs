@@ -24,6 +24,17 @@ pub(crate) fn term_cap(
     }
 }
 
+/// A certified signed floor only for explicit ranking EP. Native settlement returns Int32 even when the ranking
+/// products or their additions wrap; all other terms retain the existing nonnegative later-level contract.
+pub(crate) fn ranking_floor(metric: &Metric, input: Option<&EventPayoffInput>) -> i128 {
+    if matches!(metric, Metric::ClientEventPoints { .. }) && input.is_some_and(|input| input.gekisou_ranking.is_some())
+    {
+        i128::from(i32::MIN)
+    } else {
+        0
+    }
+}
+
 /// The largest row of an event metric's reward table on the request's result route, played or skipped, at the
 /// route's rate and the largest event bonus of a team of the domain. None for another metric and for a product
 /// outside Int32.
@@ -37,6 +48,11 @@ fn event_cap(
     use ournotes_sim::event::{self, EventCard, EventResultRoute};
 
     let event_id = metric.event()?;
+    if matches!(metric, Metric::ClientEventPoints { .. }) && input?.gekisou_ranking.is_some() {
+        // Ranking PT wraps before the post-bonus addition. The monotone bonus product below is not a cap.
+        // Native settlement still returns Int32, so the caller's universal Int32 cap remains valid.
+        return None;
+    }
     let master = pool.master;
     let q = request.objective.context()?.event_request(master, input?, event_id).ok()?;
     let ev = master.event(event_id)?;

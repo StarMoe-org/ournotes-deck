@@ -261,6 +261,7 @@ pub(crate) fn live_setting(pool: &Pool, objective: &Objective) -> Result<LiveSet
 pub fn context(pool: &Pool, physical: &PhysicalDeck, objective: &Objective) -> Result<FiniteSeedContext, Error> {
     let deck = physical.as_deck();
     pool.check_deck(&deck)?;
+    super::validate_scenario_deck(pool, &deck, objective)?;
     let live = live_setting(pool, objective)?;
     let (song, event, _) = objective_song(pool, objective)?;
     let power = pool.deck_power(&deck, song.as_ref(), event)?.power();
@@ -573,6 +574,10 @@ where
         if request.time_limit.is_some_and(|limit| start.elapsed() >= limit) {
             completion = Completion::TimedOut;
             return Ok(false);
+        }
+        // A MissionStage's formation rules hold for every scored deck; the physical walker knows only its constraints.
+        if let Err(Error::Input(_)) = super::validate_scenario_deck(pool, &physical.as_deck(), &request.objective) {
+            return Ok(true);
         }
         let input = context(pool, &physical, &request.objective)?;
         let evaluation =

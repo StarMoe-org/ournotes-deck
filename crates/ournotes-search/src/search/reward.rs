@@ -46,8 +46,8 @@ pub(crate) fn payoff_of(
             ournotes_sim::scenario::item_payoff(&items, event_id, resource_type, resource_id)
         }
         Metric::Combined { ref levels } => {
-            // The folded payoff (`levels.rs`): from the last level up, each level's weighted sum times its
-            // multiplier. The levels after the first stay nonnegative and within their caps.
+            // The folded payoff (`levels.rs`): from the last level up, each level's weighted sum plus its
+            // signed-ranking offset, times its multiplier. Later shifted levels stay nonnegative within their caps.
             let mut folded = 0i128;
             for (at, level) in levels.iter().enumerate().rev() {
                 let own = level.terms.iter().try_fold(0i128, |sum, term| {
@@ -59,13 +59,14 @@ pub(crate) fn payoff_of(
                 if levels.len() > 1 && level.scale.multiplier == 0 {
                     return Err(Error::Input("the levels of a combined metric are folded by the search".into()));
                 }
-                folded = own
+                let shifted = own.checked_add(level.scale.offset).ok_or_else(arithmetic)?;
+                folded = shifted
                     .checked_mul(level.scale.multiplier.max(1))
                     .and_then(|value| value.checked_add(folded))
                     .ok_or_else(arithmetic)?;
-                if at > 0 && (own < 0 || folded > level.scale.cap) {
+                if at > 0 && (shifted < 0 || folded > level.scale.cap) {
                     return Err(Error::Unsupported(
-                        "a later level of the combined metric pays outside its nonnegative payoff range".into(),
+                        "a later level of the combined metric pays outside its folded payoff range".into(),
                     ));
                 }
             }

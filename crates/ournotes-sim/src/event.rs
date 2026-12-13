@@ -337,11 +337,7 @@ pub fn gekisou_ranking_event_point_value(master: &Master, event_group: i64, rank
     if ranking < 1 {
         return None;
     }
-    master
-        .gekisou_live_ranking_event_points
-        .iter()
-        .find(|r| r.event_group == event_group && r.ranking == i64::from(ranking))
-        .map(|r| r.value)
+    master.gekisou_ranking_event_point(event_group, i64::from(ranking)).map(|r| r.value)
 }
 
 /// Client 1.3.1 `App.Runtime/App.Live.Reward/GekisouRankingEventRewardService.CalculateEventPoint(int32, int32, int32)`:
@@ -889,7 +885,8 @@ pub fn preview_client_event_items(
             };
             Ok(bonus)
         };
-        let is_boost_played = matches!(request.route, EventResultRoute::NormalPlayed | EventResultRoute::TryPlayed { .. });
+        let is_boost_played =
+            matches!(request.route, EventResultRoute::NormalPlayed | EventResultRoute::TryPlayed { .. });
         let early_bonus = if is_boost_played { Some(bonus_for()?) } else { None };
         let Some(row) = rows.iter().find(|r| r.id == choice.reward_id) else {
             if is_boost_played {

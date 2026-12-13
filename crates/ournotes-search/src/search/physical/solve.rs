@@ -160,6 +160,7 @@ pub(crate) fn solve_physical_impl(
     env.bounds.compiled = plan.joint.is_some() || plan.deck_payoff.is_some() || plan.team_power.is_some();
     env.bounds.fallback = plan.bound_fallback.clone();
     env.bounds.compile_ms = plan.bound_compile_ms;
+    env.bounds.snap_live_ms = plan.snap_live_ms;
     if let Some(b) = &plan.joint {
         env.bounds.choices = b.choices.len();
         env.bounds.fine = b.has_fine();

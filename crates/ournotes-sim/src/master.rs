@@ -502,11 +502,7 @@ row!(
 impl LiveMusicRow {
     /// Whether this song belongs to `band_id` (prefers `_bandIDs` when non-empty, falling back to `_bandID`).
     pub fn matches_band(&self, band_id: i64) -> bool {
-        if !self.band_ids.is_empty() {
-            self.band_ids.contains(&band_id)
-        } else {
-            self.band_id == band_id
-        }
+        if !self.band_ids.is_empty() { self.band_ids.contains(&band_id) } else { self.band_id == band_id }
     }
 
     /// Whether the song carries any explicit band ownership metadata.
@@ -889,6 +885,7 @@ struct Index {
     try_music: HashMap<i64, usize>,
     try_mission: HashMap<i64, usize>,
     mission_live_stage: HashMap<i64, usize>,
+    gekisou_ranking_event_point: HashMap<(i64, i64), usize>,
     live_music_score: HashMap<i64, usize>,
     band: HashMap<i64, usize>,
     event: HashMap<i64, usize>,
@@ -963,10 +960,7 @@ pub const TABLES: &[&str] = &[
 
 /// Additional 1.3.1 master tables that [`Master::from_json_tables`] reads when present,
 /// while keeping `nnnotes.deck-data/1` bundles without them backward compatible.
-pub const OPTIONAL_TABLES: &[&str] = &[
-    "MasterGekisouLiveRankingEventPoint",
-    "MasterMissionLiveStage",
-];
+pub const OPTIONAL_TABLES: &[&str] = &["MasterGekisouLiveRankingEventPoint", "MasterMissionLiveStage"];
 
 fn parse_table<T: DeserializeOwned>(name: &str, text: Option<&str>) -> Result<Vec<T>, Error> {
     let Some(text) = text else { return Ok(Vec::new()) };
@@ -1020,10 +1014,7 @@ impl Master {
             live_skill_effects: parse_table("MasterLiveSkillEffect", get("MasterLiveSkillEffect"))?,
             live_musics: parse_table("MasterLiveMusic", get("MasterLiveMusic"))?,
             challenge_musics: parse_table("MasterChallengeMusic", get("MasterChallengeMusic"))?,
-            arena_league_regulations: parse_table(
-                "MasterArenaLeagueRegulation",
-                get("MasterArenaLeagueRegulation"),
-            )?,
+            arena_league_regulations: parse_table("MasterArenaLeagueRegulation", get("MasterArenaLeagueRegulation"))?,
             try_musics: parse_table("MasterTryMusic", get("MasterTryMusic"))?,
             try_missions: parse_table("MasterTryMission", get("MasterTryMission"))?,
             live_music_scores: parse_table("MasterLiveMusicScore", get("MasterLiveMusicScore"))?,
@@ -1120,6 +1111,11 @@ impl Master {
         index_by("MasterLiveEventReward", &self.live_event_rewards, |r| r.id)?;
         index_by("MasterChallengeLiveEventReward", &self.challenge_live_event_rewards, |r| r.id)?;
         index_by("MasterGekisouLiveRankingEventPoint", &self.gekisou_live_ranking_event_points, |r| r.id)?;
+        // Native lookup takes the first matching row in master order, including duplicate group/ranking keys.
+        let mut gekisou_ranking_event_point = HashMap::with_capacity(self.gekisou_live_ranking_event_points.len());
+        for (i, row) in self.gekisou_live_ranking_event_points.iter().enumerate() {
+            gekisou_ranking_event_point.entry((row.event_group, row.ranking)).or_insert(i);
+        }
         self.index = Index {
             band_item: index_by("MasterBandItem", &self.band_items, |r| r.id)?,
             member_card: index_by("MasterMemberCard", &self.member_cards, |r| r.id)?,
@@ -1133,14 +1129,11 @@ impl Master {
             gekisou_support_skill: index_by("MasterGekisouSupportSkill", &self.gekisou_support_skills, |r| r.id)?,
             live_music: index_by("MasterLiveMusic", &self.live_musics, |r| r.id)?,
             challenge_music: index_by("MasterChallengeMusic", &self.challenge_musics, |r| r.id)?,
-            arena_league_regulation: index_by(
-                "MasterArenaLeagueRegulation",
-                &self.arena_league_regulations,
-                |r| r.id,
-            )?,
+            arena_league_regulation: index_by("MasterArenaLeagueRegulation", &self.arena_league_regulations, |r| r.id)?,
             try_music: index_by("MasterTryMusic", &self.try_musics, |r| r.id)?,
             try_mission: index_by("MasterTryMission", &self.try_missions, |r| r.id)?,
             mission_live_stage: index_by("MasterMissionLiveStage", &self.mission_live_stages, |r| r.id)?,
+            gekisou_ranking_event_point,
             live_music_score: index_by("MasterLiveMusicScore", &self.live_music_scores, |r| r.id)?,
             band: index_by("MasterBand", &self.bands, |r| r.id)?,
             event: index_by("MasterEvent", &self.events, |r| r.id)?,
@@ -1217,6 +1210,14 @@ impl Master {
 
     pub fn try_mission(&self, id: i64) -> Option<&TryMissionRow> {
         self.index.try_mission.get(&id).map(|&i| &self.try_missions[i])
+    }
+
+    /// First row in master order for a composite event-group/ranking key. Rebuild with `reindex` after edits.
+    pub fn gekisou_ranking_event_point(&self, event_group: i64, ranking: i64) -> Option<&GekisouRankingEventPointRow> {
+        self.index
+            .gekisou_ranking_event_point
+            .get(&(event_group, ranking))
+            .map(|&i| &self.gekisou_live_ranking_event_points[i])
     }
 
     pub fn live_music_score(&self, id: i64) -> Option<&LiveMusicScoreRow> {

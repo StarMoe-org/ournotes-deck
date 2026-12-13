@@ -60,6 +60,31 @@ impl JointBounds {
         Self::compile_with_laws(pool, request, domain, metric, input, simulation, &[], None, budget)
     }
 
+    /// Only the initial request compilation contributes to `bounds.snapLiveMs`. Record it as soon as the
+    /// envelope is built, even if a later bound check falls back to exhaustive search.
+    pub(crate) fn compile_for_request(
+        pool: &Pool,
+        request: &SearchRequest,
+        domain: &CandidateDomain,
+        metric: &Metric,
+        input: Option<&EventPayoffInput>,
+        simulation: &SimulationInput,
+        snap_live_ms: &mut Option<f64>,
+    ) -> Result<Self, Error> {
+        Self::compile_inner(
+            pool,
+            request,
+            domain,
+            metric,
+            input,
+            simulation,
+            &[],
+            None,
+            SearchBudget::unlimited(),
+            Some(snap_live_ms),
+        )
+    }
+
     /// [`JointBounds::compile`] with the certified lottery laws of every team of the domain in every order: the
     /// per-note bounds then weigh the Rush factor and the direct-Rush score ups by their certified class masses
     /// (see `LuckLaws`). No law: every note takes its largest luck factor.
@@ -80,8 +105,31 @@ impl JointBounds {
         memo: Option<&crate::search::snaps::WeightsMemo>,
         budget: SearchBudget,
     ) -> Result<Self, Error> {
+        Self::compile_inner(pool, request, domain, metric, input, simulation, laws, memo, budget, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn compile_inner(
+        pool: &Pool,
+        request: &SearchRequest,
+        domain: &CandidateDomain,
+        metric: &Metric,
+        input: Option<&EventPayoffInput>,
+        simulation: &SimulationInput,
+        laws: &[std::sync::Arc<ournotes_sim::live::full::LuckDpCertifiedResult>],
+        memo: Option<&crate::search::snaps::WeightsMemo>,
+        budget: SearchBudget,
+        snap_live_ms: Option<&mut Option<f64>>,
+    ) -> Result<Self, Error> {
         if budget.expired() {
             return Err(unavailable("the request deadline was reached before the bounds compiled"));
+        }
+        if input.is_some_and(|input| input.gekisou_ranking.is_some())
+            && metric.any(|term| matches!(term, Metric::ClientEventPoints { .. }))
+        {
+            return Err(unavailable(
+                "explicit Gekisou ranking PT uses wrapping deck-bonus arithmetic; exhaustive fallback",
+            ));
         }
         if !domain.is_feasible() {
             return Err(unavailable("empty legal domain"));
@@ -146,7 +194,11 @@ impl JointBounds {
         if budget.expired() {
             return Err(unavailable("the request deadline was reached while the bounds compiled"));
         }
+        let timing = snap_live_ms.map(|ms| (ms, crate::clock::Instant::now()));
         let envelope = SnapLive::new(pool, &t, &allowed, &setup, laws, memo)?;
+        if let Some((ms, started)) = timing {
+            *ms = Some(started.elapsed().as_secs_f64() * 1000.0);
+        }
         let nonnegative_scores = envelope.nonnegative_scores();
         let (a0, global, eps, order_gains) = envelope.joint_envelope();
         let levels = if setup.gk.is_some() { envelope.joint_carrier_levels() } else { None };

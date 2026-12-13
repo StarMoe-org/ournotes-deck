@@ -10,10 +10,11 @@ use ournotes_search::{
     handler::build_card_pool,
     recommendation::{Status, capabilities},
     search::Completion,
-    types::{Fraction, Optimality, RecommendationRequest, RecommendedDeck, Strategy},
+    types::{Fraction, Optimality, RecommendationOutcome, RecommendationRequest, RecommendedDeck, Strategy},
 };
 use ournotes_sim::{cards::Roster, data::DeckData};
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 
 fn inputs() -> (DeckData, Roster) {
     let mut synth = synthetic_master(6, 2, 5);
@@ -101,12 +102,19 @@ type Team = ([i64; 5], [Option<i64>; 5], i32);
 struct Domain {
     terms: Vec<Value>,
     teams: Vec<(Team, Vec<i128>)>,
+    scores: BTreeMap<Team, Fraction>,
 }
 impl Domain {
-    fn new(data: &DeckData, roster: &Roster, base: &RecommendationRequest, terms: Vec<Value>) -> Self {
-        let complete = engine::recommend(data, roster, base).unwrap();
+    fn new(
+        data: &DeckData,
+        roster: &Roster,
+        base: &RecommendationRequest,
+        terms: Vec<Value>,
+        complete: RecommendationOutcome,
+    ) -> Self {
         assert_eq!(complete.completion, Completion::Complete);
-        assert!(complete.results.len() < 100, "the reference holds the whole domain");
+        assert_eq!(complete.optimality, Optimality::Proven);
+        assert!(complete.results.len() < base.k, "the reference holds the whole domain");
         let problems: Vec<_> = terms
             .iter()
             .map(|metric| {
@@ -121,7 +129,11 @@ impl Domain {
             .map(|row| {
                 let values = problems
                     .iter()
-                    .map(|problem| {
+                    .enumerate()
+                    .map(|(term, problem)| {
+                        if terms[term] == json!({"kind":"score"}) {
+                            return numerator(row.expected_score.as_ref().expect("complete standalone score"));
+                        }
                         let value = evaluate_built(problem, row.members, row.snaps).unwrap();
                         numerator(value.results[0].expected_payoff.as_ref().unwrap())
                     })
@@ -129,7 +141,12 @@ impl Domain {
                 ((row.members, row.snaps, row.power), values)
             })
             .collect();
-        Self { terms, teams }
+        let scores = complete
+            .results
+            .into_iter()
+            .map(|row| ((row.members, row.snaps, row.power), row.expected_score.expect("exact reference score")))
+            .collect();
+        Self { terms, teams, scores }
     }
 
     fn metric(&self, levels: &[&[(usize, u32)]]) -> Value {
@@ -187,7 +204,7 @@ fn domain(data: &DeckData, roster: &Roster, mode: &str, gekisou: bool, skip: boo
         json!({"kind":"scoreAtLeast","threshold":threshold}),
         json!({"kind":"cappedScore","threshold":threshold}),
     ];
-    let domain = Domain::new(data, roster, &base, terms);
+    let domain = Domain::new(data, roster, &base, terms, scores);
     (base, domain)
 }
 
@@ -246,6 +263,7 @@ fn assert_ranking(
         assert_eq!(actual.results.len(), expected.len().min(5), "{label}");
         for (row, (team, sums)) in actual.results.iter().zip(&expected) {
             assert_eq!((row.members, row.snaps, row.power), *team, "{label}");
+            assert_eq!(row.expected_score.as_ref(), Some(&domain.scores[team]), "{label}");
             assert_eq!(numerator(row.expected_payoff.as_ref().unwrap()), sums[0], "{label}");
             let values: Vec<_> = row.level_payoffs.as_ref().expect("level payoffs").iter().map(numerator).collect();
             assert_eq!(&values, sums, "{label}");
@@ -265,27 +283,70 @@ fn assert_ranking(
 
 const MODES: [(&str, bool, bool); 3] = [("free", false, false), ("mission", true, false), ("free", false, true)];
 
+const WEIGHTS: [&[(usize, u32)]; 10] = [
+    &[(POINTS, 2), (CHALLENGE, 35)],
+    &[(CHALLENGE, 35), (POINTS, 2)],
+    &[(POINTS, 1), (ITEMS, 3), (CHALLENGE, 1)],
+    &[(ITEMS, 5), (POINTS, 1)],
+    &[(SCORE, 1), (CHALLENGE, 1000)],
+    &[(AT_LEAST, 1_000_000), (POINTS, 1)],
+    &[(CAPPED, 1), (ITEMS, 7)],
+    &[(CHALLENGE, 3)],
+    &[(SCORE, 2), (CAPPED, 1)],
+    &[(POINTS, 1_000_000_000), (CHALLENGE, 999_999_937)],
+];
+
 #[test]
 fn combined_metrics_rank_by_the_weighted_sum_of_independent_terms() {
-    let (data, roster) = inputs();
-    for (mode, gekisou, skip) in MODES {
-        let (base, domain) = domain(&data, &roster, mode, gekisou, skip);
-        let cases: [&[(usize, u32)]; 10] = [
-            &[(POINTS, 2), (CHALLENGE, 35)],
-            &[(CHALLENGE, 35), (POINTS, 2)],
-            &[(POINTS, 1), (ITEMS, 3), (CHALLENGE, 1)],
-            &[(ITEMS, 5), (POINTS, 1)],
-            &[(SCORE, 1), (CHALLENGE, 1000)],
-            &[(AT_LEAST, 1_000_000), (POINTS, 1)],
-            &[(CAPPED, 1), (ITEMS, 7)],
-            &[(CHALLENGE, 3)],
-            &[(SCORE, 2), (CAPPED, 1)],
-            &[(POINTS, 1_000_000_000), (CHALLENGE, 999_999_937)],
-        ];
-        for weights in cases {
-            assert_ranking(&data, &roster, &base, &domain, &[weights], &format!("{mode} skip={skip}"));
-        }
+    // The modes share nothing, and their weight sets only the read-only reference. Every matrix therefore runs
+    // on its own thread: each simulates all 120 orders of every candidate team under every strategy, and none of
+    // that work is redundant.
+    let matrices: Vec<[bool; 6]> = std::thread::scope(|scope| {
+        let handles: Vec<_> = MODES
+            .into_iter()
+            .map(|(mode, gekisou, skip)| scope.spawn(move || combined_mode(mode, gekisou, skip)))
+            .collect();
+        handles.into_iter().map(|matrix| matrix.join().expect("a mode's matrix")).collect()
+    });
+    let mut varying_terms = [false; 6];
+    for (term, varying) in varying_terms.iter_mut().enumerate() {
+        *varying = matrices.iter().any(|matrix| matrix[term]);
     }
+    assert!(varying_terms.into_iter().all(|varies| varies), "every independent term varies in the retained modes");
+}
+
+/// One mode's whole domain, its shape, and every weight set under every strategy; which terms vary across its teams.
+fn combined_mode(mode: &str, gekisou: bool, skip: bool) -> [bool; 6] {
+    let (data, roster) = inputs();
+    let (base, domain) = domain(&data, &roster, mode, gekisou, skip);
+    assert_eq!(domain.teams.len(), 62, "two compositions with both distinct Snap effects and every optional binding");
+    assert!(domain.teams.iter().any(|((_, snaps, _), _)| snaps.contains(&Some(1)) && snaps.contains(&Some(2))));
+    let compositions: BTreeSet<_> = domain
+        .teams
+        .iter()
+        .map(|((members, _, _), _)| {
+            let mut members = *members;
+            members.sort_unstable();
+            members
+        })
+        .collect();
+    assert_eq!(compositions, BTreeSet::from([[1, 2, 3, 4, 5], [2, 3, 4, 5, 6]]));
+    let snap_slots: BTreeSet<_> =
+        domain.teams.iter().map(|((_, snaps, _), _)| snaps.iter().position(Option::is_some)).collect();
+    assert_eq!(snap_slots, (0..5).map(Some).chain([None]).collect());
+    let mut varying_terms = [false; 6];
+    for (term, varying) in varying_terms.iter_mut().enumerate() {
+        *varying |= domain.teams.iter().any(|(_, values)| values[term] != domain.teams[0].1[term]);
+    }
+    let (data, roster, base, domain) = (&data, &roster, &base, &domain);
+    std::thread::scope(|scope| {
+        for weights in WEIGHTS {
+            scope.spawn(move || {
+                assert_ranking(data, roster, base, domain, &[weights], &format!("{mode} skip={skip}"));
+            });
+        }
+    });
+    varying_terms
 }
 
 #[test]

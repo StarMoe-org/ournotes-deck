@@ -71,6 +71,77 @@ fn single_note_live_request(master: &Master) -> SearchRequest {
 }
 
 #[test]
+fn mission_stage_applies_to_fixed_scores_and_every_finite_law_permutation() {
+    use expectation::{FiniteSeedLaw, PhysicalDeck};
+    use ournotes_sim::scenario::Scenario;
+    let mut data = distinct(7, 0);
+    common::replace_table(
+        &mut data,
+        "MasterMissionLiveStage",
+        json!([{
+            "_id":501, "_musicId":10, "_characterIds":[2], "_cardTypes":[1]
+        }]),
+    );
+    set_column(&mut data, "MasterMemberCard", &mut |row| {
+        row["_cardType"] = json!(if row["_id"] == 7 { 2 } else { 1 });
+        row["_liveSkillID"] = json!(1);
+        row["_gekisouSkillID"] = json!(0);
+    });
+    set_column(&mut data, "MasterLiveMusic", &mut |row| {
+        for key in ["_gekisouMission1", "_gekisouMission2", "_gekisouMission3"] {
+            row[key] = json!(1);
+        }
+    });
+    common::extend_table(
+        &mut data,
+        "MasterLiveSettings",
+        vec![
+            json!({"_id": 10, "_key": "life_base", "_value": "1000"}),
+            json!({"_id": 11, "_key": "life_denger", "_value": "300"}),
+            json!({"_id": 12, "_key": "gekisou_luck_gauge_max", "_value": "140"}),
+            json!({"_id": 13, "_key": "gekisou_luck_gauge_max_rush", "_value": "70"}),
+            json!({"_id": 14, "_key": "gekisou_luck_rush_score_bonus_percent", "_value": "10"}),
+        ],
+    );
+    let master = data.master();
+    let context = ResolvedContext::resolve(&master, Scenario::MissionStage(501), Some(1004), &[], vec![]).unwrap();
+    let pool = context.pool(&master, &roster(&mut Rng::new(739), &master)).unwrap();
+    let mut req = request(200);
+    req.constraints.leader = Some(1);
+    let chart = one_note(&master);
+    req.objective = Objective::LiveScore {
+        score_id: 1004,
+        play: PlayInput::Stream {
+            stream: ournotes_sim::live::model::JudgementStream::theoretical_best(&chart),
+            judgement_types: vec![1],
+        },
+        chart,
+        event: false,
+        exclude_snap_skills: false,
+        gekisou: Some(GekisouObjective { seeds: SeedSet::List(vec![0]), fevers: vec![] }),
+    }
+    .in_scenario(context);
+    for (ids, legal) in [([2, 3, 1, 4, 5], true), ([6, 3, 1, 4, 5], false), ([2, 3, 1, 4, 7], false)] {
+        let deck = pool.deck(ids, [None; 5], [0, 1, 2, 3, 4]).unwrap();
+        let physical = PhysicalDeck { members: deck.members, snaps: deck.snaps };
+        let evaluated = evaluate(&pool, &deck, &req.objective);
+        assert_eq!(evaluated.is_ok(), legal, "{ids:?}: {evaluated:?}");
+        let seeds = seed_scores(&pool, &deck, &req.objective);
+        assert_eq!(seeds.is_ok(), legal, "{ids:?}: {seeds:?}");
+        assert_eq!(expectation::evaluate_seed(&pool, &physical, &req.objective, 0).is_ok(), legal, "{ids:?}");
+    }
+    let result = expectation::oracle(&pool, &req, &FiniteSeedLaw::new(vec![(0, 1)]).unwrap()).unwrap();
+    assert_eq!(result.completion, Completion::Complete);
+    // Four ways to omit one of characters 3..=6, all 4! orderings of the non-leaders.
+    assert_eq!(result.evaluated, 4 * 24);
+    assert_eq!(result.results.len(), 4 * 24);
+    assert!(
+        result.results.iter().all(|row| row.members.contains(&2) && !row.members.contains(&7) && row.members[2] == 1)
+    );
+    assert!(matches!(search_best_order_diagnostic(&pool, &req), Err(Error::Unsupported(_))));
+}
+
+#[test]
 fn zero_budget_never_prepares_or_visits_a_deck() {
     let master = distinct(5, 0).master();
     let owned = roster(&mut Rng::new(739), &master);

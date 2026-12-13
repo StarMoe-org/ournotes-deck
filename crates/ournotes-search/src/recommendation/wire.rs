@@ -158,6 +158,8 @@ pub(super) struct GoalWire {
     #[serde(default)]
     pub(super) music_ids: Option<Vec<i64>>,
     #[serde(default)]
+    pub(super) mission_live_stage_id: Option<i64>,
+    #[serde(default)]
     pub(super) arena_league_regulation_id: Option<i64>,
     #[serde(default)]
     pub(super) arena: Option<ArenaRuleWire>,
@@ -276,6 +278,8 @@ pub(super) struct EventContextWire {
     pub(super) skip_score_rank: Option<i64>,
     #[serde(default)]
     pub(super) extra_event_point: i32,
+    #[serde(default)]
+    pub(super) gekisou_ranking: Option<i32>,
 }
 
 #[derive(Clone, Deserialize)]

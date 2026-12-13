@@ -31,7 +31,8 @@ pub(super) fn point_product_with_extra(value: i64, bonus: i64, rate: i64, extra:
     let base = nonnegative_i32(bonus.checked_add(10000).ok_or_else(|| unavailable("bonus overflow"))?)?;
     let first = base.checked_mul(value).ok_or_else(|| unavailable("first product overflow"))?;
     let last = first.checked_mul(rate).ok_or_else(|| unavailable("second product overflow"))?;
-    let total = (last / 10000).checked_add(i64::from(extra)).ok_or_else(|| unavailable("extra event point overflow"))?;
+    let total =
+        (last / 10000).checked_add(i64::from(extra)).ok_or_else(|| unavailable("extra event point overflow"))?;
     Ok(i128::from(total.min(i64::from(i32::MAX))))
 }
 

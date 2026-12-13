@@ -9,17 +9,19 @@ use ournotes_sim::Error;
 /// Search a frozen problem. Each call gets fresh budget/frontier/Top-K state.
 /// The deadline starts here; engine::recommend additionally includes construction time.
 pub fn recommend_built(built: &crate::handler::BuiltProblem<'_>) -> Result<RecommendationOutcome, Error> {
-    execute(built, None, Instant::now(), 0.0, None)
+    execute(built, None, None, None)
 }
 
+/// `request_start` is present when this request built the problem, even if construction took zero clock ticks.
 /// `progress` receives formal search reports, completed like the final result. Fixed evaluation makes no reports.
 pub(crate) fn execute(
     built: &crate::handler::BuiltProblem<'_>,
     fixed: Option<([i64; 5], [Option<i64>; 5])>,
-    start: Instant,
-    build_ms: f64,
+    request_start: Option<Instant>,
     progress: Option<ProgressHook<'_>>,
 ) -> Result<RecommendationOutcome, Error> {
+    let build_ms = request_start.map(|start| start.elapsed().as_secs_f64() * 1000.0);
+    let start = request_start.unwrap_or_else(Instant::now);
     let pool = &built.pool;
     let ctx = &built.context;
     let r = &ctx.spec;
@@ -97,7 +99,7 @@ fn finish(
     built: &crate::handler::BuiltProblem<'_>,
     fixed: bool,
     start: Instant,
-    build_ms: f64,
+    build_ms: Option<f64>,
 ) {
     let ctx = &built.context;
     let r = &ctx.spec;
@@ -118,7 +120,8 @@ fn finish(
     let env = &mut out.telemetry.environment;
     env.route = Some(ctx.route);
     env.data = Some(ctx.data.clone());
-    if build_ms > 0.0 {
+    if let Some(build_ms) = build_ms {
+        env.pool_build_ms = Some(built.pool_build_ms);
         // This call built the problem: its construction precedes the search phases.
         let built_phases = if matches!(r.strategy, Strategy::BranchAndBound) {
             let at = ctx.plan.bound_compile_started.saturating_duration_since(start).as_secs_f64() * 1000.0;

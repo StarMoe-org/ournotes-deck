@@ -152,3 +152,37 @@ fn coalesced_same_member_events_use_last_matching_time() {
     assert_eq!(m.enabled_live.len(), 1);
     assert_eq!(m.live[0].effects[0].state.execute_ms, 10);
 }
+
+#[test]
+fn live_phase_capability_keeps_parent_cleanup_and_5022_snapshots_exact() {
+    let events: Vec<_> = (0..8).map(|i| (0, i * 200)).collect();
+    for mixed in [false, true] {
+        let mut actual = pool_model(&events, mixed);
+        let mut reference = idle_plan::with_idle_plan_disabled(|| pool_model(&events, mixed));
+        // Force the 5022 snapshot observer, including cleanup in a phase without an effect.
+        actual.reads_live_effects = true;
+        reference.reads_live_effects = true;
+        for cycle in 0..8 {
+            for offset in [0, 1, 11, 12, 101, 102] {
+                let time = cycle * 200 + offset;
+                actual.frame(time, &[]).unwrap();
+                reference.frame(time, &[]).unwrap();
+                assert_eq!(actual.trace(), reference.trace(), "mixed={mixed} time={time}");
+                for (a, b) in actual.live.iter().zip(&reference.live) {
+                    assert_eq!((a.key, a.member, a.index, a.parent_state), (b.key, b.member, b.index, b.parent_state));
+                    assert_eq!(format!("{:?}", a.trigger), format!("{:?}", b.trigger));
+                    assert_eq!(format!("{:?}", a.effects), format!("{:?}", b.effects));
+                }
+                assert_eq!(format!("{:?}", actual.live_pools), format!("{:?}", reference.live_pools));
+                assert_eq!(actual.enabled_live, reference.enabled_live);
+                assert_eq!(
+                    format!("{:?}", actual.scratch.live_effects),
+                    format!("{:?}", reference.scratch.live_effects)
+                );
+                assert_eq!(actual.factor_state(), reference.factor_state());
+                assert_eq!(actual.current_life(), reference.current_life());
+                assert_eq!(actual.draws(), reference.draws());
+            }
+        }
+    }
+}

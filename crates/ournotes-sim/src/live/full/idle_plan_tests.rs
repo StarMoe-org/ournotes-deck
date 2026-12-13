@@ -192,7 +192,7 @@ fn frames_skipped_while_sleeping_match_called_updaters() {
         .unwrap();
         vec![model(), drawing]
     };
-    let (mut called, mut skipped) = (build(), build());
+    let (mut called, mut skipped) = (with_idle_plan_disabled(build), build());
     let mut life_a = LifeController::new(1000, FxHashMap::default(), 10_000).unwrap();
     let mut life_b = LifeController::new(1000, FxHashMap::default(), 10_000).unwrap();
     let mut random_a = LiveRandom::new(5);
@@ -211,7 +211,7 @@ fn frames_skipped_while_sleeping_match_called_updaters() {
             for u in 0..2 {
                 let a = called[u].update(phase, inp, &mut context(&mut life_a, &mut random_a, t, &events)).unwrap();
                 if sleeping.skip(phase, u, &skipped[u], &events, inp.is_live_finished, None) {
-                    assert!(a.is_empty() && called[u].asleep(), "frame {frame} phase {phase} skill {u}");
+                    assert!(a.is_empty(), "frame {frame} phase {phase} skill {u}");
                     slept[u] += usize::from(phase == 1);
                     continue;
                 }
@@ -234,4 +234,128 @@ fn a_gate_that_would_fail_is_not_skipped() {
     let updater = ConditionSkillUpdater::new(vec![effect(1, 2, Checker::Fixed(false))], |_| Ok(None), Some(1)).unwrap();
     assert!(!updater.sleeps(&[], false, None));
     assert!(!updater.sleeps(&[], true, None));
+}
+
+#[test]
+fn phase_capability_matches_reference_with_stateful_triggers_releases_and_sustained_effects() {
+    for phases in [[1, 1, 1], [2, 2, 2], [2, 1, 2]] {
+        let build = || {
+            let mut one = effect(30, phases[0], Checker::ElapsedTime { period: 60, elapsed: 0, previous: 0 });
+            one.condition = Some(Checker::Probability(0.75));
+            one.execute_limit = 2;
+            one.reset = Some(Checker::ElapsedTime { period: 190, elapsed: 0, previous: 0 });
+            let mut sustained = effect(10, phases[1], Checker::SameMemberLiveSkill(0));
+            sustained.trigger_type = SUSTAINED;
+            sustained.act = 0.0;
+            let mut timed = effect(20, phases[2], Checker::SameMemberLiveSkill(0));
+            timed.trigger_type = SUSTAINED;
+            timed.condition = Some(Checker::ElapsedTime { period: 20, elapsed: 0, previous: 0 });
+            ConditionSkillUpdater::new(vec![one, sustained, timed], |_| Ok(Some(Checker::Probability(0.25))), None)
+                .unwrap()
+        };
+        for seed in [-17, 0, 11] {
+            let mut actual = build();
+            let mut reference = with_idle_plan_disabled(build);
+            let mut life_a = LifeController::new(1000, FxHashMap::default(), 10_000).unwrap();
+            let mut life_b = LifeController::new(1000, FxHashMap::default(), 10_000).unwrap();
+            let mut random_a = LiveRandom::new(seed);
+            let mut random_b = LiveRandom::new(seed);
+            let mut visited_states = [0u8; 3];
+            for frame in 0..120 {
+                let t = frame * 10;
+                let events = if frame % 12 < 4 { vec![(0, t - 3)] } else { vec![] };
+                let input =
+                    FrameInput { time_ms: t, music_length_ms: 1000, is_live_finished: (80..90).contains(&frame) };
+                actual.begin_frame();
+                reference.begin_frame();
+                let mut sleeping = FrameSleep::default();
+                for phase in [1, 2] {
+                    let a = if sleeping.skip(phase, 0, &actual, &events, input.is_live_finished, None) {
+                        vec![]
+                    } else {
+                        actual.update(phase, input, &mut context(&mut life_a, &mut random_a, t, &events)).unwrap()
+                    };
+                    let b =
+                        reference.update(phase, input, &mut context(&mut life_b, &mut random_b, t, &events)).unwrap();
+                    assert_eq!(a, b, "phases={phases:?} seed={seed} frame={frame} phase={phase}");
+                    same_lasting_state(&actual, &reference);
+                    assert_eq!(random_a.draws(), random_b.draws());
+                    for updater in &actual.updaters {
+                        visited_states[updater.effect] |= 1 << updater.state.state;
+                    }
+                }
+            }
+            for (effect, states) in visited_states.into_iter().enumerate() {
+                assert_ne!(states & (1 << EXECUTE_FRAME), 0, "effect {effect} must start");
+                assert_ne!(states & (1 << END_FRAME), 0, "effect {effect} must end");
+            }
+            assert!(random_a.draws() > 20, "exercise active release and condition checks");
+        }
+    }
+}
+
+#[test]
+fn a_phase_not_named_by_the_native_loop_keeps_the_general_update_path() {
+    let build = || ConditionSkillUpdater::new(vec![effect(1, 7, Checker::Fixed(true))], |_| Ok(None), None).unwrap();
+    let mut actual = build();
+    let mut reference = with_idle_plan_disabled(build);
+    let mut life_a = LifeController::new(1000, FxHashMap::default(), 10_000).unwrap();
+    let mut life_b = LifeController::new(1000, FxHashMap::default(), 10_000).unwrap();
+    let mut random_a = LiveRandom::new(3);
+    let mut random_b = LiveRandom::new(3);
+    for (time, phase) in [(100, 1), (100, 2), (100, 7), (101, 0), (150, -1)] {
+        if phase == 1 || time > 100 {
+            actual.begin_frame();
+            reference.begin_frame();
+        }
+        let input = FrameInput { time_ms: time, music_length_ms: 1000, is_live_finished: false };
+        let a = actual.update(phase, input, &mut context(&mut life_a, &mut random_a, time, &[])).unwrap();
+        let b = reference.update(phase, input, &mut context(&mut life_b, &mut random_b, time, &[])).unwrap();
+        assert_eq!(a, b);
+        same_state(&actual, &reference);
+        assert_eq!(random_a.draws(), random_b.draws());
+    }
+}
+
+#[test]
+fn unsupported_trigger_type_still_fails_in_a_phase_without_effects() {
+    let mut invalid = effect(1, 2, Checker::Fixed(true));
+    invalid.trigger_type = 99;
+    let mut updater = ConditionSkillUpdater::new(vec![invalid], |_| Ok(None), None).unwrap();
+    let mut life = LifeController::new(1000, FxHashMap::default(), 10_000).unwrap();
+    let mut random = LiveRandom::new(9);
+    let input = FrameInput { time_ms: 100, music_length_ms: 1000, is_live_finished: false };
+    assert!(matches!(updater.update(1, input, &mut context(&mut life, &mut random, 100, &[])), Err(Error::Game(_))));
+}
+
+#[test]
+fn a_phase_without_effects_sleeps_after_first_phase_checks_even_with_active_instances() {
+    for index in [0, 64] {
+        for rate in [0.0, 1.0] {
+            let mut updater = ConditionSkillUpdater::new(
+                vec![effect(1, 1, Checker::Probability(rate))],
+                |_| Ok(Some(Checker::Probability(0.0))),
+                None,
+            )
+            .unwrap();
+            let mut life = LifeController::new(1000, FxHashMap::default(), 10_000).unwrap();
+            let mut random = LiveRandom::new(9);
+            let input = FrameInput { time_ms: 100, music_length_ms: 1000, is_live_finished: false };
+            let mut sleeping = FrameSleep::default();
+            updater.begin_frame();
+            assert!(!sleeping.skip(1, index, &updater, &[], false, None));
+            updater.update(1, input, &mut context(&mut life, &mut random, 100, &[])).unwrap();
+            assert_eq!(random.draws(), if rate == 0.0 { 1 } else { 2 });
+            assert_eq!(updater.executing.is_empty(), rate == 0.0);
+            let before = updater.clone();
+            let draws = random.draws();
+            assert!(updater.update(2, input, &mut context(&mut life, &mut random, 100, &[])).unwrap().is_empty());
+            same_state(&updater, &before);
+            assert_eq!(random.draws(), draws);
+            assert!(
+                sleeping.skip(2, index, &updater, &[], false, None),
+                "a phase with no effect must not visit the updater (index {index}, trigger rate {rate})"
+            );
+        }
+    }
 }

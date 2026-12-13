@@ -1,8 +1,6 @@
 //! Browser Worker transport for account recommendations; no scoring copy.
 use ournotes_search::{
-    engine::{
-        Answer, AnswerProgress, Progress, evaluate_growth, recommend_account_with_seed, recommend_snapshot,
-    },
+    engine::{Answer, AnswerProgress, Progress, evaluate_growth, recommend_account_with_seed, recommend_snapshot},
     types::RecommendationOutcome,
 };
 use ournotes_sim::data::DeckData;

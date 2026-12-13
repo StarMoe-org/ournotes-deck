@@ -255,7 +255,24 @@ fn recommend_started_with_seed(
     };
 
     // Apply continuation seeds if supplied.
-    let raw_seeds = seed_json.map(parse_seed_teams).unwrap_or_default();
+    let mut raw_seeds = seed_json.map(parse_seed_teams).unwrap_or_default();
+    if let Some(Scene::MissionStage { stage_id }) = parsed.search.scenario.as_ref() {
+        // Every frontend route consumes this same seed list. A previous stage's formation must not be submitted
+        // as an incumbent of this stage; the complete search still covers every legal team.
+        if let (Some(stage), Ok(pool)) = (
+            effective_data.master.mission_live_stage(*stage_id),
+            ournotes_sim::pool::Pool::new(&effective_data.master, resolved.roster()),
+        ) {
+            raw_seeds.retain(|seed| {
+                pool.deck(seed.members, seed.snaps, [0, 1, 2, 3, 4]).is_ok_and(|deck| {
+                    ournotes_sim::scenario::validate_mission_live_deck(stage, &deck.members.map(|m| &pool.members[m]))
+                        .is_ok()
+                })
+            });
+        } else {
+            raw_seeds.clear();
+        }
+    }
     if !raw_seeds.is_empty() {
         let single_song = parsed.targets.first().map(|t| &t.song_ref);
         parsed.search.initial_decks = filter_valid_seeds(
@@ -436,16 +453,18 @@ fn recommend_started_with_seed(
         }
         None => None,
     };
-    let build_ms = start.elapsed().as_secs_f64() * 1000.0;
-    let outcome = crate::search::dispatch::execute(&built, None, start, build_ms, hook)
+    let outcome = crate::search::dispatch::execute(&built, None, Some(start), hook)
         .and_then(|outcome| result_of(&outcome, &parsed, Some((effective_data, roster)), &scope, start, true));
     match outcome {
         Ok(mut result) => {
             if parsed.kind.live() {
                 if parsed.kind.gekisou() {
-                    let has_just_range = built.context.request.objective.context().is_some_and(|c| {
-                        c.gekisou.missions.iter().take(c.gekisou.fevers.len()).any(|&m| m == 3)
-                    });
+                    let has_just_range = built
+                        .context
+                        .request
+                        .objective
+                        .context()
+                        .is_some_and(|c| c.gekisou.missions.iter().take(c.gekisou.fevers.len()).any(|&m| m == 3));
                     if has_just_range || parsed.just_window_constraint.is_some() {
                         for team in &mut result.teams {
                             if team.just_window.is_none() {

@@ -351,9 +351,6 @@ impl SongView {
     }
 
     pub fn slot(&self) -> crate::calc::SlotMusic<'_> {
-        crate::calc::SlotMusic {
-            music_type: self.music_type,
-            best_music_tag_ids: self.best_music_tag_ids.as_deref(),
-        }
+        crate::calc::SlotMusic { music_type: self.music_type, best_music_tag_ids: self.best_music_tag_ids.as_deref() }
     }
 }

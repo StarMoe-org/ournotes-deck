@@ -37,7 +37,7 @@ def dump(path, value):
 def source_identity(root):
     root = Path(root).resolve()
     manifest = {}
-    for base in ('crates', 'src', 'tests', 'tools/search-harness'):
+    for base in ('crates', 'src', 'tests', 'tools/search-harness', 'wasm/recommend'):
         folder = root / base
         if not folder.exists():
             continue
@@ -50,9 +50,9 @@ def source_identity(root):
     for name in ('Cargo.toml', 'Cargo.lock', 'rustfmt.toml'):
         if (root / name).exists():
             manifest[name] = sha(root / name)
-    head = subprocess.run(['git', '-C', str(root), 'rev-parse', 'HEAD'], capture_output=True, text=True, check=True)
-    dirty = subprocess.run(['git', '-C', str(root), 'status', '--porcelain', '--untracked-files=no'], capture_output=True, text=True, check=True)
-    core = {key: value for key, value in manifest.items() if key.startswith(('crates/', 'src/')) or key in ('Cargo.toml', 'Cargo.lock')}
+    head = subprocess.run(['git', '-C', str(root), 'rev-parse', 'HEAD'], capture_output=True, text=True, encoding='utf-8', check=True)
+    dirty = subprocess.run(['git', '-C', str(root), 'status', '--porcelain', '--untracked-files=no'], capture_output=True, text=True, encoding='utf-8', check=True)
+    core = {key: value for key, value in manifest.items() if key.startswith(('crates/', 'src/', 'wasm/recommend/')) or key in ('Cargo.toml', 'Cargo.lock')}
     return {'sourceRoot': str(root), 'sourceHead': head.stdout.strip(), 'trackedChanges': dirty.stdout.splitlines(),
             'sourceManifest': manifest, 'sourceSha256': hash_json(manifest), 'coreSourceSha256': hash_json(core)}
 
@@ -86,8 +86,11 @@ def quality_times(events, target, overhead_ms=0):
     for event in events:
         if event.get('type') not in ('progress', 'done'):
             continue
-        summary = event.get('summary', {})
-        at = event.get('atMs', event.get('elapsedMs', 0)) + overhead_ms
+        summary = event.get('summary') or {}
+        at = event.get('atMs', event.get('elapsedMs'))
+        if summary.get('status') not in (None, 'ok') or at is None:
+            continue
+        at += overhead_ms
         value = exact_fraction(summary)
         if target is not None and quality is None and value is not None and value >= target:
             quality = at
@@ -96,6 +99,46 @@ def quality_times(events, target, overhead_ms=0):
     return {'timeToEqualQualityMs': quality, 'timeToProofMs': proof,
             'qualityObservationUpperBound': True,
             'qualityTimingNote': 'First observed progress/final event; events are interval-censored, not exact incumbent insertion times.'}
+
+
+def quality_events(sample):
+    goal_kind = (sample.get('summary') or {}).get('goalKind')
+    return [{**event, 'summary': {**(event.get('summary') or {}),
+                                'goalKind': (event.get('summary') or {}).get('goalKind') or goal_kind}}
+            for event in sample.get('events', [])]
+
+
+def quality_target(samples):
+    values = []
+    for sample in samples:
+        summaries = [sample.get('summary') or {}]
+        summaries += [event['summary'] for event in quality_events(sample) if event.get('type') in ('progress', 'done')]
+        for summary in summaries:
+            if summary.get('status') not in (None, 'ok'):
+                continue
+            value = exact_fraction(summary)
+            if value is not None:
+                values.append(value)
+    target = max(values, default=None)
+    return {'numerator': str(target.numerator), 'denominator': str(target.denominator)} if target is not None else None
+
+
+def timing_of_sample(sample, target):
+    proposal_ms = (sample.get('proposalOverhead') or {}).get('totalProposalMs', 0)
+    overhead_ms = sample.get('initializationAndTransportMs')
+    if overhead_ms is None:
+        process_ms = sample.get('processWallMs', max(0, sample['wallMs'] - proposal_ms))
+        elapsed_ms = sample.get('searchMs')
+        if elapsed_ms is None:
+            elapsed_ms = next((event.get('elapsedMs') for event in sample.get('events', [])
+                               if event.get('type') == 'done' and event.get('elapsedMs') is not None), None)
+        if elapsed_ms is None:
+            # Setup alone is only part of the process overhead; do not label it end-to-end timing.
+            return {**quality_times([], target), 'observationOverheadMs': None,
+                    'qualityTimingNote': 'End-to-end observation timing unavailable: no process/search overhead was recorded.'}
+        overhead_ms = max(0, process_ms - elapsed_ms)
+    extra = overhead_ms + proposal_ms
+    return {**quality_times(quality_events(sample), target, extra), 'observationOverheadMs': extra}
 
 
 def build(args):
@@ -146,26 +189,43 @@ def team_identity(entry, goal_kind):
     if score is None and goal_kind == 'power':
         score = entry.get('power')
     exact = payoff['exact'] if payoff.get('exact') is not None else value.get('exact')
+    interval = payoff['interval'] if payoff.get('interval') is not None else value.get('interval')
     others = entry.get('others')
     if others is not None:
         others = sorted(others, key=lambda pair: (pair['member'], pair.get('snap') is not None, pair.get('snap') or 0))
     return {'leader': entry.get('leader'), 'others': others, 'power': entry.get('power'), 'song': entry.get('song'),
-            'score': score, 'exact': exact}
+            'score': score, 'exact': exact, 'interval': interval}
 
 
 def summary_of_answer(answer, goal_kind=None):
     result = answer.get('result') or {}
     teams = result.get('teams') or []
     team = (teams or [{}])[0]
-    value = team.get('value') or {}
-    payoff = value.get('payoff') or {}
     goal_kind = (result.get('goal') or {}).get('kind', goal_kind)
     ordered = [team_identity(entry, goal_kind) for entry in teams]
-    return {'status': answer.get('status'), 'score': payoff.get('score', value.get('score', team.get('power'))),
-            'exact': payoff.get('exact', value.get('exact')), 'power': team.get('power'), 'goalKind': goal_kind,
+    top = ordered[0] if ordered else {}
+    return {'status': answer.get('status'), 'score': top.get('score'),
+            'exact': top.get('exact'), 'interval': top.get('interval'), 'power': team.get('power'), 'goalKind': goal_kind,
             'proven': result.get('optimality', {}).get('proven') is True,
             'exitReason': result.get('exitReason'), 'engineElapsedMs': result.get('elapsedMs'), 'teams': len(teams),
             'teamResults': ordered}
+
+
+def telemetry_of_answer(answer):
+    """Expose reported phases and work counters without inferring uninstrumented sub-phases."""
+    telemetry = ((answer or {}).get('result') or {}).get('telemetry') or {}
+    environment = telemetry.get('environment') or {}
+    bounds = environment.get('bounds') or {}
+    phases = telemetry.get('phases') or []
+    phase_ms = {}
+    for phase in phases:
+        if phase.get('name') is not None and phase.get('wallMs') is not None:
+            name = phase['name']
+            phase_ms[name] = phase_ms.get(name, 0) + phase['wallMs']
+    return {'format': telemetry.get('format'), 'environment': environment, 'phases': phases, 'phaseMs': phase_ms,
+            'bounds': bounds, 'boundsFallback': bounds.get('fallback'), 'timings': telemetry.get('time') or {},
+            'counters': {key: value for key, value in telemetry.items()
+                         if key not in ('format', 'environment', 'phases', 'time')}}
 
 
 def same_quality_and_proof(a, b):
@@ -234,26 +294,28 @@ def run(args):
                               'seedTreatment': seed_path is not None, 'proposalOverhead': overhead,
                               'wallMs': wall_ms + proposal_ms, 'processWallMs': wall_ms, 'setupMs': ready.get('setupMs'),
                               'searchMs': done.get('elapsedMs'), 'returnCode': process.returncode, 'answer': str(answer_path),
-                              'summary': summary_of_answer(answer, goal_kind) if answer else None, 'events': events,
+                              'summary': summary_of_answer(answer, goal_kind) if answer else None,
+                              'telemetry': telemetry_of_answer(answer), 'events': events,
                               'error': process.stderr[-4000:] if process.returncode else None}
                     sample['initializationAndTransportMs'] = max(0, wall_ms - done.get('elapsedMs', 0)) if done else None
                 except subprocess.TimeoutExpired as exc:
                     sample = {'case': case['id'], 'engine': label, 'repeat': repeat, **input_identities(hashes, seed_hash),
-                              'inputHashes': {**hashes, 'seed': seed_hash}, 'seedTreatment': seed_path is not None,
-                              'summary': None, 'events': [], 'error': f'external process timeout ({exc.timeout}s)', 'wallMs': args.timeout_seconds * 1000,
+                              'inputHashes': {**hashes, 'case': sha(case_path), 'seed': seed_hash}, 'seedTreatment': seed_path is not None,
+                              'proposalOverhead': overhead, 'telemetry': telemetry_of_answer(None),
+                              'summary': None, 'events': [], 'error': f'external process timeout ({exc.timeout}s)',
+                              'wallMs': args.timeout_seconds * 1000 + proposal_ms,
+                              'processWallMs': args.timeout_seconds * 1000, 'answer': str(answer_path),
                               'returnCode': None}
                 samples.append(sample)
-                dump(str(prefix) + '.sample.json', sample)
                 print(json.dumps({'case': case['id'], 'engine': label, 'wallMs': sample['wallMs'], 'summary': sample['summary'], 'error': sample.get('error')}), flush=True)
     for sample in samples:
-        peers = [s for s in samples if s['domainIdentity'] == sample['domainIdentity'] and s['summary'] and exact_fraction(s['summary']) is not None]
-        target = max((exact_fraction(s['summary']) for s in peers), default=None)
-        target_doc = {'numerator': str(target.numerator), 'denominator': str(target.denominator)} if target is not None else None
+        peers = [s for s in samples if s['domainIdentity'] == sample['domainIdentity']]
+        target_doc = quality_target(peers)
         sample['qualityTarget'] = target_doc
-        sample['qualityTargetOrigin'] = 'best exact incumbent observed across these runs; not an oracle unless independently proven'
-        extra = sample.get('initializationAndTransportMs') or 0
-        extra += sample.get('proposalOverhead', {}).get('totalProposalMs', 0)
-        sample.update(quality_times(sample['events'], target_doc, extra))
+        sample['qualityTargetOrigin'] = 'best exact top1 observed across these runs; not an oracle unless independently proven'
+        sample.update(timing_of_sample(sample, target_doc))
+        prefix = out / f'{sample["case"]}.{sample["engine"]}.{sample["repeat"]}'
+        dump(str(prefix) + '.sample.json', sample)
     groups = []
     for case_name in dict.fromkeys(s['case'] for s in samples):
         for engine in engines:
@@ -274,16 +336,38 @@ def run(args):
 def compare(args):
     a, b = read(args.baseline), read(args.candidate)
     check_comparison(a, b, args.allow_seed_treatment)
-    for sample in (a, b):
-        if sample.get('answer'):
-            sample['summary'] = summary_of_answer(read(sample['answer']), (sample.get('summary') or {}).get('goalKind'))
+    for path, sample in ((args.baseline, a), (args.candidate, b)):
+        if sample.get('answer') and sample.get('returnCode') in (None, 0) and not sample.get('error'):
+            answer_path = Path(sample['answer'])
+            if not answer_path.is_absolute():
+                answer_path = Path(path).resolve().parent / answer_path
+            answer = read(answer_path)
+            sample['summary'] = summary_of_answer(answer, (sample.get('summary') or {}).get('goalKind'))
+            sample['telemetry'] = telemetry_of_answer(answer)
     sa, sb = a.get('summary') or {}, b.get('summary') or {}
+    target = quality_target((a, b))
+    ta, tb = timing_of_sample(a, target), timing_of_sample(b, target)
+    equal = same_quality_and_proof(sa, sb)
+    def speedup(key):
+        before, after = ta[key], tb[key]
+        return before / after if before is not None and after is not None and after > 0 else None
+    proof_comparable = (equal and sa.get('proven') is True and sb.get('proven') is True
+                        and ta['timeToEqualQualityMs'] is not None and tb['timeToEqualQualityMs'] is not None)
     result = {'inputIdentityEqual': a['inputIdentity'] == b['inputIdentity'], 'domainIdentityEqual': a['domainIdentity'] == b['domainIdentity'],
               'explicitSeedTreatment': args.allow_seed_treatment, 'scoreEqual': exact_fraction(sa) == exact_fraction(sb) and exact_fraction(sa) is not None,
               'baseline': sa, 'candidate': sb,
               'wallSpeedup': a['wallMs'] / b['wallMs'] if b['wallMs'] else None,
-              'top1QualityAndProofEqual': exact_fraction(sa) == exact_fraction(sb) and bool(sa.get('proven')) == bool(sb.get('proven')) and exact_fraction(sa) is not None,
-              'sameQualityAndProof': same_quality_and_proof(sa, sb)}
+              'top1QualityAndProofEqual': sa.get('status') == sb.get('status') == 'ok' and exact_fraction(sa) == exact_fraction(sb) and bool(sa.get('proven')) == bool(sb.get('proven')) and exact_fraction(sa) is not None,
+              'sameQualityAndProof': equal,
+              'top1IntervalEqual': None if sa.get('interval') is None and sb.get('interval') is None
+              else sa.get('interval') == sb.get('interval'),
+              'qualityTarget': target,
+              'qualityTargetOrigin': 'best exact top1 observed in this pair, including progress; not an oracle unless independently proven',
+              'baselineTiming': ta, 'candidateTiming': tb,
+              'equalQualitySpeedup': speedup('timeToEqualQualityMs'),
+              'proofSpeedup': speedup('timeToProofMs') if proof_comparable else None,
+              'baselineTelemetry': a.get('telemetry'), 'candidateTelemetry': b.get('telemetry'),
+              'timingSemantics': 'wallSpeedup is raw wall time. equalQualitySpeedup uses one exact top1 threshold and observation upper bounds, including process and proposal overhead. proofSpeedup additionally requires identical ordered TopK and proven final results. Equal intervals do not establish exact equality. top1IntervalEqual is null when neither side reports an interval.'}
     if args.out:
         dump(args.out, result)
     print(json.dumps(result))

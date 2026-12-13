@@ -64,11 +64,7 @@ fn fixture() -> Synth {
         "MasterChallengeMusic",
         json!([{"_id":CHALLENGE,"_eventId":EVENT,"_liveMusicId":10,"_musicType":1}]),
     );
-    replace_table(
-        &mut synth,
-        "MasterArenaLeagueRegulation",
-        json!([{"_id":ARENA,"_leagueId":1,"_liveMusicType":1}]),
-    );
+    replace_table(&mut synth, "MasterArenaLeagueRegulation", json!([{"_id":ARENA,"_leagueId":1,"_liveMusicType":1}]));
     replace_table(
         &mut synth,
         "MasterEvent",

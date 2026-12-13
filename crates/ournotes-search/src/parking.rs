@@ -54,6 +54,7 @@ pub struct ParkingQuery {
     pub multiplayer: Option<MultiplayerScorePolicy>,
     pub skip_score_rank: Option<i64>,
     pub extra_event_point: i32,
+    pub gekisou_ranking: Option<i32>,
 }
 
 /// Computes the deck's 10000-scale event bonus (`EVENT_POINT`, `EVENT_ITEM`, or `PARAMETER_ALL`) for `event_id`.
@@ -108,9 +109,8 @@ fn build_plays(master: &Master, q: &ParkingQuery, consumptions: &[i64]) -> Vec<P
             music_score_event_point(master, ev.live_event_point_group, rank).unwrap_or(0)
         }
     };
-    let base_cp = |rank: i64| -> i64 {
-        if q.is_challenge { 0 } else { music_score_challenge_point(master, rank).unwrap_or(0) }
-    };
+    let base_cp =
+        |rank: i64| -> i64 { if q.is_challenge { 0 } else { music_score_challenge_point(master, rank).unwrap_or(0) } };
 
     if q.is_skip {
         let Ok(resolved) = resolve_skip_score_rank(master, q.skip_score_rank) else {
@@ -175,6 +175,19 @@ fn build_plays(master: &Master, q: &ParkingQuery, consumptions: &[i64]) -> Vec<P
     let mut out = Vec::new();
     for &cost in consumptions {
         let Some(rate) = rate_for(cost) else { continue };
+        let ranking_point = if !q.is_challenge {
+            match q.gekisou_ranking {
+                Some(ranking) => {
+                    match event::gekisou_ranking_event_point(master, q.event_id, ranking, q.bonus_10000, rate as i32) {
+                        Ok(points) => points,
+                        Err(_) => continue,
+                    }
+                }
+                None => 0,
+            }
+        } else {
+            0
+        };
         for (idx, &(rank, required)) in sorted.iter().enumerate() {
             let next_req = sorted[idx + 1..].iter().map(|&(_, r)| r).min().unwrap_or(i64::from(i32::MAX) + 1);
             let min_s = floor_score.max(required);
@@ -182,7 +195,7 @@ fn build_plays(master: &Master, q: &ParkingQuery, consumptions: &[i64]) -> Vec<P
             if min_s > max_s {
                 continue;
             }
-            let extra = if q.is_challenge { 0 } else { q.extra_event_point };
+            let extra = if q.is_challenge { 0 } else { q.extra_event_point.wrapping_add(ranking_point) };
             let points = apply_event_bonus(base_pt(rank), q.bonus_10000, rate, extra);
             if points > 0 {
                 out.push(ParkingPlay {

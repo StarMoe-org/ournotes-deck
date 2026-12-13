@@ -16,7 +16,7 @@ pub fn evaluate_built(
     members: [i64; 5],
     snaps: [Option<i64>; 5],
 ) -> Result<RecommendationOutcome, Error> {
-    crate::search::dispatch::execute(built, Some((members, snaps)), Instant::now(), 0.0, None)
+    crate::search::dispatch::execute(built, Some((members, snaps)), None, None)
 }
 
 /// Evaluate exactly these physical slots and paired Snaps through the same
@@ -35,8 +35,7 @@ pub fn evaluate_fixed(
     request.strategy = Strategy::Exhaustive;
     let start = Instant::now();
     let built = crate::handler::build_card_pool(data, roster, &request)?;
-    let build_ms = start.elapsed().as_secs_f64() * 1000.0;
-    crate::search::dispatch::execute(&built, Some((members, snaps)), start, build_ms, None)
+    crate::search::dispatch::execute(&built, Some((members, snaps)), Some(start), None)
 }
 
 /// Explicit scenario identity for each chart; special-mode IDs are never

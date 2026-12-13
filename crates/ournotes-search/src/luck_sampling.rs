@@ -16,15 +16,14 @@ use crate::recommendation::multi_song::{canonical_layout_from_ids, enumerate_sma
 use crate::recommendation::parse::Parsed;
 use crate::recommendation::results::memory;
 use crate::recommendation::{
-    AnswerResult, BestOrder, ContinuationTeam, Layout, ORDERS, OptimalityReport, OrderPoint, Orders, Pair,
-    PayoffValue, RewardSamplingReport, Team, TeamLevel, TeamValue, filter_valid_seeds, order_index, order_of_index,
+    AnswerResult, BestOrder, ContinuationTeam, Layout, ORDERS, OptimalityReport, OrderPoint, Orders, Pair, PayoffValue,
+    RewardSamplingReport, Team, TeamLevel, TeamValue, filter_valid_seeds, order_index, order_of_index,
 };
 use crate::search::expectation::{self, PhysicalDeck};
 use crate::search::reward::payoff_of;
 use crate::search::uniform;
 use crate::types::{
-    Aggregation, Execution, FractionInterval, MAX_K, MaximumModel, Metric, PlayPolicy,
-    RecommendationRequest, Strategy,
+    Aggregation, Execution, FractionInterval, MAX_K, MaximumModel, Metric, PlayPolicy, RecommendationRequest, Strategy,
 };
 use ournotes_sim::Error;
 use ournotes_sim::cards::Roster;
@@ -125,10 +124,9 @@ fn eval_deck_sampled(
         Metric::Combined { levels } => Some(levels),
         _ => None,
     };
-    let mut order_level_sums: Option<Vec<Vec<f64>>> =
-        combined_levels.map(|ls| vec![vec![0.0; ls.len()]; ORDERS]);
-    let mut order_term_sums: Option<Vec<Vec<Vec<f64>>>> = combined_levels
-        .map(|ls| vec![ls.iter().map(|l| vec![0.0; l.terms.len()]).collect(); ORDERS]);
+    let mut order_level_sums: Option<Vec<Vec<f64>>> = combined_levels.map(|ls| vec![vec![0.0; ls.len()]; ORDERS]);
+    let mut order_term_sums: Option<Vec<Vec<Vec<f64>>>> =
+        combined_levels.map(|ls| vec![ls.iter().map(|l| vec![0.0; l.terms.len()]).collect(); ORDERS]);
 
     for &order in &all_orders {
         let ord_idx = order_index(&order);
@@ -194,14 +192,9 @@ fn eval_deck_sampled(
         if aggregation == Aggregation::Maximum {
             let best_s = order_scores_f64[best_order_idx];
             let best_p = order_payoffs_f64[best_order_idx];
-            let lm = order_level_sums
-                .as_ref()
-                .map(|ls| ls[best_order_idx].iter().map(|&v| v / r as f64).collect());
+            let lm = order_level_sums.as_ref().map(|ls| ls[best_order_idx].iter().map(|&v| v / r as f64).collect());
             let tm = order_term_sums.as_ref().map(|ts| {
-                ts[best_order_idx]
-                    .iter()
-                    .map(|row| row.iter().map(|&v| Some(v / r as f64)).collect())
-                    .collect()
+                ts[best_order_idx].iter().map(|row| row.iter().map(|&v| Some(v / r as f64)).collect()).collect()
             });
             (best_s, best_p, best_p, best_p, lm, tm)
         } else {
@@ -212,9 +205,7 @@ fn eval_deck_sampled(
             let hi = seed_means.iter().copied().fold(mean_p, f64::max);
             let lm = order_level_sums.as_ref().map(|ls| {
                 let n_lvls = ls[0].len();
-                (0..n_lvls)
-                    .map(|li| ls.iter().map(|row| row[li]).sum::<f64>() / (ORDERS * r) as f64)
-                    .collect()
+                (0..n_lvls).map(|li| ls.iter().map(|row| row[li]).sum::<f64>() / (ORDERS * r) as f64).collect()
             });
             let tm = order_term_sums.as_ref().map(|ts| {
                 let n_lvls = ts[0].len();
@@ -263,7 +254,10 @@ fn sampled_to_team(
     let orders = Orders {
         count: ORDERS,
         min: OrderPoint { score: eval.order_scores[by_score[0]], order: members_of(by_score[0]) },
-        median: OrderPoint { score: eval.order_scores[by_score[ORDERS / 2 - 1]], order: members_of(by_score[ORDERS / 2 - 1]) },
+        median: OrderPoint {
+            score: eval.order_scores[by_score[ORDERS / 2 - 1]],
+            order: members_of(by_score[ORDERS / 2 - 1]),
+        },
         max: OrderPoint { score: eval.order_scores[max_idx], order: members_of(max_idx) },
         best: BestOrder {
             score: eval.order_scores[eval.best_order_idx],
@@ -281,11 +275,7 @@ fn sampled_to_team(
     let payoff = if score_metric {
         None
     } else {
-        let primary_val = eval
-            .level_means
-            .as_ref()
-            .and_then(|ls| ls.first().copied())
-            .unwrap_or(eval.primary_payoff);
+        let primary_val = eval.level_means.as_ref().and_then(|ls| ls.first().copied()).unwrap_or(eval.primary_payoff);
         Some(PayoffValue {
             score: primary_val,
             exact: None,
@@ -333,12 +323,7 @@ fn sampled_to_team(
         leader: eval.key.0,
         others: eval.key.1,
         power: eval.power,
-        value: Some(TeamValue {
-            score: eval.mean_score.floor() as i64,
-            exact: None,
-            interval: None,
-            payoff,
-        }),
+        value: Some(TeamValue { score: eval.mean_score.floor() as i64, exact: None, interval: None, payoff }),
         bonus_percent,
         orders: Some(orders),
         best_order,
@@ -494,11 +479,8 @@ pub(crate) fn run_sampled(
                 && let Execution::Live { score_id, gekisou, .. } = &parsed.search.execution
             {
                 let mut tb_req = parsed.search.clone();
-                tb_req.execution = Execution::Live {
-                    score_id: *score_id,
-                    gekisou: *gekisou,
-                    play: PlayPolicy::TheoreticalBest,
-                };
+                tb_req.execution =
+                    Execution::Live { score_id: *score_id, gekisou: *gekisou, play: PlayPolicy::TheoreticalBest };
                 tb_req.k = parsed.k.clamp(8, MAX_K);
                 tb_req.limits.time_limit_ms = Some(total_limit_ms.map(|m| (m / 4).max(50)).unwrap_or(200));
                 if let Ok(out) = crate::engine::recommend_hooked(data, roster, &tb_req, None) {
@@ -576,20 +558,11 @@ pub(crate) fn run_sampled(
         }
     }
 
-    let final_teams: Vec<Team> = top
-        .iter()
-        .enumerate()
-        .map(|(i, e)| sampled_to_team(e, i + 1, parsed, data, roster, built))
-        .collect();
-    let lower_bound = final_teams.first().and_then(|t| {
-        t.value.as_ref().map(|v| {
-            if let Some(p) = &v.payoff {
-                json!(p.score)
-            } else {
-                json!(v.score)
-            }
-        })
-    });
+    let final_teams: Vec<Team> =
+        top.iter().enumerate().map(|(i, e)| sampled_to_team(e, i + 1, parsed, data, roster, built)).collect();
+    let lower_bound = final_teams
+        .first()
+        .and_then(|t| t.value.as_ref().map(|v| if let Some(p) = &v.payoff { json!(p.score) } else { json!(v.score) }));
     let mut account = scope.clone();
     account["goal"] = json!(parsed.kind.name());
     Ok(AnswerResult {

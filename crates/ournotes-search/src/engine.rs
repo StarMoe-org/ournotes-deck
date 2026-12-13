@@ -58,7 +58,7 @@ pub(crate) fn recommend_hooked_started(
     start: Instant,
 ) -> Result<RecommendationOutcome, Error> {
     let built = crate::handler::build_card_pool(data, roster, request)?;
-    crate::search::dispatch::execute(&built, None, start, start.elapsed().as_secs_f64() * 1000.0, progress)
+    crate::search::dispatch::execute(&built, None, Some(start), progress)
 }
 
 /// JSON transport over the same typed entry point. Retain DeckData between calls.

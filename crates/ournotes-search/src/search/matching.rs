@@ -12,7 +12,28 @@ pub(crate) fn best_assignment(w: [&[i64]; 5]) -> (i64, [Option<usize>; 5]) {
     if ns == 0 {
         return (0, [None; 5]);
     }
-    let out = solve(ns, |i, j| if j < ns { Some(w[i][j]) } else { Some(0) });
+    // Only four other slots can occupy a row's preferred columns. One of its five best columns is therefore
+    // free, so replacing any other column improves the value or the lexicographic tie. Their union preserves
+    // the unique optimum while bounding the Hungarian problem to 25 real columns.
+    let out = if ns <= 5 {
+        solve(ns, |i, j| Some(if j < ns { w[i][j] } else { 0 }))
+    } else {
+        let mut columns = Vec::with_capacity(25);
+        for row in w {
+            let mut best = [usize::MAX; 5];
+            for j in 0..ns {
+                if let Some(at) = best.iter().position(|&old| old == usize::MAX || row[j] > row[old]) {
+                    best.copy_within(at..4, at + 1);
+                    best[at] = j;
+                }
+            }
+            columns.extend(best);
+        }
+        columns.sort_unstable();
+        columns.dedup();
+        let reduced = solve(columns.len(), |i, j| Some(if j < columns.len() { w[i][columns[j]] } else { 0 }));
+        reduced.map(|j| j.map(|j| columns[j]))
+    };
     let total = (0..5).map(|i| out[i].map_or(0, |j| w[i][j])).sum();
     (total, out)
 }
@@ -298,6 +319,31 @@ fn solve(ns: usize, term: impl Fn(usize, usize) -> Option<i64>) -> [Option<usize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sparse_assignment_matches_full_hungarian_with_wide_ties_and_negative_edges() {
+        for columns in [0, 1, 4, 5, 6, 16, 92] {
+            for seed in 0..24 {
+                let weights: [Vec<i64>; 5] = std::array::from_fn(|slot| {
+                    (0..columns)
+                        .map(|snap| match seed % 4 {
+                            0 => 0,
+                            1 => (snap % 7) as i64 - 3,
+                            2 => ((slot * 17 + snap * 11 + seed) % 31) as i64 - 12,
+                            _ => (((slot + 1) * (snap + seed) % 19) as i64 - 9) * 1_000_000_000,
+                        })
+                        .collect()
+                });
+                let expected = solve(columns, |slot, snap| Some(if snap < columns { weights[slot][snap] } else { 0 }));
+                let actual = best_assignment(weights.each_ref().map(Vec::as_slice));
+                assert_eq!(actual.1, expected, "columns={columns}, seed={seed}");
+                assert_eq!(
+                    actual.0,
+                    (0..5).map(|slot| expected[slot].map_or(0, |snap| weights[slot][snap])).sum::<i64>()
+                );
+            }
+        }
+    }
 
     fn brute(w: [&[i64]; 5]) -> (i64, [Option<usize>; 5]) {
         let ns = w[0].len();

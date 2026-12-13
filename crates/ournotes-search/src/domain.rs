@@ -46,9 +46,11 @@ fn triggers_at_combo_opening(master: &Master, group: i64) -> bool {
                 7010 | 7020 => {
                     cond.condition_target_ids.is_empty()
                         || cond.condition_target_ids.iter().any(|&tid| {
-                            master
-                                .skill_target(tid)
-                                .is_some_and(|t| t.gekisou_mission_type == 0 || t.gekisou_mission_type == 1 || t.gekisou_mission_type == 4)
+                            master.skill_target(tid).is_some_and(|t| {
+                                t.gekisou_mission_type == 0
+                                    || t.gekisou_mission_type == 1
+                                    || t.gekisou_mission_type == 4
+                            })
                         })
                 }
                 _ => false,
@@ -85,9 +87,33 @@ pub struct CandidateDomain {
     member_combo_bonus: Vec<i64>,
     leader: Option<usize>,
     allowed_members: Vec<bool>,
+    mission_stage: Option<ournotes_sim::master::MissionLiveStageRow>,
     feasible: bool,
 }
 impl CandidateDomain {
+    /// Intersect the declared constraints with native scenario formation rules without selecting a representative
+    /// card for a required character: all its allowed cards remain separate legal choices.
+    pub(crate) fn for_request(pool: &Pool, request: &crate::search::SearchRequest) -> Result<Self, Error> {
+        let mut domain = Self::build(pool, &request.constraints)?;
+        if let Some(ournotes_sim::scenario::Scenario::MissionStage(id)) =
+            request.objective.context().map(|context| context.scenario)
+        {
+            let stage = pool
+                .master
+                .mission_live_stage(id)
+                .ok_or_else(|| Error::Master(format!("unknown mission live stage {id}")))?;
+            if !stage.card_types.is_empty() {
+                domain.members.retain(|&m| stage.card_types.contains(&pool.members[m].card_type));
+                for (m, allowed) in domain.allowed_members.iter_mut().enumerate() {
+                    *allowed &= stage.card_types.contains(&pool.members[m].card_type);
+                }
+            }
+            domain.mission_stage = Some(stage.clone());
+            domain.feasible = domain.compute_feasible(pool);
+        }
+        Ok(domain)
+    }
+
     pub(crate) fn build(pool: &Pool, constraints: &Constraints) -> Result<Self, Error> {
         let (allowed, snaps) = crate::search::resolve_allowed(pool, constraints)?;
         let mut members: Vec<_> = (0..pool.members.len()).filter(|&i| allowed.members[i]).collect();
@@ -100,9 +126,7 @@ impl CandidateDomain {
         }
         let mut required_snaps = Vec::new();
         for &sid in &constraints.include_snaps {
-            let si = pool
-                .snap_index(sid)
-                .ok_or_else(|| Error::Input(format!("snap {sid} is not in the roster")))?;
+            let si = pool.snap_index(sid).ok_or_else(|| Error::Input(format!("snap {sid} is not in the roster")))?;
             if constraints.no_snaps {
                 return Err(Error::Input(format!("snap {sid} cannot be required when noSnaps is true")));
             }
@@ -122,9 +146,8 @@ impl CandidateDomain {
             let si_opt = match sid_opt {
                 None => None,
                 Some(sid) => {
-                    let si = pool
-                        .snap_index(sid)
-                        .ok_or_else(|| Error::Input(format!("snap {sid} is not in the roster")))?;
+                    let si =
+                        pool.snap_index(sid).ok_or_else(|| Error::Input(format!("snap {sid} is not in the roster")))?;
                     if constraints.no_snaps {
                         return Err(Error::Input(format!("binding snap {sid} conflicts with noSnaps")));
                     }
@@ -182,6 +205,7 @@ impl CandidateDomain {
             member_combo_bonus,
             leader: allowed.leader,
             allowed_members: allowed.members,
+            mission_stage: None,
             feasible: true,
         };
         domain.feasible = domain.compute_feasible(pool);
@@ -212,6 +236,12 @@ impl CandidateDomain {
         let avail_chars: HashSet<i64> = self.members.iter().map(|&i| pool.members[i].character_id).collect();
         if avail_chars.len() < 5 {
             return false;
+        }
+        if let Some(stage) = &self.mission_stage {
+            let required_chars: HashSet<_> = stage.character_ids.iter().copied().collect();
+            if required_chars.iter().any(|c| !avail_chars.contains(c)) || req_chars.union(&required_chars).count() > 5 {
+                return false;
+            }
         }
         if self.min_mission_members != [0, 0, 0] {
             let mut per_mission: [HashSet<i64>; 3] = Default::default();
@@ -307,7 +337,7 @@ impl CandidateDomain {
         !self.required_snaps.is_empty() || !self.bindings.is_empty()
     }
     pub fn has_member_constraints(&self) -> bool {
-        self.min_mission_members != [0, 0, 0] || self.min_combo_bonus.is_some()
+        self.mission_stage.is_some() || self.min_mission_members != [0, 0, 0] || self.min_combo_bonus.is_some()
     }
     pub fn bound_snap_of(&self, member: usize) -> Option<Option<usize>> {
         self.bindings.binary_search_by_key(&member, |&(m, _)| m).ok().map(|idx| self.bindings[idx].1)
@@ -336,7 +366,28 @@ impl CandidateDomain {
         let missing = self.required_snaps.iter().filter(|&&rs| !placed_snaps.contains(&Some(rs))).count();
         missing <= remaining_slots
     }
-    pub fn can_complete_members(&self, pool: &Pool, placed: &[usize], remaining_slots: usize, available: &[usize]) -> bool {
+    pub fn can_complete_members(
+        &self,
+        pool: &Pool,
+        placed: &[usize],
+        remaining_slots: usize,
+        available: &[usize],
+    ) -> bool {
+        if let Some(stage) = &self.mission_stage {
+            let missing: HashSet<_> = stage
+                .character_ids
+                .iter()
+                .copied()
+                .filter(|&c| !placed.iter().any(|&m| pool.members[m].character_id == c))
+                .collect();
+            if missing.len() > remaining_slots
+                || missing
+                    .iter()
+                    .any(|&c| !available.iter().any(|&m| self.allowed_members[m] && pool.members[m].character_id == c))
+            {
+                return false;
+            }
+        }
         if self.min_mission_members != [0, 0, 0] {
             let mut have = [0usize; 3];
             for &m in placed {
@@ -379,6 +430,11 @@ impl CandidateDomain {
         true
     }
     pub fn check_members_complete(&self, pool: &Pool, members: &[usize; 5]) -> bool {
+        if let Some(stage) = &self.mission_stage
+            && ournotes_sim::scenario::validate_mission_live_deck(stage, &members.map(|m| &pool.members[m])).is_err()
+        {
+            return false;
+        }
         if self.min_mission_members != [0, 0, 0] {
             let mut counts = [0usize; 3];
             for &m in members {

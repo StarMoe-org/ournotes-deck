@@ -328,10 +328,43 @@ impl IdleTriggerPlan {
     }
 }
 
+/// Native phases containing effects. Other phase values keep the general update path.
+/// Effect phases are immutable after construction; the diagnostic idle-plan switch also disables this gate.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct EffectPhases(u8);
+
+impl EffectPhases {
+    const ALL: Self = Self(3);
+
+    pub(super) fn compile(phases: impl Iterator<Item = i64>) -> Self {
+        #[cfg(any(test, feature = "search-diagnostics"))]
+        if !super::idle_plan::enabled() {
+            return Self::ALL;
+        }
+        Self(phases.fold(0, |mask, phase| {
+            mask | match phase {
+                1 => 1,
+                2 => 2,
+                _ => 0,
+            }
+        }))
+    }
+
+    #[inline]
+    pub(super) fn observes(self, phase: i64) -> bool {
+        match phase {
+            1 => self.0 & 1 != 0,
+            2 => self.0 & 2 != 0,
+            _ => true,
+        }
+    }
+}
+
 /// The updater of one condition skill.
 #[derive(Clone, Debug)]
 pub(crate) struct ConditionSkillUpdater {
     effects: Vec<CondEffect>,
+    phases: EffectPhases,
     sorted: Vec<usize>,
     pub updaters: Vec<EffectUpdater>,
     stacks: Vec<Vec<usize>>,
@@ -409,8 +442,15 @@ impl ConditionSkillUpdater {
             }
         }
         let n = effects.len();
+        // Keep the general path's error for an unsupported trigger type, even in a phase with no updater.
+        let phases = if effects.iter().all(|effect| matches!(effect.trigger_type, ONE_SHOT | SUSTAINED)) {
+            EffectPhases::compile(effects.iter().map(|effect| effect.phase))
+        } else {
+            EffectPhases::ALL
+        };
         Ok(ConditionSkillUpdater {
             effects,
+            phases,
             sorted,
             updaters,
             stacks,
@@ -589,6 +629,9 @@ impl ConditionSkillUpdater {
         updated: &mut Vec<usize>,
     ) -> Result<(), Error> {
         updated.clear();
+        if self.trigger_checked && !self.phases.observes(phase) {
+            return Ok(());
+        }
         // Keep active instances on the original path, including EndFrame -> Stay
         // recycling and instances of another phase. On an idle frame these admitted
         // triggers are pure false, so no condition, release, cumulative or applier is
@@ -606,7 +649,11 @@ impl ConditionSkillUpdater {
                         return Err(e);
                     }
                 };
-            self.cache.fill(open.then_some(TriggerResult { is_trigger: false, time_ms: inp.time_ms, end_time_ms: None }));
+            self.cache.fill(open.then_some(TriggerResult {
+                is_trigger: false,
+                time_ms: inp.time_ms,
+                end_time_ms: None,
+            }));
             self.idle_frame = true;
         } else if !self.trigger_checked && self.executing.is_empty() {
             let closed = inp.is_live_finished
@@ -643,15 +690,18 @@ impl ConditionSkillUpdater {
         ctx: &mut CheckCtx,
         updated: &mut Vec<usize>,
     ) -> Result<(), Error> {
+        let observes_phase = self.phases.observes(phase);
         let mut done = Vec::new();
-        for i in 0..self.executing.len() {
-            let u = self.executing[i];
-            if phase < 1 || self.updaters[u].phase == phase {
-                self.update_one(u, inp, NO_TRIGGER, false, ctx)?;
-                if self.updaters[u].state.state == STAY {
-                    done.push(u);
-                } else {
-                    updated.push(u);
+        if observes_phase {
+            for i in 0..self.executing.len() {
+                let u = self.executing[i];
+                if phase < 1 || self.updaters[u].phase == phase {
+                    self.update_one(u, inp, NO_TRIGGER, false, ctx)?;
+                    if self.updaters[u].state.state == STAY {
+                        done.push(u);
+                    } else {
+                        updated.push(u);
+                    }
                 }
             }
         }
@@ -683,6 +733,11 @@ impl ConditionSkillUpdater {
                 };
                 self.cache[e] = Some(tr);
             }
+        }
+        // Trigger/reset checks are phase-independent and must run on the first call. With no effect in
+        // this phase, neither active instances nor sustained/one-shot rows can update or be listed.
+        if !observes_phase {
+            return Ok(());
         }
         for si in 0..self.sorted.len() {
             let e = self.sorted[si];
@@ -720,7 +775,13 @@ impl ConditionSkillUpdater {
             }
             let (limited, eid) = (ef.execute_limit > 0, ef.effect_id);
             let u = self.stacks[e].pop().expect("non-empty stack");
-            self.update_one(u, inp, TriggerResult { is_trigger: true, time_ms: tr.time_ms, end_time_ms: None }, false, ctx)?;
+            self.update_one(
+                u,
+                inp,
+                TriggerResult { is_trigger: true, time_ms: tr.time_ms, end_time_ms: None },
+                false,
+                ctx,
+            )?;
             self.executing.push(u);
             updated.push(u);
             if limited {
@@ -896,7 +957,8 @@ pub(crate) struct FrameSleep(u64);
 
 impl FrameSleep {
     /// Whether the loop skips skill `index` in `phase`: in the first phase when it sleeps through the frame
-    /// ([`ConditionSkillUpdater::sleeps`]), in a later phase when it did or went to sleep in an earlier one.
+    /// ([`ConditionSkillUpdater::sleeps`]), in a later phase when it did or went to sleep in an earlier one,
+    /// or when its triggers are already checked and it has no effect in this phase.
     #[inline]
     pub(crate) fn skip(
         &mut self,
@@ -915,7 +977,7 @@ impl FrameSleep {
             }
             sleeps
         } else {
-            self.0 & bit != 0 || updater.asleep()
+            self.0 & bit != 0 || updater.asleep() || (updater.trigger_checked && !updater.phases.observes(phase))
         }
     }
 }

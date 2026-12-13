@@ -56,6 +56,7 @@ impl SearchContext {
 /// Its lifetime prevents the source dataset changing under a running search.
 pub struct BuiltProblem<'m> {
     pub(crate) pool: Pool<'m>,
+    pub(crate) pool_build_ms: f64,
     pub(crate) context: SearchContext,
 }
 impl<'m> BuiltProblem<'m> {
@@ -80,6 +81,7 @@ pub(crate) struct ExecutionPlan {
     /// When the bound compile began, and its duration (zero without branch-and-bound).
     pub(crate) bound_compile_started: crate::clock::Instant,
     pub(crate) bound_compile_ms: f64,
+    pub(crate) snap_live_ms: Option<f64>,
     pub(crate) bound_fallback: Option<String>,
     /// Why a played solo Live's payoff steps have no deck payoff ranking.
     pub(crate) deck_payoff_refusal: Option<String>,
@@ -112,12 +114,43 @@ pub(crate) fn compile_execution(
     {
         return Err(Error::Input("simulation/network inputs apply only to played live".into()));
     }
-    let domain = CandidateDomain::build(pool, &request.constraints)?;
-    let folded = crate::search::levels::fold(metric, |term| {
-        crate::search::joint::term_cap(pool, request, &domain, term, event_input)
-    })?;
+    let domain = CandidateDomain::for_request(pool, request)?;
+    let signed_ranking_levels = metric.levels().is_some_and(|levels| {
+        levels
+            .iter()
+            .skip(1)
+            .flat_map(|level| &level.terms)
+            .any(|term| crate::search::caps::ranking_floor(&term.metric, event_input) < 0)
+    });
+    if signed_ranking_levels
+        && crate::search::physical::certified_engine::lottery_mode(pool, request, &domain)?
+            == crate::search::physical::certified_engine::LotteryMode::Certified
+    {
+        return Err(Error::Unsupported(
+            "signed ranking rewards in later combined levels are not supported with certified LUCK lotteries".into(),
+        ));
+    }
+    let cap = |term: &Metric| crate::search::joint::term_cap(pool, request, &domain, term, event_input);
+    let folded = if signed_ranking_levels {
+        let outcomes = if aggregation == Aggregation::Expected
+            && matches!(request.objective.inner(), Objective::LiveScore { .. })
+        {
+            crate::search::uniform::ORDERS
+        } else {
+            1
+        };
+        crate::search::levels::fold_with_offsets(
+            metric,
+            cap,
+            |term| crate::search::caps::ranking_floor(term, event_input),
+            outcomes,
+        )?
+    } else {
+        crate::search::levels::fold(metric, cap)?
+    };
     let metric = folded.as_ref().unwrap_or(metric);
     let started = crate::clock::Instant::now();
+    let mut snap_live_ms = None;
     let mut deck_payoff = None;
     let mut deck_payoff_refusal = None;
     let mut team_power = None;
@@ -164,14 +197,14 @@ pub(crate) fn compile_execution(
             Err(reason) => (None, Some(reason.to_string())),
         }
     } else if matches!(strategy, Strategy::BranchAndBound) {
-        match crate::search::joint::JointBounds::compile(
+        match crate::search::joint::JointBounds::compile_for_request(
             pool,
             request,
             &domain,
             metric,
             event_input,
             simulation,
-            crate::search::budget::SearchBudget::unlimited(),
+            &mut snap_live_ms,
         ) {
             Ok(bound) => {
                 // A played Live whose payoff steps with the local score is first ranked by deck under its score cap:
@@ -214,6 +247,7 @@ pub(crate) fn compile_execution(
         metric: folded,
         bound_compile_started: started,
         bound_compile_ms,
+        snap_live_ms,
         bound_fallback,
         deck_payoff_refusal,
         domain,
@@ -257,6 +291,7 @@ pub fn build_card_pool<'m>(
     if let Some(context) = &mut context {
         context.rank_confirmations = r.network_confirmations.clone();
     }
+    let pool_started = crate::clock::Instant::now();
     let pool = match &context {
         Some(c) => c.pool(&data.master, roster)?,
         None => {
@@ -265,6 +300,7 @@ pub fn build_card_pool<'m>(
             Pool::new(&data.master, &frozen)?
         }
     };
+    let pool_build_ms = pool_started.elapsed().as_secs_f64() * 1000.0;
     let objective = match &r.execution {
         Execution::Power { music_id, event_parameter } => {
             if context.is_some() && *event_parameter {
@@ -351,5 +387,5 @@ pub fn build_card_pool<'m>(
         plan,
         data: crate::search::telemetry::DataIdentity::of(data),
     };
-    Ok(BuiltProblem { pool, context })
+    Ok(BuiltProblem { pool, pool_build_ms, context })
 }

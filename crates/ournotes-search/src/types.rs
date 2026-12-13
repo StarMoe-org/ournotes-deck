@@ -315,6 +315,10 @@ pub enum Scene {
         #[serde(rename = "musicId")]
         music_id: i64,
     },
+    MissionStage {
+        #[serde(rename = "missionLiveStageId")]
+        stage_id: i64,
+    },
     Battle {
         #[serde(rename = "musicId")]
         music_id: i64,
@@ -348,6 +352,7 @@ impl Scene {
         match *self {
             Self::Free { music_id } => Scenario::Free(music_id),
             Self::Mission { music_id } => Scenario::Mission(music_id),
+            Self::MissionStage { stage_id } => Scenario::MissionStage(stage_id),
             Self::Battle { music_id } => Scenario::Battle(music_id),
             Self::Arena { music_id, regulation_id } => Scenario::Arena { live_music_id: music_id, regulation_id },
             Self::ArenaCustom { music_id, band_id, music_type, missions } => {
@@ -394,6 +399,10 @@ pub(crate) struct LevelScale {
     pub(crate) multiplier: i128,
     /// The largest folded payoff of this level and the levels after it in one terminal result.
     pub(crate) cap: i128,
+    /// Added to a later level's own payoff to encode a signed ranking reward as a nonnegative digit.
+    pub(crate) offset: i128,
+    /// The offset over the terminal results represented by the search's expectation numerator.
+    pub(crate) sum_offset: i128,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

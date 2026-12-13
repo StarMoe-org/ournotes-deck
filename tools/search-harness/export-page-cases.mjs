@@ -24,6 +24,17 @@ const rows = name => {
   const table = data.master[name];
   return table.rows.map(row => Object.fromEntries(table.columns.map((key, i) => [key.replace(/^_/, ''), row[i]])));
 };
+const historicalArenaGoal = {
+  "kind": "arenaLive", "musicId": 100119, "arenaLeagueRegulationId": 1,
+  "difficulty": "expert", "rank": 1, "accuracy": { "greatFraction": 0, "justFraction": 1 }
+};
+// A historical protocol selector, independent of the frontend's current Auto season/schedule.
+const arenaRegulations = data.master.MasterArenaLeagueRegulation
+  ? rows('MasterArenaLeagueRegulation').filter(row => row.id === historicalArenaGoal.arenaLeagueRegulationId) : [];
+if (arenaRegulations.length > 1) throw new Error('duplicate historical Arena regulation 1');
+const arenaRegulation = arenaRegulations[0] ?? null;
+if (arenaRegulation && Object.entries({ leagueId: 1, liveMusicType: 99, gekisouMission1: 2, gekisouMission2: 2, gekisouMission3: 2 })
+  .some(([key, value]) => arenaRegulation[key] !== value)) throw new Error('historical Arena regulation 1 differs from the frozen league 1 / All / LUCK domain');
 const levels = name => {
   const result = {};
   for (const row of rows(name).sort((a, b) => a.level - b.level)) (result[String(row.group)] ??= []).push([row.level, row.exp]);
@@ -57,16 +68,19 @@ for (const name of ['small19x6', 'full89x92']) {
   }, tables);
   const account = boxAccountJson({ datasetId, server: gameSaveServer('tw') }, box, tables, { fallbackBandItems: true });
   save(`${name}.account.json`, account);
-  for (const goal of ['power', 'free', 'battle', 'mission', 'battle-m333']) {
-    const request = recommendationRequest({ ...defaultDeckGoalInput(), goal: goal === 'battle-m333' ? 'battle' : goal, musicId: 100119,
+  for (const goal of ['power', 'free', 'battle', 'mission', 'battle-m333', ...(arenaRegulation ? ['arena'] : [])]) {
+    // Reuse the page builder's envelope; only the explicit historical Arena selector bypasses Auto.
+    const built = recommendationRequest({ ...defaultDeckGoalInput(), goal: goal === 'battle-m333' || goal === 'arena' ? 'battle' : goal, musicId: 100119,
       eventParameter: false, ...(goal === 'battle-m333' ? { songRules: { musicType: 0, missions: [3,3,3] } } : {}),
       timeLimit: timeLimitMs === null ? null : timeLimitMs / 1000 }, {
         event: null, now: 0, constraints: { includeMembers: [], includeSnaps: [], excludeMembers: [], excludeSnaps: [] },
       });
+    const request = goal === 'arena' ? JSON.stringify({ ...JSON.parse(built), goal: historicalArenaGoal }) : built;
     const id = `${name}-${goal}`, requestFile = `${id}.request.json`;
     save(requestFile, request);
     const descriptor = { format: 'ournotes-search-harness.page-case/1', id, data: relative(out, join(root, 'deck-data.json')).replaceAll('\\', '/'),
       account: `${name}.account.json`, request: requestFile, rosterFamily: name,
+      ...(goal === 'arena' ? { arenaSource: { kind: 'historicalRegulation', table: 'MasterArenaLeagueRegulation', row: arenaRegulation } } : {}),
       notes: 'Real frozen master/charts; page theoretical-max owned cards; no latest-game equivalence assertion.' };
     save(`${id}.case.json`, JSON.stringify(descriptor, null, 2) + '\n');
     cases.push(`${id}.case.json`);

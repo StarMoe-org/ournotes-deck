@@ -281,14 +281,7 @@ impl<M: Mass> Table<M> {
 /// tables hold its tables ([`propagate_residues`]).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum StepKey {
-    FrameStart {
-        start: Option<usize>,
-        end: bool,
-        finish: bool,
-        gate: bool,
-        current_luck_active: bool,
-        complete: bool,
-    },
+    FrameStart { start: Option<usize>, end: bool, finish: bool, gate: bool, current_luck_active: bool, complete: bool },
     Action { target: usize, words: [u64; 4] },
     MissUsed,
     Note { range: usize, note_type: i32, judgement: i32, buff: i32, speed: u32, consumes: bool },
@@ -1293,14 +1286,7 @@ fn propagate_frames<M: Mass>(
             let mut edges = 0u8;
             let mut follows = true;
             let mut started = M::ZERO;
-            let key = StepKey::FrameStart {
-                start: frame.start,
-                end,
-                finish,
-                gate,
-                current_luck_active,
-                complete,
-            };
+            let key = StepKey::FrameStart { start: frame.start, end, finish, gate, current_luck_active, complete };
             // The certified distribution retains every state with positive possible probability.
             dp.step(
                 key,

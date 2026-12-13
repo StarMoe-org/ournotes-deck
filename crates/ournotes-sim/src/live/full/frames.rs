@@ -423,6 +423,12 @@ impl LiveModel {
                     snapshot_offset += effect_len;
                     continue;
                 }
+                // Parent cleanup above is phase-independent; updates and applier listings below are not.
+                // Keep snapshots of every effect for 5022 even when this skill has no effect in the phase.
+                if !self.live[si].phases.observes(ph) {
+                    snapshot_offset += effect_len;
+                    continue;
+                }
                 let mut changed = false;
                 for ei in 0..effect_len {
                     if ph < 1 || self.live[si].effects[ei].phase == ph {

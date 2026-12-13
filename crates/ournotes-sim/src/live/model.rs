@@ -291,11 +291,7 @@ fn check_fps(fps: i64) -> Result<(), Error> {
 }
 
 fn delta_times_for_fps(frame_count: usize, fps: i64) -> Option<Vec<f32>> {
-    if fps == THEORETICAL_FPS {
-        None
-    } else {
-        Some(vec![1.0f32 / fps as f32; frame_count])
-    }
+    if fps == THEORETICAL_FPS { None } else { Some(vec![1.0f32 / fps as f32; frame_count]) }
 }
 
 /// The latest time of any chart note (judged or not) or skill event: the end a complete play's clock must reach.

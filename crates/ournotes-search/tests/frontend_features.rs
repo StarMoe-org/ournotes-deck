@@ -7,7 +7,7 @@ use common::{Rng, Synth, extend_table, replace_table, set_column, synth_snaps};
 use ournotes_search::engine::{self, evaluate_growth, recommend_account, recommend_account_with_seed};
 use ournotes_search::recommendation::Status;
 use ournotes_search::search::Completion;
-use ournotes_search::types::{Execution, Limits, Metric, RecommendationRequest, Scene, Strategy};
+use ournotes_search::types::{Execution, Limits, Metric, Optimality, RecommendationRequest, Scene, Strategy};
 use ournotes_sim::cards::Roster;
 use ournotes_sim::data::DeckData;
 use serde_json::{Value, json};
@@ -586,7 +586,9 @@ fn rich_fixture() -> (DeckData, Value, Roster) {
 
 #[test]
 fn constraints_exhaustive_matches_branch_and_bound() {
-    let (data, _account, roster) = rich_fixture();
+    let (data, _account, mut roster) = rich_fixture();
+    // Keep one optional Snap beside the paired and independently required resources.
+    roster.snaps.retain(|snap| [1, 3, 5].contains(&snap.id));
     // Compare completed Top-K results: the default deadline can leave different partial frontiers.
     let limits = Limits { time_limit_ms: None, ..Default::default() };
 
@@ -650,8 +652,11 @@ fn constraints_exhaustive_matches_branch_and_bound() {
             bnb.exit_reason,
             bnb.elapsed_ms,
         );
+        assert_eq!((exh.optimality, bnb.optimality), (Optimality::Proven, Optimality::Proven));
+        // Four compositions, three placements of Snap 5, and three choices for optional Snap 1.
+        assert_eq!(exh.telemetry.leaves.visited, 36);
+        assert_eq!(exh.results.len(), base.k);
         assert_eq!(exh.results.len(), bnb.results.len());
-        assert!(!exh.results.is_empty());
         for (a, b) in exh.results.iter().zip(bnb.results.iter()) {
             assert_eq!(a.power, b.power);
             assert_eq!(a.expected_score, b.expected_score);
@@ -706,12 +711,30 @@ fn constraints_exhaustive_matches_branch_and_bound() {
         bnb.exit_reason,
         bnb.elapsed_ms,
     );
-    assert!(!exh.results.is_empty());
+    assert_eq!((exh.optimality, bnb.optimality), (Optimality::Proven, Optimality::Proven));
+    // Two compositions and five leaders, with 1 + 5*3 + 10*6 + 10*6 optional Snap assignments.
+    assert_eq!(exh.telemetry.leaves.visited, 1360);
+    assert_eq!(exh.results.len(), gek_req.k);
     assert_eq!(exh.results.len(), bnb.results.len());
     for (a, b) in exh.results.iter().zip(bnb.results.iter()) {
         assert_eq!(a.expected_score, b.expected_score);
+        assert!(!b.members.contains(&7), "band 2 member 7 excluded by band_id=1");
         assert!(b.members.contains(&1) && b.members.contains(&6), "minComboBonus=5 requires members 1 and 6");
         assert!(b.members.contains(&3) && b.members.contains(&4), "min JUST=2 requires member 3 (JUST) and 4 (ALL)");
+        let mut counts = [0; 3];
+        for member in b.members {
+            let mission = match member {
+                1 | 5 | 6 => 1,
+                2 => 2,
+                3 => 3,
+                4 => 4,
+                _ => unreachable!("the fixture has six band-1 members"),
+            };
+            for (index, count) in counts.iter_mut().enumerate() {
+                *count += usize::from(mission == 4 || mission == index + 1);
+            }
+        }
+        assert!(counts.into_iter().zip(gek_req.constraints.min_mission_members).all(|(have, need)| have >= need));
     }
     assert_eq!(exh.results, bnb.results, "mission constraints");
 }

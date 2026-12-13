@@ -515,9 +515,32 @@ pub(crate) fn inexact_play_clock(objective: &Objective) -> bool {
     )
 }
 
+/// The formation rules of a MissionStage bind every deck scored under its objective, whichever entry point scores it.
+pub(crate) fn validate_scenario_deck(pool: &Pool, deck: &Deck, objective: &Objective) -> Result<(), Error> {
+    if let Some(ournotes_sim::scenario::Scenario::MissionStage(id)) = objective.context().map(|c| c.scenario) {
+        let stage = pool
+            .master
+            .mission_live_stage(id)
+            .ok_or_else(|| Error::Master(format!("unknown mission live stage {id}")))?;
+        ournotes_sim::scenario::validate_mission_live_deck(stage, &deck.members.map(|m| &pool.members[m]))?;
+    }
+    Ok(())
+}
+
+/// The historical best-order searches prune without a MissionStage's formation rules.
+pub(crate) fn reject_stage_diagnostic(objective: &Objective) -> Result<(), Error> {
+    if let Some(ournotes_sim::scenario::Scenario::MissionStage(_)) = objective.context().map(|c| c.scenario) {
+        return Err(Error::Unsupported(
+            "the best-order diagnostic does not enforce MissionStage formation rules; use the recommendation engine or the finite-law expectation oracle".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Deck power and score of one deck under an objective (a live score through the general calculator, or through the
 /// whole-live simulation with snap skills; with Gekisou on, the floor of the mean over the seed set).
 pub fn evaluate(pool: &Pool, deck: &Deck, objective: &Objective) -> Result<(i32, Option<i32>), Error> {
+    validate_scenario_deck(pool, deck, objective)?;
     let (song, event, skip) = objective_song(pool, objective)?;
     let power = pool.deck_power(deck, song.as_ref(), event)?.power();
     if let Some(m) = skip {
@@ -548,6 +571,7 @@ pub fn evaluate(pool: &Pool, deck: &Deck, objective: &Objective) -> Result<(i32,
 /// The live score of one deck on every seed of the objective's seed set, in order (`None` unless the objective is
 /// the live score with Gekisou on). Each seed is an independent whole-live simulation.
 pub fn seed_scores(pool: &Pool, deck: &Deck, objective: &Objective) -> Result<Option<Vec<i32>>, Error> {
+    validate_scenario_deck(pool, deck, objective)?;
     let (song, event, _) = objective_song(pool, objective)?;
     let Some(setup) = full_setup(pool, objective)? else { return Ok(None) };
     if setup.gk.is_none() {
@@ -579,6 +603,7 @@ pub fn search_best_order_diagnostic(pool: &Pool, req: &SearchRequest) -> Result<
     if req.k == 0 {
         return Err(Error::Input("k must be positive".into()));
     }
+    reject_stage_diagnostic(&req.objective)?;
     let t0 = budget::now();
     let budget = SearchBudget::new(t0, req.time_limit)?;
     if budget.expired() {
