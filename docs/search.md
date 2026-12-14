@@ -1035,8 +1035,10 @@ positive scale cannot be obtained. The real inequality alone does not authorize 
 On the deterministic played branch, a complete team in its canonical layout has one value per performance order
 (`search/leaf.rs`). Once the Top-K is full, the
 team first gets one cap per performance order: the cheap envelope with that order's position gains, then the raw and
-fine per-note caps of that order. If the sum of the caps is below the K-th payoff numerator (or equal with a smaller
-power), the team is dropped without simulation. Otherwise the order driver shares equivalent simulation prefixes
+fine per-note caps of that order. The cheap and fine cap checks run before the team-score cache lookup, live-context
+preparation and program-cache initialization, so a pruned team does not prepare the live or consult those caches. If
+the sum of the caps is below the K-th payoff numerator (or equal with a smaller power), the team is dropped without
+simulation. Otherwise the order driver shares equivalent simulation prefixes
 and visits each node's child groups in descending total-cap order. The
 [simulation cutoff](#simulation-cutoff) combines exact payoffs of completed orders with caps of every remaining
 order, including the group currently sharing a prefix. After each completed order, the same total decides whether
@@ -1097,7 +1099,9 @@ expectation or ranking certificate.
 `initialDecks` lists up to 100 legal decks of the domain that the search evaluates or safely excludes before its traversal, for
 example the best decks of a fast heuristic. They only fill the Top-K earlier, which lets the bounds prune sooner;
 their team identities are retained as handled. When the search completes, the ordered result is independent of
-these proposals. Work counts, cutoff evolution and results of an incomplete search can depend on them.
+these proposals. Work counts, cutoff evolution and results of an incomplete search can depend on them. Warm-start
+proposals also check domain completion before extension: the root checks Snap completion, and a dive checks the
+current Snap prefix only when Snap constraints exist and the current member prefix when member constraints exist.
 
 With `search-diagnostics`, `search::diagnostics::prefix_upper`, `module_prefix_uppers` and `audit_order_caps` expose
 the node bounds, the module bounds and the per-order caps of a team. The harness independently enumerates every team
@@ -1183,6 +1187,12 @@ maximum instead of by sum. An order is omitted only when its bound is strictly b
 another order of the same team, so every order tying the maximum is evaluated and the reported best order is the
 smallest tying one.
 
+On large non-certified Maximum live-score domains with at least 128 choices, `handler` compiles order-specific bounds
+with `order_maximum`. The solver executes that bound as a single unit-mass order `[([0,1,2,3,4],1)]`, with the
+correlated/resource probes and warm start, then uses the composition traversal when preferred and the ordered root
+traversal otherwise. Other Maximum requests, including Certified lottery modes, keep the existing maximum search.
+The route changes only bound compilation and traversal; the target value, result identity and tie order are unchanged.
+
 A prefix bound is the payoff step function read at the order-gain envelope score ceiling: the position-mean
 relaxation bounds the power and bonus, and `order_gain_bound` bounds the gain of any single order, so no completion
 has an order above it. A team enters the Top-K when its value exceeds the K-th value, or equals it with a power at
@@ -1201,6 +1211,14 @@ strongest pairs of the choice order; any potentials keep the bounds valid. Bound
 steps and carrier splits) are not used. A complete team is pruned when its cheap cap in every order, and then its fine
 cap in each order the cheap cap leaves open, lies below the K-th value, first under the domain's laws and then under
 the laws of the team's own multiset of lottery kinds.
+
+Two tightening details preserve those bounds. For score domains with at least 512 choices, compilation estimates a
+correlation scale from the first 64 choices: with `P` the sum of their power terms and `G` the sum of their mean
+gains, `estimate = clamp(P / (a0 * count / 5 + G), scale / 4, scale * 4)` and the compiled scales are
+`[scale, estimate, 0.85 * estimate]`, falling back to `[0.25 * scale, scale, 4 * scale]` when the estimate is not
+normal. Any positive scale remains a valid upper bound even when the sampled choices conflict. Order potentials are
+translated by subtracting their minimum before the order-specific bound is compiled, so the smallest potential is
+zero; this prevents flooring negative row excesses from loosening the cap.
 
 
 ## Prefix bounds
@@ -1227,6 +1245,8 @@ The bounds in use:
 
 - Certified own-event Gekisou factor windows use the performer's event frames and mission gate; rows with release
   checkers retain the general timing envelope.
+- Ordinary non-Gekisou event-bound 2001 rows with trigger type 1 and cumulative condition type 1000 use the
+  processing-clock judgement ramp described in [compiled envelopes](search-envelope-programs.md#cumulative-score-ramps).
 - Cheap prefix bounds intersect distinct-character maxima with unique-Snap capacity bounds for power, gain and
   event bonus.
 - Optional correlated envelopes retain the power/skill tradeoff of each pair.
@@ -1287,6 +1307,11 @@ remaining slots by a character/resource relaxation. Their overlaps only enlarge 
 suffix whose expected payoff is strictly below the K-th incumbent (or equal with lower power) ends that node's
 entire remaining loop. The `tailChoicesSkipped` counter counts pair-loop entries, including illegal pairs, not
 distinct complete decks.
+
+**Block prefix-character maxima.** Prefix-character suffix tables store one maximum per block of `PAIR_BLOCK`
+choices instead of one per offset. A query at an offset inside a block reads that block's maximum; this is at least
+the maximum over the suffix starting at that offset, so it remains an upper bound. Both the suffix and block arrays
+therefore hold one value per block, with the storage gate applied to the reduced size.
 
 **Next pair.** Each surviving prefix also prepares the residual once, excluding the next slot. A constant-cost
 per-pair check combines that residual with the proposed pair's actual power/gain/bonus components before
@@ -2280,6 +2305,12 @@ machine-checked refinement proof of the entire Rust implementation.
   every real `i64` Snap ID from None. Effect-identity regressions exercise key wrapping, duplicate state identities,
   conversion-cache aliases and safe reuse of the same source row by different candidates. Rational output tests
   cover unsigned-denominator limits and verify probability endpoints against exact fractions.
+- Large-domain Maximum regressions compare the order-specific route with exhaustive search, constrained ties and
+  timeout proof preservation (`crates/ournotes-search/tests/search_patch_optimizations.rs`); unit tests cover
+  correlation-scale estimation, zero-minimum potential translation, compact prefix-character maxima and early leaf
+  cap pruning before live-context/program-cache setup. `crates/ournotes-search/tests/event_ramp_bounds.rs` (with
+  `search-diagnostics`) checks the ordinary event-bound 2001 ramp against the exact simulator, off-frame timing and a
+  120-order cap audit.
 
 ### Team-domain oracle
 

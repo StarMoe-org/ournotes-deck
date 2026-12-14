@@ -76,6 +76,10 @@ quantities and must not be conflated.
 Without a ramp, effect 2001 uses its maximum cumulative factor throughout every
 possible execution window. For one-shot Gekisou rows whose cumulative condition
 counts judgements (types 1000–1002), a tighter bound follows the processing clock.
+Ordinary non-Gekisou, event-bound one-shot rows with `effect_type=2001`,
+`trigger_type=1` and a cumulative condition of type 1000 use the same
+processing-clock ramp, with the cumulative judgement prefix taken from the play
+frames.
 
 For each possible start frame, count every judgement that could match any target
 under the whole-pool conversion closure. Duplicate targets still contribute at
@@ -84,6 +88,10 @@ Ignore conditions and gate failures after start. This only increases the count.
 Apply the actual binary32 division/floor, cumulative maximum and effect-value
 maximum. The accepted integer domain excludes counter/product wrapping.
 
+The event's execution begins at the first play frame at or after the event
+timestamp, not at the raw event timestamp. A note judged before that frame is
+therefore not covered by the initial factor window.
+
 The first factor can be backdated to its trigger time. Its bound therefore uses
 the entire start frame's possible count from the earliest allowed trigger time.
 Subsequent factor replacements are filed at the current processing-frame time.
@@ -91,11 +99,17 @@ Each potential execution gets a fresh count baseline: one-shot updaters reset
 their cumulative counter before returning to their available stack. Multiple
 possible starts remain separate optimistic executions.
 
-This refinement applies only to the finite-start timing representation, currently
-at most eight possible starts. Own-event rows, sustained rows, other cumulative
-conditions and unsupported numerical cases retain their existing conservative
-envelopes. The command-count, factor-peak and undo/replay drift bounds also
-apply. A counter ramp encloses the count of every admitted execution.
+The ordinary event-bound ramp produces contiguous, non-decreasing factor
+segments; intermediate segments use `range_before` and the final segment uses
+`range`, retaining the end-score-frame snapshot envelope without overlapping the
+previous segment.
+
+This refinement applies to the finite-start timing representation, currently at
+most eight possible starts, for the Gekisou judgement-count cases. Ordinary
+event-bound 2001 rows use the play-frame prefix described above; sustained rows,
+other cumulative conditions and unsupported numerical cases retain their existing
+conservative envelopes. The command-count, factor-peak and undo/replay drift
+bounds also apply. A counter ramp encloses the count of every admitted execution.
 
 ## Constant-cost bounds when judgements cannot change
 

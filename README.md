@@ -5,11 +5,11 @@ BanG Dream! Our Notes 的综合力、跳过分数与演出分数计算，以及�
 [English](README.en.md) · [路线图](docs/roadmap.md)
 
 > [!NOTE]
-> **维护状态：不再积极维护。**
+> **当前适配客户端 1.3.1（versionCode 115）。**
 >
-> 维护者没有精力继续投入，而且实际上并不游玩本作。实现的正确性与求解效率都会随游戏更新而变化，今后的游戏版本不保证跟进。欢迎接手维护、fork 或提交 PR。在 main 上推送与版本号一致的 `vX.Y.Z` tag，即可发布 GitHub Release 与 PyPI 包 `ournotes-sim`；推送 tag 需要写权限，可在 issue 中申请。仓库以 MIT OR Apache-2.0 发布，接手与再发布都不需要额外许可。
+> 本仓库已按客户端 1.3.1 的 master 表、综合力、活动点数、技能条件、场景与演出规则更新，支持 Free / Mission / Battle / Arena / Challenge / Try Live、Skip 与 Power 目标，以及 Solo 与 MultiLive 的 1.3.1 撃奏区间计分。`Complete` 搜索返回所声明模型与输入上的精确 Top-K；达到时间上限时返回 `TimedOut`，其中结果合法且数值精确，但不保证排名。
 >
-> 就目前核对过的游戏版本（客户端 1.0.6）而言，各项计算（综合力、跳过分数、活动点数）与整场演出模拟（演出分数）的结果是正确的，搜索在返回 `Complete` 时是所声明模型与输入上的精确 Top-K（见下文「正确性」）。停止维护时，并非所有目标都能在实用时间内求解完成：搜索与单局模拟基本是单线程的，部分请求在时间上限内无法完成证明，返回 `TimedOut`。以上结论只覆盖核对过的版本、资源与输入；游戏更新、未建模的规则和超出声明范围的结果都不在保证之内。
+> 以上结论只覆盖核对过的版本、资源与输入；游戏更新、未建模的规则和超出声明范围的结果都不在保证之内。1.3.1 的原生静态核对与回归范围见[原生对照验证](docs/native-validation.md)。
 
 ## 仓库布局
 
@@ -17,7 +17,7 @@ BanG Dream! Our Notes 的综合力、跳过分数与演出分数计算，以及�
 
 | crate | 内容 |
 | --- | --- |
-| `crates/ournotes-sim` | 模型：综合力、跳过分数、演出分数与整场模拟（`live`）、活动点数（`event`）、场景（`scenario`）、名册解析成的卡池（`pool::{Pool, Deck}`）、deck data 文件（`data`）、谱面统计（`chartstats`）、单局回放（`replay`） |
+| `crates/ournotes-sim` | 模型：综合力、跳过分数、演出分数与整场模拟（`live`）、活动点数（`event`）、1.3.1 场景（`scenario`，含 Free / Mission / Battle / Arena / Challenge / Try 与 MissionStage）、名册解析成的卡池（`pool::{Pool, Deck}`）、1.3.1 deck data 文件（`data`）、谱面统计（`chartstats`）、单局回放（`replay`） |
 | `crates/ournotes-search` | 精确 Top-K 组卡搜索与推荐入口（下文“推荐主链”的模块），以及统一命令行程序 `ournotes-deck` |
 
 只需要计算或模拟（例如谱面统计、回放）时依赖 `ournotes-sim`；要搜索时依赖 `ournotes-search`，模型类型仍从 `ournotes-sim`
@@ -46,7 +46,7 @@ CLI、WASM 和 harness 使用这些入口。
 一次性 `engine::recommend` 的时限包含建池；对已建问题执行搜索／评分时，时限从执行开始。
 结果的 `telemetry`（`ournotes-deck.telemetry/1`，字段见 [埋点说明](docs/telemetry.md)）按阶段记录建池、上界编译与搜索；对已建问题执行时没有建池阶段。
 
-当前统一入口包括含 Snap 技能的 Free Live、声明条件下的 Mission 撃奏、分数与客户端 PT。
+当前统一入口覆盖客户端 1.3.1 的 Power、Skip、Free Live、Mission / Battle / Arena 撃奏、Challenge Live 与 Try Live，支持分数、门槛分、封顶分、分数与终局生命、活动点数、Challenge 点数、活动道具及组合指标；各目标与指标的支持状态见 `capabilities()`。Battle / Arena 按声明的房间策略与每段名次假设计算，使用 1.3.1 原生完成时区间分查询；MissionStage、Try、Arena 联赛规则等 1.3.1 场景规则也已接入。
 Power/Skip 使用专用规范成员集合搜索。实打 Live/PT 以队伍（队长、另外四名成员及各自配对的 Snap）为单位，
 按 120 种等概率出场顺序的平均收益排序；除队长外的站位只是排列，不是决策。每支队伍按规范站位给出，
 并附 120 种顺序的分数分布和其中最好的顺序。撃奏关闭时，技能的概率判定按不支持拒绝；撃奏中没有 LUCK 区间时，
@@ -54,6 +54,7 @@ Power/Skip 使用专用规范成员集合搜索。实打 Live/PT 以队伍（队
 并给出带证明的区间排序，区间重叠而无法分出名次时返回 `RefinementRequired`。
 默认 `branchAndBound` 在普通 Live 中先搜索成员组合，再搜索 Snap 配对；撃奏保留联合成员／Snap 遍历。
 两者都用按位置平均的技能增益给平均分数上界，按非溢出范围内的奖金上界裁剪 PT 分支。
+对 128 个以上候选的非 Certified Maximum Score 请求，搜索会编译 order-specific 上界，并以单位质量的单 order（`[([0,1,2,3,4],1)]`）执行有序遍历；大分数域同时估计 correlation scale、把 order potential 平移到最小值为 0，并按 block 存储 prefix-character suffix maxima。普通 event-bound 2001 累计技能（trigger type 1、累计条件 type 1000）使用按判定数分段递增的 factor 上界，而不是整段峰值。叶子在查询队伍缓存和准备 live context／program cache 之前先做 cheap/fine cap 剪枝，warm start 也会检查 Snap 与成员可补全性。
 默认预算为 3 秒，候选数不限；调用方可显式设置时间和候选预算，只有完成证明才返回 `Complete`。
 无法建立可靠上界时回退完整枚举，原因见 `telemetry.environment.bounds.fallback`。`branchAndBound` 与 `exhaustive` 完成时都证明所给模型和有限随机条件下的 Top-K；`candidate` 仍是启发式结果。
 上界的检查与剪枝按深度记在 `telemetry.joint`；逐前缀上界的证明与适用域见 [搜索说明](docs/search.md#uniform-member-order-search)。
@@ -68,15 +69,15 @@ Power/Skip 使用专用规范成员集合搜索。实打 Live/PT 以队伍（队
   snap 的加成与属性连携；队长技能；VIP；回忆；活动参数）与编成总值，按游戏自身的整数与 binary32 浮点运算，包括其舍入与取整方式。
 - **跳过分数**：某张谱面跳过演出时的分数。
 - **演出分数**：单个音符分数、帧、连击加成表、倍率指令，以及逐帧的整场演出（`live::full`）：判定转换、连击、血量（回复、护盾、
-  归零）、分数计算器（包括迟到判定引起的回退重算），以及演出技能与 snap 技能的条件和效果。撃奏（区间状态、撃奏连击与 Just 计数、幸运抽签、排名加成，以及撃奏技能与撃奏 snap 技能）也已建模；统一入口在声明条件下搜索 Mission 撃奏的分数与 PT。
-- **活动点数**：活动加成、评级、加成道具倍率，以及游戏客户端计算的活动点数。实际发放量由游戏服务器决定；本库复现的是客户端自身的计算。
+  归零）、分数计算器（包括迟到判定引起的回退重算），以及演出技能与 snap 技能的条件和效果。撃奏（区间状态、撃奏连击与 Just 计数、幸运抽签、排名加成，以及撃奏技能与撃奏 snap 技能）也已建模；客户端 1.3.1 的 Solo / MultiLive 完成时区间分查询与冻结、条件 5022、MissionStage / Try / Battle / Arena 场景与相关技能时序也已对齐。统一入口在声明条件下搜索 Mission / Battle / Arena 撃奏的分数与 PT。
+- **活动点数**：活动加成、评级、加成道具倍率，以及游戏客户端计算的活动点数，包含 1.3.1 的 64 位饱和加成、额外活动点（flat extra event point）、Skip 分数档位覆盖与撃奏排名活动点。实际发放量由游戏服务器决定；本库复现的是客户端自身的计算。
 - **搜索**：综合力（可带或不带歌曲、可带或不带活动参数）、跳过分数与演出分数的前 K 个编成，每组 5 张成员卡只保留一个结果。
-  演出分数是判定序列下含演出技能与 snap 技能的整场模拟（默认撃奏关闭，`--gekisou` 时按一组 seed 的分数之和排序）；排除 snap 技能时，则是逐音符打法下只含演出技能的分数。
+  演出分数是判定序列下含演出技能与 snap 技能的整场模拟（默认撃奏关闭，`--gekisou` 开启 1.3.1 撃奏）；排除 snap 技能时，则是逐音符打法下只含演出技能的分数。统一推荐入口按 120 种等概率成员顺序的平均收益排序，有 LUCK 区间时按原生抽签概率下的期望分数与带证明区间排序。
   含 snap 技能时搜索要模拟候选编成，因此较慢；漏判或迟判较多的判定序列可能慢得多，可用时间上限约束这类请求。
 
 ## 正确性
 
-**与游戏一致。** 各项计算按游戏客户端的行为逐函数实现，并逐个计算单元与客户端自身的实现对照：以相同输入执行客户端的函数，
+**与游戏一致。** 各项计算按客户端 1.3.1 的行为逐函数实现，并逐个计算单元与客户端自身的实现对照：以相同输入执行客户端的函数，
 按位比较结果（浮点按位比较，整数溢出与抛出异常的路径也一并比较）。对照覆盖：
 - 综合力的数值原语与槽位计算；
 - 音符分数与帧、连击加成；
@@ -86,8 +87,7 @@ Power/Skip 使用专用规范成员集合搜索。实打 Live/PT 以队伍（队
 - 随机数；
 - 评级与活动点数。
 
-对照时还运行故意改错的版本，以确认比较确实能发现差异。编成五槽求和与各项加成的构建是纯整数代码，按函数移植。整场演出与客户端
-逐帧对照，方法与复现步骤见[原生对照验证](docs/native-validation.md)；重放客户端参考向量的测试在 `native-fixtures` feature 之后。
+对照时还运行故意改错的版本，以确认比较确实能发现差异。编成五槽求和与各项加成的构建是纯整数代码，按函数移植。整场演出与客户端的逐帧对照方法及复现步骤见[原生对照验证](docs/native-validation.md)；重放客户端参考向量的测试在 `native-fixtures` feature 之后。1.3.1 的 Solo / MultiLive 完成时区间分、条件 5022、Try / Battle / Arena 场景与跳过分数档位由 `client_1_3_1`、`client_1_3_1_search` 等回归覆盖；原生库静态核对与回归范围见该文档。
 
 **搜索精确。** `Complete` 的搜索结果恰为全部合法编成上的规范 Top-K。剪枝只使用在游戏运算下已证明可采纳的上界（证明见
 [docs/search.md](docs/search.md)）。搜索结果与独立的穷举实现逐项比较，穷举不共用任何上界、分解或 Top-K 代码；含 snap 技能时，
@@ -103,8 +103,8 @@ Power/Skip 使用专用规范成员集合搜索。实打 Live/PT 以队伍（队
 
 ## 数据
 
-本库不含任何游戏数据。它读取一份 deck data 文件（`nnnotes.deck-data/1`，由 `nnnotes deck-data` 命令生成，含同一版本
-master 数据的相关表与全部谱面），以及用户的卡牌持有情况：
+本库不含任何游戏数据。它读取一份 deck data 文件（`nnnotes.deck-data/1`，由 `nnnotes deck-data` 命令生成，含客户端 1.3.1
+master 数据的相关表、可选 1.3.1 扩展表与全部谱面），以及用户的卡牌持有情况：
 
 ```json
 {
@@ -131,8 +131,8 @@ master 数据的相关表与全部谱面），以及用户的卡牌持有情况�
 
 ```toml
 [dependencies]
-ournotes-sim = { git = "https://github.com/empty-sekai/ournotes-deck" }
-ournotes-search = { git = "https://github.com/empty-sekai/ournotes-deck" }
+ournotes-sim = { git = "https://github.com/StarMoe-org/ournotes-deck" }
+ournotes-search = { git = "https://github.com/StarMoe-org/ournotes-deck" }
 ```
 
 ```rust
@@ -185,8 +185,8 @@ ournotes-deck live  --data deck-data.json --roster box.json --score SCORE_ID --e
 ```
 
 `live` 计入 snap 技能，按 `--seed-law` 给出的有限根种子分布（JSON `[[rootSeed,positiveWeight],...]`）对原生成员顺序求
-期望分排序；`--play` 为判定序列，默认理论最佳打法；`--gekisou` 开启激走。场景用 `--scenario`、`--scenario-music`、
-`--context` 指定（见 `ournotes-deck --help`）。
+期望分排序；`--play` 为判定序列，默认理论最佳打法；`--gekisou` 开启激走。场景用 `--scenario`（`free|mission|battle|arena|challenge|try`）、
+`--scenario-music`、Arena 的 `--scenario-regulation` 与 `--context` 指定（见 `ournotes-deck --help`）。
 
 约束：`--leader ID`、`--include ID,...`、`--exclude ID,...`、`--exclude-snaps ID,...`、`--no-snaps`、
 `--time-limit-ms N`。输出为 JSON。
@@ -210,6 +210,8 @@ ournotes-deck chart-stats --data deck-data.json [--seeds 8] [--charts ID,...] [-
 `OURNOTES_DECK_ORACLE_SNAPS` 扩大比较规模。含 snap 技能的演出分数可用 `OURNOTES_DECK_SNAPS_CASES`、
 `OURNOTES_DECK_SNAPS_SEED0`、`OURNOTES_DECK_SNAPS_MEMBERS`、`OURNOTES_DECK_SNAPS_SNAPS`、`OURNOTES_DECK_SNAPS_NOTES`、
 `OURNOTES_DECK_SNAPS_VARIANTS` 扩大比较规模。
+另有 `search_patch_optimizations` 与 `event_ramp_bounds`（后者需要 `search-diagnostics`）回归测试，覆盖大域 Maximum 路由、剪枝顺序、prefix-character 表压缩及 event-ramp 时序与上界审计。
+1.3.1 的模型、场景、技能条件、MultiLive 区间计分和完整目录上界由 `client_1_3_1`、`client_1_3_1_search`、`frontend_features`、`current_catalog_bounds` 与 `frozen_rank_bounds` 等测试覆盖。
 
 ## 版本记录
 

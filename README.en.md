@@ -5,11 +5,11 @@ Deck power, skip score and live score for BanG Dream! Our Notes, and an exact To
 [中文](README.md) · [Roadmap](docs/roadmap.en.md)
 
 > [!NOTE]
-> **Maintenance status: no longer actively maintained.**
+> **Current client: 1.3.1 (versionCode 115).**
 >
-> The maintainer no longer has the time to work on it and does not play the game. Both the correctness and the solving speed of the implementation depend on the game version, and future game versions are not guaranteed to be followed. Taking over maintenance, forks and pull requests are welcome. A `vX.Y.Z` tag on main that matches the version publishes the GitHub Release and the PyPI package `ournotes-sim`; pushing a tag needs write access, which can be requested in an issue. The project is released under MIT OR Apache-2.0, so taking it over or republishing it needs no further permission.
+> This repository is updated for client 1.3.1's master tables, deck power, event points, skill conditions, scenarios and live rules. It supports the Free, Mission, Battle, Arena, Challenge and Try Live goals, Skip and Power, and both Solo and MultiLive 1.3.1 Gekisou range scoring. A `Complete` search returns the exact Top-K over the declared model and inputs; a search that reaches its time limit returns `TimedOut` with legal, exactly evaluated decks but no ranking claim.
 >
-> For the game version checked so far (client 1.0.6), the results of the calculations (deck power, skip score and event points) and of the whole-live simulation (live score) are correct, and a `Complete` search is the exact Top-K over the declared model and inputs (see [Correctness](#correctness)). When maintenance stopped, not every objective could be solved within a practical time: search and single-live simulation are essentially single-threaded, and some requests cannot finish their proof within the time limit and return `TimedOut`. These statements cover only the checked version, resources and inputs; game updates, unmodelled rules and results outside the declared range are not guaranteed.
+> These statements cover only the checked version, resources and inputs; game updates, unmodelled rules and results outside the declared range are not guaranteed. See [native validation](docs/native-validation.en.md) for the 1.3.1 native inspection and regression scope.
 
 ## Repository layout
 
@@ -17,7 +17,7 @@ The repository is a Cargo workspace of two crates; the search depends on the mod
 
 | crate | contents |
 | --- | --- |
-| `crates/ournotes-sim` | the model: deck power, skip score, live score and the whole-live simulation (`live`), event points (`event`), live modes (`scenario`), the card pool a roster resolves to (`pool::{Pool, Deck}`), the deck data file (`data`), chart statistics (`chartstats`) and single-live replay (`replay`) |
+| `crates/ournotes-sim` | the model: deck power, skip score, live score and the whole-live simulation (`live`), event points (`event`), 1.3.1 scenarios (`scenario`, including Free / Mission / Battle / Arena / Challenge / Try and MissionStage), the card pool a roster resolves to (`pool::{Pool, Deck}`), the 1.3.1 deck data file (`data`), chart statistics (`chartstats`) and single-live replay (`replay`) |
 | `crates/ournotes-search` | the exact Top-K deck search and the recommendation pipeline (the modules below), and the unified `ournotes-deck` command-line program |
 
 Depend on `ournotes-sim` for computation or simulation alone (chart statistics, replay); depend on `ournotes-search`
@@ -42,7 +42,7 @@ Reuse loaded `DeckData` and immutable `BuiltProblem` values. Each search has fre
 The one-shot deadline includes construction; execution on an already built problem starts its deadline at the call.
 Outcomes carry `telemetry` (`ournotes-deck.telemetry/1`, see [telemetry](docs/telemetry.en.md)) with problem construction, bound compilation and search as separate phases; reused problems have no construction phase.
 
-The facade supports Snap-inclusive Free Live, conditional Mission Gekisou, score and client event points.
+The facade supports the client 1.3.1 goals Power, Skip, Free Live, Mission / Battle / Arena Gekisou, Challenge Live and Try Live, with score, score threshold, capped score, score with terminal life, event points, Challenge points, event items and combined metrics; see `capabilities()` for the support status of each goal and metric. Battle and Arena use the declared room policy and per-range rank assumptions with native 1.3.1 completion-time range-score queries; 1.3.1 scenario rules such as MissionStage, Try and Arena league regulations are included.
 Power/Skip retain canonical member-set identity. Played Live/PT rank teams (a leader, four other members and the Snap
 paired with each) by their mean payoff over the 120 equally likely performance orders; the positions of the four
 non-leader members are a layout, not a decision, and each team is reported in a canonical layout with its score
@@ -55,6 +55,13 @@ The default `branchAndBound` decomposes ordinary Live into member compositions a
 joint member/Snap traversal. Both bound the mean score with position-mean skill gains and bound normal-played PT in a
 certified nonwrapping bonus domain. Unsupported bounds fall back to enumeration with
 `telemetry.environment.bounds.fallback`. Both completed `branchAndBound` and `exhaustive` certify conditional Top-K; candidate searches remain heuristic.
+For non-certified Maximum Score requests with at least 128 choices, the search compiles order-specific bounds and
+runs an ordered traversal with the single unit-mass order `[([0,1,2,3,4],1)]`; large score domains also estimate a
+correlation scale, translate order potentials so their minimum is zero, and store prefix-character suffix maxima per
+block. Ordinary event-bound cumulative `effect_type=2001` skills (trigger type 1, cumulative condition type 1000) use
+judgement-count piecewise factor windows instead of a flat peak window. Leaves run cheap and fine cap pruning before
+the team-score cache, live-context preparation and program-cache initialization, and warm-start proposals check Snap
+and member completion.
 `telemetry.joint` reports bound checks and prunes by depth. See the [search argument](docs/search.md#uniform-member-order-search).
 `telemetry.composition` reports the decomposition stages; the [composition argument](docs/search.md#member-compositions-snap-pairings-and-power-frontiers) covers the Snap search and conditional PT closure.
 `telemetry.proof.globalUpperBound` bounds the best value of the whole domain while the search runs.
@@ -73,20 +80,24 @@ The lower-level `search` API below has a separate contract: one result per membe
   frame (`live::full`): judgement conversion, combo, life (recovery, guard, life zero), the score calculator
   (including the rewind a late judgement causes), and the conditions and effects of live skills and snap skills.
   Gekisou (range states, the Gekisou combo and Just counts, the luck lottery, the rank bonus, Gekisou and
-  Gekisou snap skills) is modelled as well; the unified entry point searches Mission Gekisou score and PT under
-  declared conditions.
-- **Event points**: event bonuses, score ranks, boosts and the event-point amount the game client computes. The game
-  server decides the awarded amount; this crate reproduces the client's own computation.
+  Gekisou snap skills) is modelled as well; client 1.3.1 Solo/MultiLive completion-time range-score queries and
+  freezing, condition 5022, MissionStage / Try / Battle / Arena scenarios and the related skill timing are aligned.
+  The unified entry point searches Mission / Battle / Arena Gekisou score and PT under declared conditions.
+- **Event points**: event bonuses, score ranks, boosts and the event-point amount the game client computes,
+  including 1.3.1 64-bit saturated bonuses, flat extra event points, Skip score-rank overrides and Gekisou ranking
+  event points. The game server decides the awarded amount; this crate reproduces the client's own computation.
 - **Search**: the best K decks for deck power (with or without a song, with or without event parameters), for the
   skip score and for the live score, one result per set of five member cards. The live score is the whole-live
-  simulation with live skills and snap skills under a judgement stream (Gekisou off by default; with `--gekisou`,
-  ranked by the sum of the scores over a seed set), or, with snap skills excluded,
-  the score of a per-note play with live skills only. With snap skills the search simulates candidate decks, so it is
-  slower, and streams with many missed or late notes can take much longer; a time limit bounds such requests.
+  simulation with live skills and snap skills under a judgement stream (Gekisou off by default; `--gekisou` enables
+  1.3.1 Gekisou), or, with snap skills excluded, the score of a per-note play with live skills only. The unified
+  recommendation entry ranks by the mean payoff over the 120 equally likely member orders; with a LUCK range it ranks
+  by expected score under the native lottery probabilities and certified intervals. With snap skills the search
+  simulates candidate decks, so it is slower, and streams with many missed or late notes can take much longer; a time
+  limit bounds such requests.
 
 ## Correctness
 
-**Agreement with the game.** Every calculation follows the game client's behavior function by function. Each unit is
+**Agreement with the game.** Every calculation follows the client 1.3.1 behavior function by function. Each unit is
 then checked against the client's own implementation: the client's functions run on the same inputs, and the results
 are compared bit for bit (floats by their bits, with integer overflow and the paths that throw compared too). The
 checks cover:
@@ -101,7 +112,10 @@ checks cover:
 Deliberately broken variants run alongside, to confirm that the comparison does catch differences. The five-slot sum
 and the bonus builders are integer code, ported function by function. The whole live is compared with the client
 frame by frame; the method and how to reproduce it are in [native validation](docs/native-validation.en.md). The
-tests that replay the client's reference vectors build with the `native-fixtures` feature.
+tests that replay the client's reference vectors build with the `native-fixtures` feature. The 1.3.1 Solo/MultiLive
+completion-time range score, condition 5022, Try / Battle / Arena scenarios and Skip score-rank overrides are covered
+by `client_1_3_1`, `client_1_3_1_search` and related regressions; the native-library inspection and regression scope
+are described in that document.
 
 **Exact search.** A `Complete` search result is exactly the canonical Top-K over every legal deck. Pruning uses only
 bounds that are proven admissible under the game's arithmetic (proofs in [docs/search.md](docs/search.md)). Search
@@ -122,8 +136,8 @@ explicit judgements, frame order, seed and ranking policy; statistical baselines
 ## Data
 
 The crate contains no game data. It reads a deck data file (`nnnotes.deck-data/1`, written by the
-`nnnotes deck-data` command) with the master tables and every chart of one master data version, plus the user's
-card box:
+`nnnotes deck-data` command) with the client 1.3.1 master tables, optional 1.3.1 extension tables and every chart of
+one master data version, plus the user's card box:
 
 ```json
 {
@@ -152,8 +166,8 @@ Perfect, a full combo and no life lost. Another play can be given as
 
 ```toml
 [dependencies]
-ournotes-sim = { git = "https://github.com/empty-sekai/ournotes-deck" }
-ournotes-search = { git = "https://github.com/empty-sekai/ournotes-deck" }
+ournotes-sim = { git = "https://github.com/StarMoe-org/ournotes-deck" }
+ournotes-search = { git = "https://github.com/StarMoe-org/ournotes-deck" }
 ```
 
 ```rust
@@ -210,8 +224,8 @@ ournotes-deck live  --data deck-data.json --roster box.json --score SCORE_ID --e
 
 `live` scores with snap skills and ranks by the expected score over the native member orders of the finite root-seed
 law in `--seed-law` (JSON `[[rootSeed,positiveWeight],...]`); `--play` is a judgement stream and defaults to the
-theoretical best play; `--gekisou` turns Gekisou on. `--scenario`, `--scenario-music` and `--context` select the
-scenario (see `ournotes-deck --help`).
+theoretical best play; `--gekisou` turns Gekisou on. `--scenario` (`free|mission|battle|arena|challenge|try`),
+`--scenario-music`, Arena's `--scenario-regulation` and `--context` select the scenario (see `ournotes-deck --help`).
 
 Constraints: `--leader ID`, `--include ID,...`, `--exclude ID,...`, `--exclude-snaps ID,...`, `--no-snaps`,
 `--time-limit-ms N`. The output is JSON.
@@ -234,6 +248,11 @@ package builds and installs with `pip install ./python[test]`; `pytest python/te
 `OURNOTES_DECK_ORACLE_MEMBERS` and `OURNOTES_DECK_ORACLE_SNAPS` enlarge that comparison. For the live score with snap
 skills, `OURNOTES_DECK_SNAPS_CASES`, `OURNOTES_DECK_SNAPS_SEED0`, `OURNOTES_DECK_SNAPS_MEMBERS`,
 `OURNOTES_DECK_SNAPS_SNAPS`, `OURNOTES_DECK_SNAPS_NOTES` and `OURNOTES_DECK_SNAPS_VARIANTS` do the same.
+Additional regression suites `search_patch_optimizations` and `event_ramp_bounds` (the latter requires
+`search-diagnostics`) cover the large-domain Maximum route, pruning order, compact prefix-character tables and
+event-ramp timing/bound audits. The 1.3.1 model, scenarios, skill conditions, MultiLive range scoring and full-catalog
+bounds are covered by `client_1_3_1`, `client_1_3_1_search`, `frontend_features`, `current_catalog_bounds` and
+`frozen_rank_bounds`, among others.
 
 ## Changelog
 
