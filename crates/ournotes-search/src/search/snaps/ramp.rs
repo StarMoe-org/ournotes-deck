@@ -95,7 +95,7 @@ fn compile(env: &Env, r: &Row, converted: bool) -> Option<Vec<Vec<(i64, i64, i64
 /// factor may be backdated; replacements are filed at their current frame time.
 /// The segments are contiguous and their values do not decrease.
 #[allow(clippy::too_many_arguments)]
-fn execution(
+pub(super) fn execution(
     frames: &[i32],
     prefix: &[i64],
     start: usize,

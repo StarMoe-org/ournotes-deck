@@ -135,6 +135,7 @@ pub(super) fn windows(
     live: &[LiveRow],
     snap: &[ActiveRow],
     events: &[i32],
+    judged: &[i64],
 ) -> (
     Vec<Window>,
     Option<Vec<Window>>,
@@ -367,7 +368,21 @@ pub(super) fn windows(
                 // bounded by both its certified count and the finite active
                 // processing frames. Unstable mill quantization can replace on
                 // every such frame, but never after the timer ends.
-                push(&mut out, geo.range(exec as i64, end), note, judge, 0, 0);
+                if let Some((unit, max_count, step, ceiling)) = r.event_ramp {
+                    let segments =
+                        ramp::execution(geo.frames, judged, i0, exec as i64, end, unit, max_count, step, ceiling);
+                    for (index, &(start, finish, value)) in segments.iter().enumerate() {
+                        let range = if index + 1 < segments.len() {
+                            geo.range_before(start, finish)
+                        } else {
+                            geo.range(start, finish)
+                        };
+                        let (note, judge, _) = factors(r.effect_type, value, &r.targets);
+                        push(&mut out, range, note, judge, 0, 0);
+                    }
+                } else {
+                    push(&mut out, geo.range(exec as i64, end), note, judge, 0, 0);
+                }
                 let count = command_count(
                     1.0,
                     1.0,
@@ -474,7 +489,8 @@ mod lifetime_command_tests {
         let exec = Exec::new(&setup, &times, None, &[0; 6]);
         let geo = Geo { frames: &frames, times: &times, exec: &exec, snapshot_frame_limit: None };
         let live = vec![LiveRow { row: row.clone(), out: None, partner: None }];
-        let (windows, _, _, _, _, spans, _, _, _, _) = windows(&geo, 0, &live, &[], &[20]);
+        let judged = [0i64; 6];
+        let (windows, _, _, _, _, spans, _, _, _, _) = windows(&geo, 0, &live, &[], &[20], &judged);
         assert_eq!(spans[0].1, 120);
         assert!(windows.iter().all(|w| w.hi <= 4), "release-aware timer must exclude notes after the processing end");
         row.act = 0.059;

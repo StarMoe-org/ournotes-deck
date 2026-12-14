@@ -671,6 +671,9 @@ pub(super) struct ActiveRow {
     /// most changes of one execution (`None`: any frame).
     pub(super) churn: bool,
     pub(super) churn_max: Option<f64>,
+    /// An ordinary one-shot own-event judgement ramp: count unit, count cap, step and peak.
+    /// Its peak `value` already includes the certified count and effect caps.
+    pub(super) event_ramp: Option<(i64, i64, i64, i64)>,
     /// A Gekisou row: its factor windows in chart time `(start, end, concurrent executions)` and the play-frame
     /// index ranges `(a, b]` whose judgements its conversion can see.
     pub(super) gk_win: Option<Vec<(i64, i64, f64)>>,

@@ -36,6 +36,14 @@ pub(super) fn active_row(env: &Env, r: &Row, can_start: bool, event_bound: bool)
         targets: r.targets.clone(),
         churn: r.effect_type == 2001,
         churn_max: churn_max(env, r),
+        event_ramp: if !r.gk && r.effect_type == 2001 && r.trigger_type == 1 && event_bound {
+            env.master.cumulative_condition(r.cumulative).filter(|c| c.condition_type == 1000).map(|c| {
+                let max_count = if c.max_cumulative_count < 1 { i32::MAX as i64 } else { c.max_cumulative_count };
+                (c.condition_values[0], max_count, r.value, value)
+            })
+        } else {
+            None
+        },
         gk_win: w
             .as_ref()
             .map(|x| if FILED_IN_ORDER.contains(&r.effect_type) { x.filed.clone() } else { x.win.clone() }),

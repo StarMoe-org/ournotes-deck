@@ -1026,6 +1026,10 @@ impl<'a> SnapLive<'a> {
         // Client 1.3.1 MultiLive queries (start_ms, end_ms) at Complete(7) after frames[c] > maxt,
         // identical to Solo, so no historical pre-end score-frame snapshot envelope is required.
         let geo = Geo { frames: &frames, times: &coef.times, exec: &exec, snapshot_frame_limit: None };
+        let mut judged = vec![0i64; frames.len() + 1];
+        for (i, frame) in setup.play.frames.iter().enumerate() {
+            judged[i + 1] = judged[i] + frame.judged.len() as i64;
+        }
         let mut contrib: Vec<Vec<[Contrib; 5]>> = vec![Vec::new(); n];
         // command and factor totals for the drift margin: per position, the largest over members and classes
         let mut cmd_k = [0f64; 5];
@@ -1052,7 +1056,7 @@ impl<'a> SnapLive<'a> {
                 let mut arr: [Contrib; 5] = Default::default();
                 for k in 0..5 {
                     let (w, unconverted, mut cmds, fac, mut ops, spans, ramps, rush, ops_plain, cmds_plain) =
-                        windows(&geo, k, &member_live[m], &c.rows, &ev_by_k[k]);
+                        windows(&geo, k, &member_live[m], &c.rows, &ev_by_k[k], &judged);
                     let weigh = |w| if rush_weight.is_empty() { w } else { weigh_rush_windows(w, &rush_weight) };
                     let (w, unconverted) = (weigh(w), unconverted.map(weigh));
                     let fac = fac.iter().copied().fold(0f64, f64::max);

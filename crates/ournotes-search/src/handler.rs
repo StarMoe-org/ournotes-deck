@@ -173,7 +173,7 @@ pub(crate) fn compile_execution(
             simulation,
             crate::search::budget::SearchBudget::unlimited(),
         ) {
-            Ok(bound) => {
+            Ok(mut bound) => {
                 // A played Live whose payoff steps with the local score is first ranked by deck under its score cap:
                 // a combined metric when every term does.
                 let ranked = if matches!(metric, Metric::Combined { .. }) {
@@ -196,6 +196,17 @@ pub(crate) fn compile_execution(
                     Some(Ok(b)) => deck_payoff = Some(b),
                     Some(Err(reason)) => deck_payoff_refusal = Some(reason.to_string()),
                     None => {}
+                }
+                if aggregation == Aggregation::Maximum
+                    && matches!(metric, Metric::Score)
+                    && matches!(request.objective.inner(), Objective::LiveScore { .. })
+                    && bound.choices.len() >= 128
+                    && !matches!(
+                        crate::search::physical::certified_engine::lottery_mode(pool, request, &domain)?,
+                        crate::search::physical::certified_engine::LotteryMode::Certified
+                    )
+                {
+                    bound.order_maximum(pool, &domain);
                 }
                 (Some(bound), None)
             }
@@ -352,4 +363,78 @@ pub fn build_card_pool<'m>(
         data: crate::search::telemetry::DataIdentity::of(data),
     };
     Ok(BuiltProblem { pool, context })
+}
+
+#[cfg(test)]
+mod search_optimization_tests {
+    use super::*;
+    use crate::search::{Constraints, test_common as common};
+    use crate::types::{Aggregation, Metric, SimulationInput, Strategy};
+    use ournotes_sim::live::model::JudgementStream;
+    use ournotes_sim::pool::Pool;
+
+    #[test]
+    fn large_non_luck_maximum_score_compiles_order_specific_bounds() {
+        let mut rng = common::Rng::new(44_901);
+        let mut master = common::synth_snaps(&mut rng, 5, 25, &[11]).master();
+        for member in &mut master.member_cards {
+            member.character_id = member.id;
+            member.leader_skill_id = 4;
+        }
+        master.reindex().unwrap();
+        let owned = common::roster(&mut common::Rng::new(44_902), &master);
+        let pool = Pool::new(&master, &owned).unwrap();
+        let (chart, judgement_types) = common::short_chart(&mut common::Rng::new(44_903), 2, false);
+        let request = SearchRequest {
+            objective: Objective::LiveScore {
+                score_id: 1004,
+                play: PlayInput::Stream { stream: JudgementStream::theoretical_best(&chart), judgement_types },
+                chart,
+                event: false,
+                exclude_snap_skills: false,
+                gekisou: None,
+            },
+            k: 1,
+            constraints: Constraints::default(),
+            time_limit: None,
+        };
+        let domain = CandidateDomain::build(&pool, &request.constraints).unwrap();
+        let bound = crate::search::joint::JointBounds::compile(
+            &pool,
+            &request,
+            &domain,
+            &Metric::Score,
+            None,
+            &SimulationInput::default(),
+            crate::search::budget::SearchBudget::unlimited(),
+        )
+        .unwrap();
+        assert!(bound.choices.len() >= 128);
+
+        let plan = compile_execution(
+            &pool,
+            &request,
+            &Metric::Score,
+            None,
+            None,
+            &SimulationInput::default(),
+            &Strategy::BranchAndBound,
+            Aggregation::Maximum,
+        )
+        .unwrap();
+        assert!(plan.joint.as_ref().is_some_and(|bound| bound.is_order_maximum()));
+
+        let expected = compile_execution(
+            &pool,
+            &request,
+            &Metric::Score,
+            None,
+            None,
+            &SimulationInput::default(),
+            &Strategy::BranchAndBound,
+            Aggregation::Expected,
+        )
+        .unwrap();
+        assert!(!expected.joint.as_ref().is_some_and(|bound| bound.is_order_maximum()));
+    }
 }

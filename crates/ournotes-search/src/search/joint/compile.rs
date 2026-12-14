@@ -270,7 +270,22 @@ impl JointBounds {
         let choices: Vec<_> = keyed.into_iter().map(|(_, c)| c).collect();
         let scale =
             2.0f64.powf(((maximum_slot.max(1) as f64 * 5.0) / global.max(1e-100)).log2().round().clamp(-500.0, 500.0));
-        let correlation_scales = [scale * 0.25, scale, scale * 4.0];
+        // The product cap is tight near P/T. Estimate that ratio from high-priority pairs;
+        // any positive scale remains an upper bound, even when these pairs conflict.
+        let correlation_scales = if choices.len() >= 512 && matches!(metric, Metric::Score) {
+            let mut p = 0.0;
+            let mut g = 0.0;
+            let count = choices.len().min(64);
+            for &(m, s) in &choices[..count] {
+                p += (t.a[m] + t.lead.iter().map(|r| r[m]).max().unwrap_or(0) + if s == 0 { 0 } else { t.w[m][s - 1] })
+                    as f64;
+                g += gains[m][s][0];
+            }
+            let estimate = (p / (a0 * count as f64 / 5.0 + g)).clamp(scale / 4.0, scale * 4.0);
+            if estimate.is_normal() { [scale, estimate, estimate * 0.85] } else { [scale * 0.25, scale, scale * 4.0] }
+        } else {
+            [scale * 0.25, scale, scale * 4.0]
+        };
         let mut compiled = Self {
             a: t.a,
             w: t.w,
@@ -370,6 +385,9 @@ impl JointBounds {
             }
         }
         v = v.map(|sum| sum / n.max(1) as f64);
+        // Keep one potential at zero so flooring negative row excesses does not loosen the cap.
+        let smallest = v.iter().copied().fold(f64::INFINITY, f64::min);
+        v = v.map(|x| x - smallest);
         self.order_maximum_with(pool, domain, v);
         if let Some(clusters) = &mut self.law_clusters {
             for bounds in &mut clusters.bounds {
@@ -545,5 +563,77 @@ impl JointBounds {
             self.prefix_resource = resource.filter(|_| self.points.is_none());
             self.prefix_character = character;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::search::test_common::{Rng, roster, set_column, short_chart, synth_snaps};
+    use ournotes_sim::live::model::JudgementStream;
+    use ournotes_sim::pool::Pool;
+    use serde_json::json;
+
+    fn with_score_bounds<T>(
+        members: i64,
+        snaps: i64,
+        f: impl FnOnce(&Pool, &CandidateDomain, &mut JointBounds) -> T,
+    ) -> T {
+        let mut source = synth_snaps(&mut Rng::new(50_117), members, snaps, &[11]);
+        set_column(&mut source, "MasterMemberCard", &mut |row| {
+            row["_characterID"] = row["_id"].clone();
+            row["_leaderSkillID"] = json!(4);
+        });
+        let master = source.master();
+        let owned = roster(&mut Rng::new(50_118), &master);
+        let pool = Pool::new(&master, &owned).unwrap();
+        let (chart, judgement_types) = short_chart(&mut Rng::new(50_119), 8, false);
+        let request = SearchRequest {
+            objective: Objective::LiveScore {
+                score_id: 1004,
+                play: crate::search::PlayInput::Stream {
+                    stream: JudgementStream::theoretical_best(&chart),
+                    judgement_types,
+                },
+                chart,
+                event: false,
+                exclude_snap_skills: false,
+                gekisou: None,
+            },
+            k: 1,
+            constraints: crate::search::Constraints::default(),
+            time_limit: None,
+        };
+        let domain = CandidateDomain::build(&pool, &request.constraints).unwrap();
+        let mut bounds = JointBounds::compile(
+            &pool,
+            &request,
+            &domain,
+            &Metric::Score,
+            None,
+            &SimulationInput::default(),
+            crate::search::budget::SearchBudget::unlimited(),
+        )
+        .unwrap();
+        f(&pool, &domain, &mut bounds)
+    }
+
+    #[test]
+    fn large_score_choice_sets_estimate_correlation_scales() {
+        with_score_bounds(9, 56, |_, _, bounds| {
+            assert!(bounds.choices.len() >= 512);
+            let estimated_ratio = bounds.correlation_scales[2] / bounds.correlation_scales[1];
+            assert!((estimated_ratio - 0.85).abs() < 1e-12, "scales={:?}", bounds.correlation_scales);
+        });
+    }
+
+    #[test]
+    fn order_potential_translation_keeps_the_smallest_potential_at_zero() {
+        with_score_bounds(5, 0, |pool, domain, bounds| {
+            bounds.order_maximum(pool, domain);
+            let potentials = bounds.order_potentials.unwrap();
+            assert!(potentials.iter().any(|&value| value > 0.0));
+            assert_eq!(potentials.iter().copied().fold(f64::INFINITY, f64::min), 0.0);
+        });
     }
 }
