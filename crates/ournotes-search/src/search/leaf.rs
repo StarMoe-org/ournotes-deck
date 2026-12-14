@@ -428,6 +428,40 @@ impl Engine<'_, '_> {
         if let Some(threshold) = crate::search::snaps::census() {
             return self.census_leaf(physical, power, cut, threshold);
         }
+        let kth = self.safe_cutoff();
+        let below = |total: i128| {
+            kth.is_some_and(|(threshold, kth_power)| total < threshold || (total == threshold && power < kth_power))
+        };
+        let bounds = cut.filter(|_| kth.is_some());
+        let caps = match bounds {
+            Some((b, domain)) => {
+                let mut caps = b.order_cheap_caps(domain, physical, i64::from(power), &self.positions);
+                if below(cap_sum(&caps)) {
+                    self.tel.leaves.cheap_pruned += 1;
+                    return Ok(Leaf::Pruned);
+                }
+                if b.has_fine() {
+                    let (_, resume) = self.rec.clock.lap(slot::FINE);
+                    let pruned = b.tighten_order_caps_until(
+                        domain,
+                        physical,
+                        i64::from(power),
+                        &self.positions,
+                        &mut caps,
+                        &mut self.bound_scratch,
+                        below,
+                        &mut self.tel.leaves.fine_orders,
+                    );
+                    self.rec.clock.lap(resume);
+                    if pruned {
+                        self.tel.leaves.fine_pruned += 1;
+                        return Ok(Leaf::Pruned);
+                    }
+                }
+                Some(caps)
+            }
+            None => None,
+        };
         if let Some(scores) = self.team_scores.get(physical, power, &mut self.tel.caches.team_scores) {
             let outcomes = self
                 .orders
@@ -477,40 +511,6 @@ impl Engine<'_, '_> {
             self.team_scores.insert(physical, power, &evaluation, &final_lives, &mut self.tel.caches.team_scores);
             return Ok(Leaf::Evaluated(evaluation));
         }
-        let kth = self.safe_cutoff();
-        let below = |total: i128| {
-            kth.is_some_and(|(threshold, kth_power)| total < threshold || (total == threshold && power < kth_power))
-        };
-        let bounds = cut.filter(|_| kth.is_some());
-        let caps = match bounds {
-            Some((b, domain)) => {
-                let mut caps = b.order_cheap_caps(domain, physical, i64::from(power), &self.positions);
-                if below(cap_sum(&caps)) {
-                    self.tel.leaves.cheap_pruned += 1;
-                    return Ok(Leaf::Pruned);
-                }
-                if b.has_fine() {
-                    let (_, resume) = self.rec.clock.lap(slot::FINE);
-                    let pruned = b.tighten_order_caps_until(
-                        domain,
-                        physical,
-                        i64::from(power),
-                        &self.positions,
-                        &mut caps,
-                        &mut self.bound_scratch,
-                        below,
-                        &mut self.tel.leaves.fine_orders,
-                    );
-                    self.rec.clock.lap(resume);
-                    if pruned {
-                        self.tel.leaves.fine_pruned += 1;
-                        return Ok(Leaf::Pruned);
-                    }
-                }
-                Some(caps)
-            }
-            None => None,
-        };
         // The cap of each order: its own cap, else the metric's (None: unbounded).
         let caps = caps.or_else(|| self.metric.upper().map(|c| vec![c; ORDERS]));
         if caps.as_ref().is_some_and(|caps| {
@@ -776,5 +776,126 @@ impl Engine<'_, '_> {
         let census = self.tel.leaves.census.as_mut().expect("census started");
         census.record(physical.members, team, cheap, fine);
         Ok(Leaf::Pruned)
+    }
+}
+
+#[cfg(test)]
+mod search_optimization_tests {
+    use super::*;
+    use crate::domain::CandidateDomain;
+    use crate::search::test_common::{Rng, roster, short_chart, synth_snaps};
+    use crate::search::{Constraints, PlayInput};
+    use ournotes_sim::live::model::JudgementStream;
+
+    #[test]
+    fn cheap_caps_prune_before_live_context_and_program_cache() {
+        let mut master = synth_snaps(&mut Rng::new(51_117), 5, 0, &[11]).master();
+        for member in &mut master.member_cards {
+            member.character_id = member.id;
+            member.leader_skill_id = 4;
+        }
+        master.reindex().unwrap();
+        let owned = roster(&mut Rng::new(51_118), &master);
+        let pool = Pool::new(&master, &owned).unwrap();
+        let (chart, judgement_types) = short_chart(&mut Rng::new(51_119), 2, false);
+        let request = SearchRequest {
+            objective: Objective::LiveScore {
+                score_id: 1004,
+                play: PlayInput::Stream { stream: JudgementStream::theoretical_best(&chart), judgement_types },
+                chart,
+                event: false,
+                exclude_snap_skills: false,
+                gekisou: None,
+            },
+            k: 1,
+            constraints: Constraints { no_snaps: true, ..Default::default() },
+            time_limit: None,
+        };
+        let domain = CandidateDomain::build(&pool, &request.constraints).unwrap();
+        let simulation = SimulationInput::default();
+        let limits = Limits { time_limit_ms: None, max_candidates: None, cache_entries: 64 };
+        let (song, event, _) = crate::search::objective_song(&pool, &request.objective).unwrap();
+        let physical = PhysicalDeck { members: [1, 2, 0, 3, 4], snaps: [None; 5] };
+        let power = pool.deck_power(&physical.as_deck(), song.as_ref(), event).unwrap().power();
+        let bounds = JointBounds::compile(
+            &pool,
+            &request,
+            &domain,
+            &Metric::Score,
+            None,
+            &simulation,
+            crate::search::budget::SearchBudget::unlimited(),
+        )
+        .unwrap();
+        let caps = bounds.order_cheap_caps(
+            &domain,
+            &physical,
+            i64::from(power),
+            &uniform::order_positions().into_iter().map(|(p, _)| p).collect::<Vec<_>>(),
+        );
+        let threshold = cap_sum(&caps) + 1;
+        let evaluation = expectation::aggregate(vec![SeedOutcome {
+            root_seed: 0,
+            weight: ORDERS as u64,
+            performance_order: [0, 1, 2, 3, 4],
+            final_score: 0,
+            terminal_payoff: 0,
+        }])
+        .unwrap();
+        let mut incumbent = evaluation;
+        incumbent.expected_payoff.numerator = threshold;
+        let mut engine = Engine {
+            aggregation: Aggregation::Expected,
+            pool: &pool,
+            domain: &domain,
+            request: &request,
+            prepared_live: std::cell::OnceCell::new(),
+            metric: &Metric::Score,
+            event_input: None,
+            simulation: &simulation,
+            limits: &limits,
+            budget: crate::search::budget::SearchBudget::unlimited(),
+            stop: None,
+            tel: Telemetry::default(),
+            rec: Recorder::new(Instant::now()),
+            correlated: false,
+            correlated_recent: [[0; 2]; 5],
+            resource: false,
+            bound_scratch: Default::default(),
+            bonus_scratch: Default::default(),
+            order_steps: Default::default(),
+            top: vec![Entry {
+                physical,
+                members: physical.members.map(|m| pool.members[m].id),
+                snaps: [None; 5],
+                power,
+                evaluation: incumbent,
+                terms: None,
+            }],
+            certified: None,
+            lottery_free: None,
+            splice_skills: None,
+            seen: HashSet::new(),
+            fifo: VecDeque::new(),
+            team_scores: team_scores::TeamScores::new(64),
+            programs: program_cache::ProgramCache::new(program_cache::DEFAULT_PROGRAM_CACHE_BYTES),
+            song: song.as_ref(),
+            event,
+            skip: None,
+            live: true,
+            orders: uniform::all_orders(),
+            positions: uniform::order_positions().into_iter().map(|(p, _)| p).collect(),
+            seeded: HashSet::new(),
+            root_order: None,
+            warm: None,
+            progress: None,
+            offered: None,
+        };
+        let leaf = engine.evaluate_orders(&physical, power, Some((&bounds, &domain))).unwrap();
+        assert!(matches!(leaf, Leaf::Pruned));
+        assert_eq!(engine.tel.leaves.cheap_pruned, 1);
+        assert!(engine.prepared_live.get().is_none(), "a pruned leaf must not prepare the live");
+        assert_eq!(engine.tel.caches.team_scores.lookups, 0);
+        assert_eq!(engine.tel.caches.programs.lookups, 0);
     }
 }

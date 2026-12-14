@@ -338,9 +338,30 @@ pub(crate) fn solve_physical_impl(
                     if matches!(strategy, Strategy::BranchAndBound) && plan.joint.is_none() {
                         fallback_power_seed(&mut engine)?;
                     }
-                    engine.rec.begin(&mut engine.tel, "search", None);
-                    maximum::search(&mut engine, &plan.domain, plan.joint.as_ref())?;
-                    engine.rec.end(&mut engine.tel);
+                    if let Some(bounds) = plan.joint.as_ref().filter(|b| b.is_order_maximum()) {
+                        // One unit of mass: the assignment envelope covers each order, and leaves still maximize exactly.
+                        let orders = [([0, 1, 2, 3, 4], 1)];
+                        engine.correlated = bounds.correlation_worthwhile(pool, &plan.domain, &orders)?;
+                        engine.resource = bounds.resource_worthwhile(pool, &plan.domain, &orders, engine.correlated)?;
+                        engine.tel.environment.bounds.correlated = engine.correlated;
+                        engine.tel.environment.bounds.resource = engine.resource;
+                        engine.warm = warm::Warm::new(&plan.domain, bounds, &orders);
+                        warm::seed(&mut engine)?;
+                        engine.rec.begin(&mut engine.tel, "search", None);
+                        (engine.rec.tracked, engine.rec.bounded) = (true, true);
+                        if bounds.prefers_compositions() && !bounds.uses_class_search() {
+                            engine.tel.environment.traversal = Traversal::Composition;
+                            composition::solve(&plan.domain, bounds, &orders, &mut engine)?;
+                        } else {
+                            let mut physical = PhysicalDeck { members: [0; 5], snaps: [None; 5] };
+                            ordered_root(&mut physical, &plan.domain, bounds, &orders, &mut engine)?;
+                        }
+                        engine.rec.end(&mut engine.tel);
+                    } else {
+                        engine.rec.begin(&mut engine.tel, "search", None);
+                        maximum::search(&mut engine, &plan.domain, plan.joint.as_ref())?;
+                        engine.rec.end(&mut engine.tel);
+                    }
                 }
             }
             Strategy::Exhaustive | Strategy::BranchAndBound => {

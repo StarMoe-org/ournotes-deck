@@ -110,6 +110,7 @@ impl RootOrder {
             if domain.leader().is_some_and(|l| l != m)
                 || domain.required().iter().any(|&r| r != m && e.pool.members[r].character_id == character)
                 || !domain.allows_pair(m, snap)
+                || !domain.can_complete_snaps(&[snap], 4)
                 || !bounds.allows(SLOTS[0], choice)
             {
                 continue;
@@ -302,7 +303,19 @@ fn dive(w: &Warm<'_>, leader: (usize, usize), e: &mut Engine<'_, '_>) -> Result<
             }
             p.members[slot] = m;
             p.snaps[slot] = snap;
-            if !domain.can_complete_snaps(&p.snaps, 4 - depth) {
+            if domain.has_snap_constraints()
+                && !domain.can_complete_snaps(&SLOTS.map(|s| p.snaps[s])[..=depth], 4 - depth)
+            {
+                continue;
+            }
+            if domain.has_member_constraints()
+                && !domain.can_complete_members(
+                    pool,
+                    &SLOTS.map(|s| p.members[s])[..=depth],
+                    4 - depth,
+                    domain.members(),
+                )
+            {
                 continue;
             }
             let value = bounds.warm_upper(pool, domain, &p, depth + 1, &w.orders)?;

@@ -91,9 +91,7 @@ pub(super) struct PrefixCharacterTables {
     /// Position-mean gains give every position the same rows, indexed by profile, scale and character.
     rows: Vec<TopSnaps>,
     characters: Vec<i64>,
-    /// By profile and scale, the largest quantized edge of the pairs of the choice order from each offset on
-    /// (`suffix`, one more offset than pairs) and of each of its blocks of [`PAIR_BLOCK`] pairs (`blocks`); empty
-    /// past their storage gate.
+    /// Maxima per block and per suffix of whole blocks. A partial first block can only raise the cap.
     suffix: Vec<i64>,
     blocks: Vec<i64>,
 }
@@ -119,10 +117,10 @@ impl PrefixCharacterTables {
         let n = b.choices.len();
         let nb = n.div_ceil(PAIR_BLOCK);
         let sets = b.lead.len().checked_mul(3)?;
-        if sets.checked_mul(n + 1 + nb)? > 2_000_000 {
+        if sets.checked_mul(nb.checked_mul(2)?)? > 2_000_000 {
             return Some(());
         }
-        let (mut suffix, mut blocks) = (vec![0i64; sets * (n + 1)], vec![0i64; sets * nb]);
+        let (mut suffix, mut blocks) = (vec![0i64; sets * nb], vec![0i64; sets * nb]);
         for profile in 0..b.lead.len() {
             for (scale, &r) in b.correlation_scales.iter().enumerate() {
                 let set = profile * 3 + scale;
@@ -130,9 +128,13 @@ impl PrefixCharacterTables {
                     let (m, choice) = b.choices[i];
                     let power = b.a[m] + b.lead[profile][m] + if choice == 0 { 0 } else { b.w[m][choice - 1] };
                     let q = super::prefix_resource::quantized(power, b.gains[m][choice][0], r)?;
-                    suffix[set * (n + 1) + i] = suffix[set * (n + 1) + i + 1].max(q);
                     let block = &mut blocks[set * nb + i / PAIR_BLOCK];
                     *block = (*block).max(q);
+                }
+                let mut largest = 0;
+                for i in (set * nb..(set + 1) * nb).rev() {
+                    largest = largest.max(blocks[i]);
+                    suffix[i] = largest;
                 }
             }
         }
@@ -306,7 +308,11 @@ impl JointBounds {
     pub(crate) fn character_set_upper(&self, pairs: &CharacterPairs, offset: usize, blocks: bool) -> Option<i128> {
         let t = self.prefix_character.as_ref()?;
         let n = self.choices.len();
-        let (table, width) = if blocks { (&t.blocks, n.div_ceil(PAIR_BLOCK)) } else { (&t.suffix, n + 1) };
+        let width = n.div_ceil(PAIR_BLOCK);
+        let (table, offset) = if blocks { (&t.blocks, offset) } else { (&t.suffix, offset / PAIR_BLOCK) };
+        if offset >= width {
+            return None;
+        }
         if table.is_empty() {
             return None;
         }
@@ -458,6 +464,65 @@ mod tests {
             }
         }
         residual_value(&retained[..rows.len()])
+    }
+
+    fn bounds_with_choices(n: usize) -> super::super::JointBounds {
+        super::super::JointBounds {
+            a: vec![10],
+            w: vec![vec![]],
+            lead: vec![vec![0]],
+            profile: vec![0],
+            gains: vec![vec![[1.0; 5]]],
+            order_gains: vec![vec![[1.0; 5]]],
+            spread: vec![],
+            spread_top: [0.0; 6],
+            column: [0.0; 5],
+            a0: 1.0,
+            global: 1.0,
+            eps: 0.0,
+            points: None,
+            min_final_life: None,
+            fine: None,
+            correlation_scales: [0.25, 1.0, 4.0],
+            tails: None,
+            composition: None,
+            modules: Vec::new(),
+            gekisou: false,
+            class_search: false,
+            class_resource_caps: false,
+            prefix_resource: None,
+            prefix_character: None,
+            rules: None,
+            relax_tables: None,
+            forced_tables: Default::default(),
+            step_pairs: None,
+            choices: vec![(0, 0); n],
+            carrier_levels: None,
+            carrier_split: None,
+            laws: Vec::new(),
+            law_clusters: None,
+            part: None,
+            order_potentials: None,
+            order_offset: 0.0,
+            root_keys: None,
+        }
+    }
+
+    #[test]
+    fn character_suffix_maxima_store_one_value_per_block() {
+        let count = super::PAIR_BLOCK * 4 + 7;
+        let bounds = bounds_with_choices(count);
+        let mut tables = super::PrefixCharacterTables {
+            rows: Vec::new(),
+            characters: Vec::new(),
+            suffix: Vec::new(),
+            blocks: Vec::new(),
+        };
+        tables.compile_maxima(&bounds).unwrap();
+
+        let blocks = count.div_ceil(super::PAIR_BLOCK);
+        assert_eq!(tables.suffix.len(), 3 * blocks);
+        assert_eq!(tables.blocks.len(), 3 * blocks);
     }
 
     #[test]

@@ -8,11 +8,11 @@ See [account input](account-input.md) for the account envelope.
 {"format":"ournotes-deck.recommendation-request/2","goal":{"kind":"freeLive","musicId":10,"difficulty":"expert","accuracy":{"greatFraction":0}},"metric":{"kind":"score"},"k":5,"limits":{"timeLimitMs":null}}
 ```
 
-The goal grammar includes `power`, `skip`, `freeLive`, `missionLive`, `battleLive`, `arenaLive`, and `challengeLive`.
+The goal grammar includes `power`, `skip`, `freeLive`, `missionLive`, `battleLive`, `arenaLive`, `challengeLive`, and `tryLive`.
 `capabilities()` reports which goal/metric pairs this build actually computes, plus the unsupported pairs.
 A supported pair can still reject an unsupported skill or lifecycle, and support is not a latency guarantee.
-Battle/Arena use the declared room policy and native rank-1 confirmation on range completion. Custom ranks remain
-unsupported. LUCK uses certified score laws over the native lottery probabilities; a rank is proved only by separated
+Battle/Arena use the declared room policy and per-range rank assumptions (`rank` or `ranks`, 1..=5) with native 1.3.1
+completion-time range-score queries. LUCK uses certified score laws over the native lottery probabilities; a rank is proved only by separated
 bounds or a verified equal-program certificate. An overlapping frontier remains `RefinementRequired` and unproven.
 
 Live values average all 120 member performance orders. Snaps stay paired with their members. Nonleader layout is
@@ -133,6 +133,10 @@ bound reaches the others' lower bounds. Its score is that order's expected score
 and `scoreInterval` keep the proved bounds while the value is not exact.
 
 For every team the maximum value is at least its expected value.
+
+For large non-certified live-score domains (at least 128 choices) under `maximum` aggregation, the search uses
+order-specific bounds with the single unit-mass order described in [Maximum aggregation](search.md#maximum-aggregation);
+this changes only bound compilation and traversal, not the maximum value, canonical team identity or tie order.
 
 
 ## Event-item rewards
