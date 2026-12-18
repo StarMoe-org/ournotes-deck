@@ -872,20 +872,27 @@ pub(crate) fn parse_request(data: &DeckData, w: RequestWire, issues: &mut Issues
     // Gekisou ranks 1..=5 & per-range ranks.
     let mut range_ranks: Option<[i64; 3]> = None;
     let rank = if matches!(kind, GoalKind::BattleLive | GoalKind::ArenaLive) {
-        let base_rank = g.rank.unwrap_or(1);
-        if !(1..=5).contains(&base_rank) {
-            issues.add("goal.rank", "input", format!("rank {base_rank} must be in 1..=5"));
-        }
-        let ranks = if let Some(rs) = g.ranks {
-            if rs.iter().any(|&r| !(1..=5).contains(&r)) {
-                issues.add("goal.ranks", "input", "each rank in goal.ranks must be in 1..=5");
-            }
-            rs
+        if arena_sections.is_some() {
+            // Arena section-priority search values a range win at 1st place and a loss at 2nd place; the declared
+            // placements do not describe its objective and must not change its reference formation or score.
+            range_ranks = Some([1, 1, 1]);
+            Some(1)
         } else {
-            [base_rank; 3]
-        };
-        range_ranks = Some(ranks);
-        Some(base_rank)
+            let base_rank = g.rank.unwrap_or(1);
+            if !(1..=5).contains(&base_rank) {
+                issues.add("goal.rank", "input", format!("rank {base_rank} must be in 1..=5"));
+            }
+            let ranks = if let Some(rs) = g.ranks {
+                if rs.iter().any(|&r| !(1..=5).contains(&r)) {
+                    issues.add("goal.ranks", "input", "each rank in goal.ranks must be in 1..=5");
+                }
+                rs
+            } else {
+                [base_rank; 3]
+            };
+            range_ranks = Some(ranks);
+            Some(base_rank)
+        }
     } else if kind == GoalKind::MissionLive {
         if let Some(r) = g.rank
             && r != 1

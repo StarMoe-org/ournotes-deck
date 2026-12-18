@@ -10,14 +10,16 @@ use crate::recommendation::multi_song::{
     build_target_search_request, canonical_layout_from_ids, enumerate_small_domain, run_shared_mean,
 };
 use crate::recommendation::parse::{MultiSongMode, Parsed, SongTarget};
-use crate::recommendation::results::{memory, result_of};
+use crate::recommendation::results::{continuation_of, memory, result_of};
 use crate::recommendation::{
-    AnswerResult, ContinuationTeam, CoverageReport, Layout, ORDERS, OptimalityReport, Pair, RewardSamplingReport,
-    SectionPerformance, Team, TeamAggregate, TeamSongScore, TeamValue, filter_valid_seeds,
+    ANSWER_FORMAT, Answer, AnswerProgress, AnswerResult, ContinuationTeam, CoverageReport, Layout, ORDERS,
+    OptimalityReport, Pair, RewardSamplingReport, SectionPerformance, Status, Team, TeamAggregate, TeamSongScore,
+    TeamValue, filter_valid_seeds,
 };
 use crate::search::expectation::{self, PhysicalDeck};
+use crate::search::physical::ProgressHook;
 use crate::search::uniform;
-use crate::types::{Aggregation, MAX_K, Strategy};
+use crate::types::{Aggregation, MAX_K, RecommendationOutcome, Strategy};
 use ournotes_sim::Error;
 use ournotes_sim::cards::Roster;
 use ournotes_sim::data::DeckData;
@@ -60,12 +62,18 @@ struct RankedSectionCandidate {
     win_avg: f64,
 }
 
+fn deadline_reached(start: Instant, limit_ms: Option<u64>) -> bool {
+    limit_ms.is_some_and(|ms| start.elapsed() >= Duration::from_millis(ms))
+}
+
 fn eval_song_section(
     built: &crate::handler::BuiltProblem<'_>,
     members: [i64; 5],
     snaps: [Option<i64>; 5],
     root_seeds: &[u32],
-) -> Result<SongSectionData, Error> {
+    start: Instant,
+    limit_ms: Option<u64>,
+) -> Result<Option<SongSectionData>, Error> {
     let deck = built.pool.deck(members, snaps, [0, 1, 2, 3, 4])?;
     let physical = PhysicalDeck { members: deck.members, snaps: deck.snaps };
     let ctx = expectation::context(&built.pool, &physical, &built.context.request.objective)?;
@@ -99,6 +107,9 @@ fn eval_song_section(
     let mut r2_sum = [0.0f64; 3];
 
     for &order in &all_orders {
+        if deadline_reached(start, limit_ms) {
+            return Ok(None);
+        }
         let performers = order.map(|slot| ctx.performers[slot].clone());
         let mut ord_base = 0.0f64;
         let mut ord_total = 0.0f64;
@@ -106,11 +117,16 @@ fn eval_song_section(
         let mut ord_r1 = [0.0f64; 3];
         let mut ord_r2 = [0.0f64; 3];
         for &seed in seeds {
+            if deadline_reached(start, limit_ms) {
+                return Ok(None);
+            }
             let mut model = ctx.model(built.pool.master, &performers)?;
             let total_score = model.run_with_random(&ctx.play, &ctx.delta_times, LiveRandom::new(seed as i32))?;
-            let rank_bonus = model.rank_bonus_score();
-            let base_score = total_score.saturating_sub(rank_bonus);
-            ord_base += f64::from(base_score);
+            // `rank_bonus_score()` only counts fixed scores replayed after a rewind, not the bonuses actually
+            // added to the score; subtract the confirmed bonuses instead to recover the base score.
+            let applied_bonus: i64 = model.gekisou_rank_bonuses().iter().map(|b| i64::from(b.2)).sum();
+            let base_score = i64::from(total_score) - applied_bonus;
+            ord_base += base_score as f64;
             ord_total += f64::from(total_score);
             let ranges = model.gekisou_ranges();
             for r in 0..3 {
@@ -121,7 +137,7 @@ fn eval_song_section(
                         _ => rg.just_count,
                     };
                     ord_m[r] += f64::from(mv);
-                    let rscore = rg.end_score.saturating_sub(rg.start_score).max(0) as i64;
+                    let rscore = i64::from(rg.end_score.wrapping_sub(rg.start_score));
                     ord_r1[r] += (rscore * rank_factors[r][0] / 100) as f64;
                     ord_r2[r] += (rscore * rank_factors[r][1] / 100) as f64;
                 }
@@ -150,7 +166,7 @@ fn eval_song_section(
         rank2_bonus_mean[r] = r2_sum[r] / ORDERS as f64;
     }
 
-    Ok(SongSectionData {
+    Ok(Some(SongSectionData {
         power,
         base_mean: base_sum / ORDERS as f64,
         total_min,
@@ -161,7 +177,7 @@ fn eval_song_section(
         mean_metrics,
         rank1_bonus_mean,
         rank2_bonus_mean,
-    })
+    }))
 }
 
 fn eval_team_section_profile(
@@ -169,25 +185,32 @@ fn eval_team_section_profile(
     members: [i64; 5],
     snaps: [Option<i64>; 5],
     root_seeds: &[u32],
-) -> Result<TeamSectionProfile, Error> {
+    start: Instant,
+    limit_ms: Option<u64>,
+) -> Result<Option<TeamSectionProfile>, Error> {
     let (key, layout) = canonical_layout_from_ids(members, snaps);
     let mut songs = Vec::with_capacity(builts.len());
     let mut sum_base = 0.0f64;
     let mut sum_power = 0i64;
     for built in builts {
-        let s = eval_song_section(built, layout.members, layout.snaps, root_seeds)?;
+        if deadline_reached(start, limit_ms) {
+            return Ok(None);
+        }
+        let Some(s) = eval_song_section(built, layout.members, layout.snaps, root_seeds, start, limit_ms)? else {
+            return Ok(None);
+        };
         sum_base += s.base_mean;
         sum_power += i64::from(s.power);
         songs.push(s);
     }
     let n = builts.len().max(1) as f64;
-    Ok(TeamSectionProfile {
+    Ok(Some(TeamSectionProfile {
         key,
         layout,
         power: (sum_power / builts.len().max(1) as i64) as i32,
         base_mean: sum_base / n,
         songs,
-    })
+    }))
 }
 
 /// Exact head-to-head win probability (win = 1.0, tie = 0.5, loss = 0.0) across all 120×120 order pairs.
@@ -313,6 +336,7 @@ fn compare_section_desc(a: &RankedSectionCandidate, b: &RankedSectionCandidate) 
         .then_with(|| a.profile.key.cmp(&b.profile.key))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn section_candidate_to_team(
     cand: &RankedSectionCandidate,
     rank: usize,
@@ -321,6 +345,7 @@ fn section_candidate_to_team(
     builts: &[crate::handler::BuiltProblem<'_>],
     parsed: &Parsed,
     proven: bool,
+    lightweight: bool,
 ) -> Team {
     let aggregate = shared.then(|| TeamAggregate {
         kind: "mean",
@@ -340,7 +365,7 @@ fn section_candidate_to_team(
             })
             .collect(),
     });
-    let just_window = (!shared)
+    let just_window = (!shared && !lightweight)
         .then(|| {
             builts
                 .first()
@@ -375,7 +400,123 @@ fn section_candidate_to_team(
     }
 }
 
+/// An empty answer for a run whose time limit expired before any candidate could be evaluated.
+fn empty_time_limit_result(
+    parsed: &Parsed,
+    scope: &Value,
+    total: usize,
+    shared: bool,
+    sampled: bool,
+    root_seeds: &[u32],
+    start: Instant,
+) -> AnswerResult {
+    let mut account = scope.clone();
+    account["goal"] = json!(parsed.kind.name());
+    AnswerResult {
+        goal: parsed.goal.clone(),
+        metric: parsed.metric.clone(),
+        aggregation: Aggregation::Expected,
+        maximum_model: None,
+        phase: "done",
+        exit_reason: Some("timeLimit"),
+        coverage: shared.then_some(CoverageReport { covered: 0, total, proven: 0 }),
+        reward_sampling: sampled
+            .then_some(RewardSamplingReport { kind: "fixedRoots", root_seeds: root_seeds.to_vec() }),
+        elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
+        optimality: OptimalityReport {
+            proven: false,
+            lower_bound: None,
+            upper_bound: None,
+            best_gap: None,
+            kth_gap: None,
+            fraction: None,
+        },
+        teams: Vec::new(),
+        account,
+        telemetry: json!({ "arenaSections": { "songs": total, "evaluated": 0 }, "memory": memory() }),
+    }
+}
+
+/// Emit a `final: false` progress answer when `interval` has passed since `last_report` and a candidate exists.
+#[allow(clippy::too_many_arguments)]
+fn report_sections_progress(
+    progress: &mut Option<AnswerProgress<'_>>,
+    last_report: &mut Instant,
+    ranked: &[RankedSectionCandidate],
+    parsed: &Parsed,
+    shared: bool,
+    builts: &[crate::handler::BuiltProblem<'_>],
+    scope: &Value,
+    dataset_id: &Option<String>,
+    total: usize,
+    evaluated: usize,
+    root_seeds: &[u32],
+    sampled: bool,
+    reference_base_mean: f64,
+    max_base_loss: f64,
+    start: Instant,
+) {
+    let Some(AnswerProgress { interval, report }) = progress.as_mut() else {
+        return;
+    };
+    if ranked.is_empty() || last_report.elapsed() < *interval {
+        return;
+    }
+    *last_report = Instant::now();
+    let teams: Vec<Team> = ranked
+        .iter()
+        .enumerate()
+        .map(|(i, c)| section_candidate_to_team(c, i + 1, &parsed.targets, shared, builts, parsed, false, true))
+        .collect();
+    let lower_bound = teams.first().and_then(|t| t.value.as_ref().map(|v| json!(v.score)));
+    let mut account = scope.clone();
+    account["goal"] = json!(parsed.kind.name());
+    let res = AnswerResult {
+        goal: parsed.goal.clone(),
+        metric: parsed.metric.clone(),
+        aggregation: Aggregation::Expected,
+        maximum_model: None,
+        phase: "search",
+        exit_reason: None,
+        coverage: shared.then_some(CoverageReport { covered: total, total, proven: 0 }),
+        reward_sampling: sampled
+            .then_some(RewardSamplingReport { kind: "fixedRoots", root_seeds: root_seeds.to_vec() }),
+        elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
+        optimality: OptimalityReport {
+            proven: false,
+            lower_bound,
+            upper_bound: None,
+            best_gap: None,
+            kth_gap: None,
+            fraction: None,
+        },
+        teams,
+        account,
+        telemetry: json!({
+            "arenaSections": {
+                "songs": total,
+                "evaluated": evaluated,
+                "referenceBaseMean": reference_base_mean,
+                "maxBaseLoss": max_base_loss,
+            },
+            "memory": memory(),
+        }),
+    };
+    let continuation = continuation_of(&res.teams);
+    report(&Answer {
+        format: ANSWER_FORMAT,
+        dataset_id: dataset_id.clone(),
+        is_final: false,
+        status: Status::Ok,
+        missing: Vec::new(),
+        errors: Vec::new(),
+        result: Some(res),
+        continuation,
+    });
+}
+
 /// Run Arena section-priority search (`goal.arena.objective == "sections"`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_arena_sections(
     data: &DeckData,
     roster: &Roster,
@@ -383,6 +524,7 @@ pub(crate) fn run_arena_sections(
     raw_seeds: &[ContinuationTeam],
     scope: &Value,
     dataset_id: Option<String>,
+    mut progress: Option<AnswerProgress<'_>>,
     start: Instant,
 ) -> Result<AnswerResult, Error> {
     let cfg = parsed
@@ -394,7 +536,7 @@ pub(crate) fn run_arena_sections(
     }
     let shared = parsed.multi_song_mode == Some(MultiSongMode::Mean) || total > 1;
     let total_limit_ms = parsed.search.limits.time_limit_ms;
-    let expired = || total_limit_ms.is_some_and(|ms| start.elapsed() >= Duration::from_millis(ms));
+    let expired = || deadline_reached(start, total_limit_ms);
 
     // Build reusable per-song problems.
     let mut builts = Vec::with_capacity(total);
@@ -456,7 +598,7 @@ pub(crate) fn run_arena_sections(
     }
 
     // Step 1: Find the reference max-score team (using up to 35% of the budget).
-    let ref_budget_ms = total_limit_ms.map(|ms| (ms * 35 / 100).max(50));
+    let ref_budget_ms = total_limit_ms.map(|ms| ((ms * 35) / 100).max(50).min(ms));
     let mut ref_parsed_search = parsed.search.clone();
     ref_parsed_search.limits.time_limit_ms = ref_budget_ms;
     ref_parsed_search.k = parsed.k.clamp(8, MAX_K);
@@ -486,7 +628,9 @@ pub(crate) fn run_arena_sections(
             raw_miss_every: parsed.raw_miss_every,
             range_ranks: parsed.range_ranks,
         };
-        let res = run_shared_mean(data, roster, &ref_parsed, raw_seeds, scope, dataset_id, None, start)?;
+        let ref_progress = progress.as_mut().map(|p| AnswerProgress { interval: p.interval, report: &mut *p.report });
+        let res =
+            run_shared_mean(data, roster, &ref_parsed, raw_seeds, scope, dataset_id.clone(), ref_progress, start)?;
         for t in &res.teams {
             proposal_decks.push((t.layout.members, t.layout.snaps));
         }
@@ -495,7 +639,28 @@ pub(crate) fn run_arena_sections(
     } else {
         let initial = filter_valid_seeds(data, roster, &ref_parsed_search.constraints, raw_seeds, None);
         ref_parsed_search.initial_decks = initial;
-        let out = crate::engine::recommend_hooked(data, roster, &ref_parsed_search, None)?;
+        let out = if let Some(AnswerProgress { interval, report }) = progress.as_mut() {
+            let report = &mut **report;
+            let mut forward = |out: RecommendationOutcome| {
+                if let Ok(result) = result_of(&out, parsed, Some((data, roster)), scope, start, false) {
+                    let continuation = continuation_of(&result.teams);
+                    report(&Answer {
+                        format: ANSWER_FORMAT,
+                        dataset_id: dataset_id.clone(),
+                        is_final: false,
+                        status: Status::Ok,
+                        missing: Vec::new(),
+                        errors: Vec::new(),
+                        result: Some(result),
+                        continuation,
+                    });
+                }
+            };
+            let hook = ProgressHook { interval: *interval, report: &mut forward };
+            crate::engine::recommend_hooked_started(data, roster, &ref_parsed_search, Some(hook), start)?
+        } else {
+            crate::engine::recommend_hooked_started(data, roster, &ref_parsed_search, None, start)?
+        };
         let res = result_of(&out, parsed, Some((data, roster)), scope, start, false)?;
         for t in &res.teams {
             proposal_decks.push((t.layout.members, t.layout.snaps));
@@ -504,33 +669,48 @@ pub(crate) fn run_arena_sections(
     };
 
     let Some(ref_layout) = ref_team_layout else {
+        if expired() {
+            return Ok(empty_time_limit_result(parsed, scope, total, shared, sampled, &root_seeds, start));
+        }
         return Err(Error::Domain("arena section search found no reference formation".into()));
     };
-    let ref_profile = eval_team_section_profile(&builts, ref_layout.members, ref_layout.snaps, &root_seeds)?;
+    let Some(ref_profile) =
+        eval_team_section_profile(&builts, ref_layout.members, ref_layout.snaps, &root_seeds, start, total_limit_ms)?
+    else {
+        return Ok(empty_time_limit_result(parsed, scope, total, shared, sampled, &root_seeds, start));
+    };
     let min_base_mean = ref_profile.base_mean * (1.0 - cfg.max_base_loss);
 
     let mut visited: HashSet<CanonicalKey> = HashSet::new();
     let mut ranked: Vec<RankedSectionCandidate> = Vec::new();
     let mut evaluated = 0usize;
+    let mut last_report = Instant::now();
 
     let consider = |members: [i64; 5],
                     snaps: [Option<i64>; 5],
                     visited: &mut HashSet<CanonicalKey>,
                     ranked: &mut Vec<RankedSectionCandidate>,
                     evaluated: &mut usize|
-     -> Result<(), Error> {
+     -> Result<bool, Error> {
+        if expired() {
+            return Ok(false);
+        }
         let Ok(deck) = pool.deck(members, snaps, [0, 1, 2, 3, 4]) else {
-            return Ok(());
+            return Ok(true);
         };
         let phys = PhysicalDeck { members: deck.members, snaps: deck.snaps };
         if !domain.check_deck(pool, &phys) {
-            return Ok(());
+            return Ok(true);
         }
         let (key, layout) = canonical_layout_from_ids(members, snaps);
         if !visited.insert(key) {
-            return Ok(());
+            return Ok(true);
         }
-        let profile = eval_team_section_profile(&builts, layout.members, layout.snaps, &root_seeds)?;
+        let Some(profile) =
+            eval_team_section_profile(&builts, layout.members, layout.snaps, &root_seeds, start, total_limit_ms)?
+        else {
+            return Ok(false);
+        };
         *evaluated += 1;
         if profile.base_mean + 1e-6 >= min_base_mean {
             let perf = evaluate_against_reference(&profile, &ref_profile, cfg.max_base_loss, sampled);
@@ -539,11 +719,35 @@ pub(crate) fn run_arena_sections(
             ranked.sort_by(compare_section_desc);
             ranked.truncate(parsed.k);
         }
-        Ok(())
+        Ok(true)
+    };
+    let emit_progress = |progress: &mut Option<AnswerProgress<'_>>,
+                         last_report: &mut Instant,
+                         ranked: &[RankedSectionCandidate],
+                         evaluated: usize| {
+        report_sections_progress(
+            progress,
+            last_report,
+            ranked,
+            parsed,
+            shared,
+            &builts,
+            scope,
+            &dataset_id,
+            total,
+            evaluated,
+            &root_seeds,
+            sampled,
+            ref_profile.base_mean,
+            cfg.max_base_loss,
+            start,
+        );
     };
 
     // Always evaluate the reference team itself first so ranked is never empty.
-    consider(ref_profile.layout.members, ref_profile.layout.snaps, &mut visited, &mut ranked, &mut evaluated)?;
+    if consider(ref_profile.layout.members, ref_profile.layout.snaps, &mut visited, &mut ranked, &mut evaluated)? {
+        emit_progress(&mut progress, &mut last_report, &ranked, evaluated);
+    }
 
     let mut proven = false;
     if let Some(all_decks) = enumerate_small_domain(pool, domain, 96) {
@@ -553,7 +757,11 @@ pub(crate) fn run_arena_sections(
                 finished = false;
                 break;
             }
-            consider(m, s, &mut visited, &mut ranked, &mut evaluated)?;
+            if !consider(m, s, &mut visited, &mut ranked, &mut evaluated)? {
+                finished = false;
+                break;
+            }
+            emit_progress(&mut progress, &mut last_report, &ranked, evaluated);
         }
         proven = finished && !sampled;
     } else {
@@ -562,13 +770,19 @@ pub(crate) fn run_arena_sections(
             if expired() {
                 break;
             }
-            consider(m, s, &mut visited, &mut ranked, &mut evaluated)?;
+            if !consider(m, s, &mut visited, &mut ranked, &mut evaluated)? {
+                break;
+            }
+            emit_progress(&mut progress, &mut last_report, &ranked, evaluated);
         }
         for seed in filter_valid_seeds(data, roster, &parsed.search.constraints, raw_seeds, None) {
             if expired() {
                 break;
             }
-            consider(seed.members, seed.snaps, &mut visited, &mut ranked, &mut evaluated)?;
+            if !consider(seed.members, seed.snaps, &mut visited, &mut ranked, &mut evaluated)? {
+                break;
+            }
+            emit_progress(&mut progress, &mut last_report, &ranked, evaluated);
         }
         // Gather mission-focused proposals (e.g. requiring 1..=2 members for each active mission type).
         let active_missions: Vec<usize> = (0..3)
@@ -590,13 +804,22 @@ pub(crate) fn run_arena_sections(
             m_req.constraints.min_mission_members[m_idx] =
                 m_req.constraints.min_mission_members[m_idx].max(2);
             m_req.k = 6;
-            m_req.limits.time_limit_ms = Some(total_limit_ms.map(|ms| (ms / 12).max(25)).unwrap_or(100));
+            m_req.limits.time_limit_ms = match total_limit_ms {
+                Some(ms) => {
+                    let elapsed = start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+                    Some((ms / 12).max(25).min(ms.saturating_sub(elapsed)))
+                }
+                None => Some(100),
+            };
             if let Ok(out) = crate::engine::recommend_hooked(data, roster, &m_req, None) {
                 for d in out.results {
                     if expired() {
                         break;
                     }
-                    consider(d.members, d.snaps, &mut visited, &mut ranked, &mut evaluated)?;
+                    if !consider(d.members, d.snaps, &mut visited, &mut ranked, &mut evaluated)? {
+                        break;
+                    }
+                    emit_progress(&mut progress, &mut last_report, &ranked, evaluated);
                 }
             }
         }
@@ -605,55 +828,70 @@ pub(crate) fn run_arena_sections(
         let snap_ids: Vec<i64> = domain.snaps().iter().map(|&i| pool.snaps[i].id).collect();
         let mut improved = true;
         let mut rounds = 0usize;
-        while improved && rounds < 3 && !expired() {
+        'polish: while improved && rounds < 3 && !expired() {
             improved = false;
             rounds += 1;
             let frontier: Vec<Layout> = ranked.iter().take(3).map(|r| r.profile.layout.clone()).collect();
             let prev_best = ranked.first().map(|r| r.win_avg).unwrap_or(-1.0);
             for base in frontier {
+                if expired() {
+                    break 'polish;
+                }
                 for slot in [0, 1, 3, 4] {
                     if expired() {
-                        break;
+                        break 'polish;
                     }
                     let mut m = base.members;
                     let mut s = base.snaps;
                     m.swap(2, slot);
                     s.swap(2, slot);
-                    consider(m, s, &mut visited, &mut ranked, &mut evaluated)?;
+                    if !consider(m, s, &mut visited, &mut ranked, &mut evaluated)? {
+                        break 'polish;
+                    }
+                    emit_progress(&mut progress, &mut last_report, &ranked, evaluated);
                 }
                 for i in 0..5 {
                     for j in (i + 1)..5 {
                         if expired() {
-                            break;
+                            break 'polish;
                         }
                         if base.snaps[i] != base.snaps[j] {
                             let mut s = base.snaps;
                             s.swap(i, j);
-                            consider(base.members, s, &mut visited, &mut ranked, &mut evaluated)?;
+                            if !consider(base.members, s, &mut visited, &mut ranked, &mut evaluated)? {
+                                break 'polish;
+                            }
+                            emit_progress(&mut progress, &mut last_report, &ranked, evaluated);
                         }
                     }
                 }
                 for slot in 0..5 {
                     for &sid in snap_ids.iter().take(16) {
                         if expired() {
-                            break;
+                            break 'polish;
                         }
                         if !base.snaps.contains(&Some(sid)) {
                             let mut s = base.snaps;
                             s[slot] = Some(sid);
-                            consider(base.members, s, &mut visited, &mut ranked, &mut evaluated)?;
+                            if !consider(base.members, s, &mut visited, &mut ranked, &mut evaluated)? {
+                                break 'polish;
+                            }
+                            emit_progress(&mut progress, &mut last_report, &ranked, evaluated);
                         }
                     }
                 }
                 for slot in 0..5 {
                     for &mid in member_ids.iter().take(24) {
                         if expired() {
-                            break;
+                            break 'polish;
                         }
                         if !base.members.contains(&mid) {
                             let mut m = base.members;
                             m[slot] = mid;
-                            consider(m, base.snaps, &mut visited, &mut ranked, &mut evaluated)?;
+                            if !consider(m, base.snaps, &mut visited, &mut ranked, &mut evaluated)? {
+                                break 'polish;
+                            }
+                            emit_progress(&mut progress, &mut last_report, &ranked, evaluated);
                         }
                     }
                 }
@@ -667,7 +905,7 @@ pub(crate) fn run_arena_sections(
     let final_teams: Vec<Team> = ranked
         .iter()
         .enumerate()
-        .map(|(i, c)| section_candidate_to_team(c, i + 1, &parsed.targets, shared, &builts, parsed, proven))
+        .map(|(i, c)| section_candidate_to_team(c, i + 1, &parsed.targets, shared, &builts, parsed, proven, false))
         .collect();
     let lower_bound = final_teams.first().and_then(|t| t.value.as_ref().map(|v| json!(v.score)));
     let mut account = scope.clone();

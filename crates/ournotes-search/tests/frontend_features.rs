@@ -1013,6 +1013,187 @@ fn arena_sections_priority_search() {
     assert!(sp.all_win.is_some());
     assert!(sp.metrics.is_some());
     assert!(sp.baseline_metrics.is_some());
+
+    // Base score excludes the rank bonus: compare with the same team's rank-1 and rank-5 expected scores.
+    let layout = res.teams[0].layout.clone();
+    let mut score_req = json!({
+        "format": "ournotes-deck.recommendation-request/2",
+        "goal": {
+            "kind": "arenaLive",
+            "arena": {
+                "bandId": 1,
+                "musicType": 1,
+                "missions": [1, 3, 1],
+                "mode": "individual",
+                "objective": "score"
+            },
+            "musicId": 10,
+            "difficulty": "expert",
+            "rank": 1
+        },
+        "k": 1,
+        "constraints": {
+            "leader": layout.members[2],
+            "includeMembers": layout.members.iter().copied().filter(|&m| m != layout.members[2]).collect::<Vec<_>>(),
+            "noSnaps": true
+        },
+        "limits": {"timeLimitMs": null}
+    });
+    let expected_score = |req: &Value| -> f64 {
+        let ans = recommend_account(&data, &account.to_string(), &req.to_string(), None);
+        assert_eq!(ans.status, Status::Ok, "{:?}", ans.errors);
+        let value = ans.result.as_ref().unwrap().teams[0].value.as_ref().unwrap();
+        let fraction = value.exact.as_ref().expect("exact expected score");
+        fraction.numerator.parse::<f64>().unwrap() / fraction.denominator.parse::<f64>().unwrap()
+    };
+    let rank1 = expected_score(&score_req);
+    score_req["goal"]["rank"] = json!(5);
+    let rank5 = expected_score(&score_req);
+    // Fixture percentages are 25/20/15/10/5 for ranks 1..5: base = rank5 - (rank1 - rank5) / 4.
+    let expected_base = rank5 - (rank1 - rank5) / 4.0;
+    assert!(
+        (sp.base_mean - expected_base).abs() < 10.0,
+        "base_mean {} should exclude the rank bonus (expected {expected_base})",
+        sp.base_mean
+    );
+    assert!((sp.total_mean - (sp.base_mean + sp.bonus_mean)).abs() < 1e-6);
+
+    // Declared placements do not describe the section objective: they are normalized away.
+    let mut placed = req.clone();
+    placed["goal"]["rank"] = json!(4);
+    placed["goal"]["ranks"] = json!([4, 2, 1]);
+    let placed_ans = recommend_account(&data, &account.to_string(), &placed.to_string(), None);
+    assert_eq!(placed_ans.status, Status::Ok, "{:?}", placed_ans.errors);
+    let placed_res = placed_ans.result.as_ref().unwrap();
+    assert_eq!(placed_res.goal["rank"], json!(1));
+    assert!(placed_res.goal.get("ranks").is_none());
+    assert_eq!(
+        serde_json::to_value(&placed_res.teams).unwrap(),
+        serde_json::to_value(&res.teams).unwrap()
+    );
+
+    // Ignored placements are not validated either: out-of-range declared ranks still normalize to 1.
+    let mut out_of_range = req.clone();
+    out_of_range["goal"]["rank"] = json!(9);
+    out_of_range["goal"]["ranks"] = json!([9, 0, 6]);
+    let out_of_range_ans = recommend_account(&data, &account.to_string(), &out_of_range.to_string(), None);
+    assert_eq!(out_of_range_ans.status, Status::Ok, "{:?}", out_of_range_ans.errors);
+    assert_eq!(out_of_range_ans.result.as_ref().unwrap().goal["rank"], json!(1));
+
+    // Progress reports are whole partial answers and carry the section breakdown.
+    let mut reports = Vec::new();
+    let mut collect = |answer: &engine::Answer| reports.push(serde_json::to_value(answer).unwrap());
+    let progressed = engine::recommend_account(
+        &data,
+        &account.to_string(),
+        &req.to_string(),
+        Some(engine::AnswerProgress { interval: std::time::Duration::ZERO, report: &mut collect }),
+    );
+    assert!(!reports.is_empty());
+    let mut section_reports = 0;
+    for report in &reports {
+        assert_eq!(report["format"], "ournotes-deck.account-recommendation/1");
+        assert_eq!(report["datasetId"], json!(data.sha256));
+        assert_eq!(report["final"], false);
+        assert_eq!(report["result"]["optimality"]["proven"], false);
+        if report["result"]["teams"]
+            .as_array()
+            .and_then(|teams| teams.first())
+            .and_then(|team| team.get("sectionPerformance"))
+            .is_some_and(Value::is_object)
+        {
+            section_reports += 1;
+        }
+    }
+    assert!(section_reports > 0);
+    assert_eq!(
+        serde_json::to_value(&progressed.result.as_ref().unwrap().teams).unwrap(),
+        serde_json::to_value(&res.teams).unwrap()
+    );
+}
+
+#[test]
+fn arena_sections_shared_reports_progress() {
+    let (data, account, _) = rich_fixture();
+    let req = json!({
+        "format": "ournotes-deck.recommendation-request/2",
+        "goal": {
+            "kind": "arenaLive",
+            "arena": {
+                "bandId": 1,
+                "musicType": 99,
+                "missions": [1, 3, 1],
+                "mode": "shared",
+                "objective": "sections",
+                "maxBaseLoss": 0.15
+            },
+            "songs": [
+                {"musicId": 10, "difficulty": "expert"},
+                {"musicId": 11, "difficulty": "expert"}
+            ]
+        },
+        "k": 2,
+        "constraints": {"leader": 1, "noSnaps": true},
+        "limits": {"timeLimitMs": null}
+    });
+    let mut reports = Vec::new();
+    let mut collect = |answer: &engine::Answer| reports.push(serde_json::to_value(answer).unwrap());
+    let ans = engine::recommend_account(
+        &data,
+        &account.to_string(),
+        &req.to_string(),
+        Some(engine::AnswerProgress { interval: std::time::Duration::ZERO, report: &mut collect }),
+    );
+    assert_eq!(ans.status, Status::Ok, "{:?}", ans.errors);
+    assert!(!reports.is_empty());
+    let mut section_reports = 0;
+    for report in &reports {
+        assert_eq!(report["format"], "ournotes-deck.account-recommendation/1");
+        assert_eq!(report["final"], false);
+        if report["result"]["teams"]
+            .as_array()
+            .and_then(|teams| teams.first())
+            .and_then(|team| team.get("sectionPerformance"))
+            .is_some_and(Value::is_object)
+        {
+            section_reports += 1;
+        }
+    }
+    assert!(section_reports > 0);
+    let res = ans.result.as_ref().unwrap();
+    assert!(!res.teams.is_empty());
+    assert!(res.teams[0].section_performance.is_some());
+}
+
+#[test]
+fn arena_sections_respects_time_limit() {
+    let (data, account, _) = rich_fixture();
+    let req = json!({
+        "format": "ournotes-deck.recommendation-request/2",
+        "goal": {
+            "kind": "arenaLive",
+            "arena": {
+                "bandId": 1,
+                "musicType": 1,
+                "missions": [1, 3, 1],
+                "mode": "individual",
+                "objective": "sections",
+                "maxBaseLoss": 0.15
+            },
+            "musicId": 10,
+            "difficulty": "expert"
+        },
+        "k": 2,
+        "constraints": {"leader": 1, "noSnaps": true},
+        "limits": {"timeLimitMs": 1}
+    });
+    let started = std::time::Instant::now();
+    let ans = recommend_account(&data, &account.to_string(), &req.to_string(), None);
+    assert_eq!(ans.status, Status::Ok, "{:?}", ans.errors);
+    let res = ans.result.as_ref().unwrap();
+    assert_eq!(res.exit_reason, Some("timeLimit"));
+    assert!(res.teams.is_empty());
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
 }
 
 #[test]
