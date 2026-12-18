@@ -122,9 +122,11 @@ fn eval_song_section(
             }
             let mut model = ctx.model(built.pool.master, &performers)?;
             let total_score = model.run_with_random(&ctx.play, &ctx.delta_times, LiveRandom::new(seed as i32))?;
-            let rank_bonus = model.rank_bonus_score();
-            let base_score = total_score.saturating_sub(rank_bonus);
-            ord_base += f64::from(base_score);
+            // `rank_bonus_score()` only counts fixed scores replayed after a rewind, not the bonuses actually
+            // added to the score; subtract the confirmed bonuses instead to recover the base score.
+            let applied_bonus: i64 = model.gekisou_rank_bonuses().iter().map(|b| i64::from(b.2)).sum();
+            let base_score = i64::from(total_score) - applied_bonus;
+            ord_base += base_score as f64;
             ord_total += f64::from(total_score);
             let ranges = model.gekisou_ranges();
             for r in 0..3 {
@@ -135,7 +137,7 @@ fn eval_song_section(
                         _ => rg.just_count,
                     };
                     ord_m[r] += f64::from(mv);
-                    let rscore = rg.end_score.saturating_sub(rg.start_score).max(0) as i64;
+                    let rscore = i64::from(rg.end_score.wrapping_sub(rg.start_score));
                     ord_r1[r] += (rscore * rank_factors[r][0] / 100) as f64;
                     ord_r2[r] += (rscore * rank_factors[r][1] / 100) as f64;
                 }
@@ -417,7 +419,7 @@ fn empty_time_limit_result(
         maximum_model: None,
         phase: "done",
         exit_reason: Some("timeLimit"),
-        coverage: shared.then_some(CoverageReport { covered: total, total, proven: 0 }),
+        coverage: shared.then_some(CoverageReport { covered: 0, total, proven: 0 }),
         reward_sampling: sampled
             .then_some(RewardSamplingReport { kind: "fixedRoots", root_seeds: root_seeds.to_vec() }),
         elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
