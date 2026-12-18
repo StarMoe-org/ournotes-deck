@@ -280,6 +280,7 @@ fn recommend_started_with_seed(
             &raw_seeds,
             &scope,
             dataset_id,
+            progress,
             start,
         ) {
             Ok(result) => {

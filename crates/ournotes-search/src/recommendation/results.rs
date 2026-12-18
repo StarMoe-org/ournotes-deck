@@ -428,7 +428,7 @@ pub(super) fn exit_reason_label(reason: crate::types::ExitReason) -> &'static st
     }
 }
 
-pub(super) fn continuation_of(teams: &[Team]) -> Option<Continuation> {
+pub(crate) fn continuation_of(teams: &[Team]) -> Option<Continuation> {
     if teams.is_empty() {
         return None;
     }
