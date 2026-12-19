@@ -414,8 +414,11 @@ pub(super) fn record_skeleton(
     if let Some(ranking) = ranking {
         model.set_rank_confirmation_timeline(ranking)?;
     }
-    let LiveModel { cond, rows, .. } = &mut model;
-    factor_skills(cond, rows);
+    let LiveModel { cond, rows, has_negative_duration_adjust, .. } = &mut model;
+    let mut row_vec = rows.to_vec();
+    factor_skills(cond, &mut row_vec);
+    *has_negative_duration_adjust = row_vec.iter().any(|row| row.effect_type == 15000 && row.effect_value < 0);
+    *rows = std::sync::Arc::from(row_vec);
     let life = life_deck
         .map(|deck| {
             timed(|p| &mut p.life_setup_ms, || life_recorder(master, deck, notes, skill_events, params, setup, ranking))

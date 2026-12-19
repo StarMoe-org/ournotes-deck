@@ -210,15 +210,17 @@ impl LiveModel {
         if gk.is_some() {
             gekisou_conditions(&factory, &phase, luck.as_ref(), lottery, &mut cond, &mut rows)?;
         }
+        let has_negative_duration_adjust = rows.iter().any(|row| row.effect_type == 15000 && row.effect_value < 0);
 
         Ok(LiveModel {
             #[cfg(feature = "search-diagnostics")]
             rush_probes: None,
             rush_effect_log: None,
             luck_suppressed: Vec::new(),
-            notes: map,
-            events: skill_events.to_vec(),
+            notes: std::sync::Arc::new(map),
+            events: std::sync::Arc::from(skill_events),
             fired: vec![false; skill_events.len()],
+            events_left: skill_events.len(),
             music_length_ms: params.music_length_ms,
             is_live_finished: false,
             program_has_started: false,
@@ -228,7 +230,8 @@ impl LiveModel {
             combo: combo::ComboCounter::new(notes.len()),
             score: IncrementalCalculator::new(calc, score_length),
             conversion: Conversion::new(no_just),
-            rows,
+            rows: std::sync::Arc::from(rows),
+            has_negative_duration_adjust,
             live,
             live_pools,
             enabled_live: Vec::new(),
@@ -251,7 +254,7 @@ impl LiveModel {
             raw_runtime: None,
             raw_pending: None,
             frame_rank_confirmation: None,
-            rank_timeline: Vec::new(),
+            rank_timeline: std::sync::Arc::from([]),
             next_rank_confirmation: 0,
             scratch: FrameScratch::default(),
             touched_events: 0,

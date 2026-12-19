@@ -140,7 +140,7 @@ impl JointBounds {
         positions: &[usize; 5],
     ) -> Option<Vec<(usize, i64, i64, f64)>> {
         let choices =
-            p.snaps.map(|s| s.map_or(0, |s| domain.snaps().iter().position(|&v| v == s).expect("compiled Snap") + 1));
+            p.snaps.map(|s| s.map_or(0, |s| self.snap_pos(domain, s) + 1));
         Some(self.fine.as_ref()?.cb_windows(p.members, choices, positions))
     }
 

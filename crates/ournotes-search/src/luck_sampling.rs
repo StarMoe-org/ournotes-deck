@@ -115,9 +115,11 @@ fn eval_deck_sampled(
     let effective_metric = built.context.plan.metric.as_ref().unwrap_or(metric);
 
     let all_orders = uniform::all_orders();
+    let orders_vec: Vec<Vec<usize>> = all_orders.iter().map(|o| o.to_vec()).collect();
+    let ordered = ctx.into_ordered();
     let r = root_seeds.len().max(1);
-    let mut order_scores_f64 = vec![0.0f64; ORDERS];
-    let mut order_payoffs_f64 = vec![0.0f64; ORDERS];
+    let mut ord_score_sums = [0.0f64; ORDERS];
+    let mut ord_payoff_sums = [0.0f64; ORDERS];
     let mut seed_score_sums = vec![0.0f64; r];
     let mut seed_payoff_sums = vec![0.0f64; r];
 
@@ -130,14 +132,10 @@ fn eval_deck_sampled(
     let mut order_term_sums: Option<Vec<Vec<Vec<f64>>>> = combined_levels
         .map(|ls| vec![ls.iter().map(|l| vec![0.0; l.terms.len()]).collect(); ORDERS]);
 
-    for &order in &all_orders {
-        let ord_idx = order_index(&order);
-        let performers = order.map(|slot| ctx.performers[slot].clone());
-        let mut s_sum = 0.0f64;
-        let mut p_sum = 0.0f64;
-        for (si, &seed) in root_seeds.iter().enumerate() {
-            let mut model = ctx.model(built.pool.master, &performers)?;
-            let score = model.run_with_random(&ctx.play, &ctx.delta_times, LiveRandom::new(seed as i32))?;
+    for (si, &seed) in root_seeds.iter().enumerate() {
+        ordered.simulate_orders(built.pool.master, &orders_vec, LiveRandom::new(seed as i32), |idx, model| {
+            let ord_idx = order_index(&all_orders[idx]);
+            let score = model.score();
             let final_life = Some(model.current_life());
             let payoff = payoff_of(
                 &built.pool,
@@ -149,8 +147,8 @@ fn eval_deck_sampled(
                 power,
                 final_life,
             )? as f64;
-            s_sum += f64::from(score);
-            p_sum += payoff;
+            ord_score_sums[ord_idx] += f64::from(score);
+            ord_payoff_sums[ord_idx] += payoff;
             seed_score_sums[si] += f64::from(score);
             seed_payoff_sums[si] += payoff;
 
@@ -174,9 +172,14 @@ fn eval_deck_sampled(
                     order_level_sums.as_mut().unwrap()[ord_idx][li] += lvl_val;
                 }
             }
-        }
-        order_scores_f64[ord_idx] = s_sum / r as f64;
-        order_payoffs_f64[ord_idx] = p_sum / r as f64;
+            Ok(())
+        })?;
+    }
+    let mut order_scores_f64 = vec![0.0f64; ORDERS];
+    let mut order_payoffs_f64 = vec![0.0f64; ORDERS];
+    for ord_idx in 0..ORDERS {
+        order_scores_f64[ord_idx] = ord_score_sums[ord_idx] / r as f64;
+        order_payoffs_f64[ord_idx] = ord_payoff_sums[ord_idx] / r as f64;
     }
 
     let order_scores: Vec<i64> = order_scores_f64.iter().map(|&v| v.round() as i64).collect();

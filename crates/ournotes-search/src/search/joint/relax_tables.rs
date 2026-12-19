@@ -90,9 +90,44 @@ impl Largest<f64> {
     }
 }
 
+/// Characters (table index) and Snaps (domain index) fixed by a prefix, stored inline without heap
+/// allocation for up to 128 characters and 128 Snaps.
+pub(super) enum Taken {
+    Inline { chars: u128, snaps: u128, char_len: usize },
+    Heap { chars: Vec<bool>, snaps: Vec<bool> },
+}
+
+impl Taken {
+    #[inline]
+    pub(super) fn char_taken(&self, c: usize) -> bool {
+        match self {
+            Self::Inline { chars, .. } => (*chars >> c) & 1 != 0,
+            Self::Heap { chars, .. } => chars[c],
+        }
+    }
+    #[inline]
+    pub(super) fn snap_taken(&self, j: usize) -> bool {
+        match self {
+            Self::Inline { snaps, .. } => (*snaps >> j) & 1 != 0,
+            Self::Heap { snaps, .. } => snaps[j],
+        }
+    }
+    #[inline]
+    fn char_len(&self) -> usize {
+        match self {
+            Self::Inline { char_len, .. } => *char_len,
+            Self::Heap { chars, .. } => chars.len(),
+        }
+    }
+}
+
 pub(super) struct RelaxTables {
     /// Domain characters (distinct, any order).
     characters: Vec<i64>,
+    /// Pool member index -> dense index in `characters` (u16::MAX if absent).
+    member_char: Vec<u16>,
+    /// Pool Snap index -> dense index in `domain.snaps()` (u32::MAX if absent).
+    snap_index: Vec<u32>,
     /// Whether a character has a member with an allowed pair (every character without a filter).
     present: Vec<bool>,
     /// [profile][character]: best member-only power, and best power per Snap (key = domain Snap index).
@@ -258,8 +293,24 @@ impl RelaxTables {
             }
             increment_gain.push(tops);
         }
+        let mut member_char = vec![u16::MAX; pool.members.len()];
+        for &m in &all {
+            let c = pool.members[m].character_id;
+            if let Some(i) = characters.iter().position(|&x| x == c)
+                && i < u16::MAX as usize
+            {
+                member_char[m] = i as u16;
+            }
+        }
+        let max_snap = domain.snaps().iter().copied().max().map_or(0, |s| s + 1);
+        let mut snap_index = vec![u32::MAX; max_snap];
+        for (j, &s) in domain.snaps().iter().enumerate() {
+            snap_index[s] = j as u32;
+        }
         Some(RelaxTables {
             characters,
+            member_char,
+            snap_index,
             present,
             base_power,
             snap_power_by_character,
@@ -273,37 +324,44 @@ impl RelaxTables {
     }
 
     /// Characters (table index) and Snaps (domain index) fixed by the prefix.
-    pub(super) fn taken(
-        &self,
-        pool: &Pool,
-        domain: &CandidateDomain,
-        p: &PhysicalDeck,
-        depth: usize,
-    ) -> (Vec<bool>, Vec<bool>) {
-        let mut characters = vec![false; self.characters.len()];
-        let mut snaps = vec![false; domain.snaps().len()];
+    pub(super) fn taken(&self, pool: &Pool, domain: &CandidateDomain, p: &PhysicalDeck, depth: usize) -> Taken {
+        let _ = (pool, domain);
+        if self.characters.len() <= 128 && self.increment_power.len() <= 128 {
+            let (mut chars, mut snaps) = (0u128, 0u128);
+            for &slot in &SLOTS[..depth] {
+                let ci = self.member_char[p.members[slot]];
+                if ci != u16::MAX {
+                    chars |= 1u128 << ci;
+                }
+                if let Some(s) = p.snaps[slot] {
+                    snaps |= 1u128 << self.snap_index[s];
+                }
+            }
+            return Taken::Inline { chars, snaps, char_len: self.characters.len() };
+        }
+        let mut chars = vec![false; self.characters.len()];
+        let mut snaps = vec![false; self.increment_power.len()];
         for &slot in &SLOTS[..depth] {
-            let c = pool.members[p.members[slot]].character_id;
-            if let Some(i) = self.characters.iter().position(|&x| x == c) {
-                characters[i] = true;
+            let ci = self.member_char[p.members[slot]];
+            if ci != u16::MAX {
+                chars[ci as usize] = true;
             }
             if let Some(s) = p.snaps[slot] {
-                snaps[domain.snaps().iter().position(|&v| v == s).expect("compiled Snap")] = true;
+                snaps[self.snap_index[s] as usize] = true;
             }
         }
-        (characters, snaps)
+        Taken::Heap { chars, snaps }
     }
 
     /// The free-slot part of the relaxation: (power, gain, bonus) added for `free` slots (no forced rules), with
-    /// `taken_characters[c]` and `taken_snaps[j]` marking the prefix. Same values as the member/Snap scan.
+    /// `taken` marking the prefix. Same values as the member/Snap scan.
     pub(super) fn free_part(
         &self,
         b: &JointBounds,
         profile: usize,
         free: &[usize],
         positions: &[usize; 5],
-        taken_characters: &[bool],
-        taken_snaps: &[bool],
+        taken: &Taken,
     ) -> (i64, f64, i64) {
         let take = free.len();
         if take == 0 {
@@ -318,15 +376,15 @@ impl RelaxTables {
             }
         }
         let at = &at[..distinct];
-        let snap_taken = |j: u32| taken_snaps[j as usize];
-        let character_taken = |c: u32| taken_characters[c as usize];
+        let snap_taken = |j: u32| taken.snap_taken(j as usize);
+        let character_taken = |c: u32| taken.char_taken(c as usize);
         let points = b.points.is_some();
         let (mut powers, mut gains, mut bonuses) =
             (Largest::new(take, 0), Largest::new(take, 0.0), Largest::new(take, 0));
         let (mut base_powers, mut base_gains, mut base_bonuses) =
             (Largest::new(take, 0), Largest::new(take, 0.0), Largest::new(take, 0));
         let mut any_character = false;
-        for c in (0..self.characters.len()).filter(|&c| self.present[c] && !taken_characters[c]) {
+        for c in (0..self.characters.len()).filter(|&c| self.present[c] && !taken.char_taken(c)) {
             any_character = true;
             let base_p = self.base_power[profile][c];
             let base_g = at.iter().map(|&pos| self.base_gain[c][pos]).fold(0.0, f64::max);
@@ -353,7 +411,7 @@ impl RelaxTables {
             (Largest::new(take, 0), Largest::new(take, 0.0), Largest::new(take, 0));
         for j in 0..self.increment_power.len() {
             let (mut p, mut g, mut bonus) = (0i64, 0.0f64, 0i64);
-            if !taken_snaps[j] {
+            if !taken.snap_taken(j) {
                 if let Some(v) = self.increment_power[j].first(character_taken) {
                     p = p.max(v);
                 }
@@ -442,12 +500,11 @@ impl ForcedTable {
         profile: usize,
         position: usize,
         points: bool,
-        taken_characters: &[bool],
-        taken_snaps: &[bool],
+        taken: &Taken,
     ) -> (i64, f64, i64) {
-        let choice_taken = |choice: u32| choice > 0 && taken_snaps[choice as usize - 1];
+        let choice_taken = |choice: u32| choice > 0 && taken.snap_taken(choice as usize - 1);
         let (mut fp, mut fg, mut fb) = (0i64, 0.0f64, 0i64);
-        for c in (0..taken_characters.len()).filter(|&c| !taken_characters[c]) {
+        for c in (0..taken.char_len()).filter(|&c| !taken.char_taken(c)) {
             if let Some(v) = self.power[profile][c].first(choice_taken) {
                 fp = fp.max(v);
             }

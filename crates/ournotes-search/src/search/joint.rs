@@ -150,6 +150,10 @@ pub(crate) struct JointBounds {
     /// After [`JointBounds::cap_scores`]: the root key ([`JointBounds::root_key`]) of each pair of `choices` in the
     /// leader slot before the cap (None where it did not compute), which orders the root loop (see `warm::RootOrder`).
     root_keys: Option<Vec<Option<(i128, i64)>>>,
+    /// Pool Snap index -> domain Snap index (`u32::MAX` if absent).
+    snap_index: Vec<u32>,
+    /// Per member, `(w[m][j], j)` sorted by weight descending, then `j` ascending.
+    w_sorted: Vec<Vec<(i64, u32)>>,
 }
 
 /// The cheap bounds of decks with at most `n < 5` Gekisou combo carriers (a slot whose member and Snap bring combo
@@ -189,6 +193,16 @@ fn excess_row(g: &[f64; 5], v: &[f64; 5]) -> [f64; 5] {
 }
 
 impl JointBounds {
+    #[inline]
+    pub(super) fn snap_pos(&self, domain: &CandidateDomain, snap: usize) -> usize {
+        if let Some(&idx) = self.snap_index.get(snap)
+            && idx != u32::MAX
+        {
+            return idx as usize;
+        }
+        domain.snaps().iter().position(|&v| v == snap).expect("compiled Snap")
+    }
+
     #[cfg(feature = "search-diagnostics")]
     pub(crate) fn describe(
         &self,

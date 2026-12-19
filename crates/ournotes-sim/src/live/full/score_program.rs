@@ -15,9 +15,9 @@ use super::{LiveModel, LivePlay};
 use crate::error::Error;
 use crate::live::random::LiveRandom;
 use crate::live::score::{COMBO, GekisouComboInfo, LiveScoreCalculator};
-use crate::num::{floor_to_i32, min_ignoring_nan, trunc_to_i32};
+use crate::num::{FxHashMap, floor_to_i32, min_ignoring_nan, trunc_to_i32};
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub(super) type ValueId = usize;
@@ -93,9 +93,9 @@ impl ScoreProgram {
         let mut output = NormalizedBuilder {
             source: &self.nodes,
             nodes: Vec::new(),
-            notes: HashMap::new(),
-            ranks: HashMap::new(),
-            literals: HashMap::new(),
+            notes: FxHashMap::default(),
+            ranks: FxHashMap::default(),
+            literals: FxHashMap::default(),
         };
         // Original IDs are topological, so every referenced rank has already been emitted.
         for (old, expression) in ranks {
@@ -225,7 +225,7 @@ impl LinearExpression {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum AtomKey {
     Note([u32; 12]),
     Rank(ValueId),
@@ -234,9 +234,9 @@ enum AtomKey {
 struct NormalizedBuilder<'a> {
     source: &'a [Node],
     nodes: Vec<Node>,
-    notes: HashMap<[u32; 12], ValueId>,
-    ranks: HashMap<ValueId, ValueId>,
-    literals: HashMap<i32, ValueId>,
+    notes: FxHashMap<[u32; 12], ValueId>,
+    ranks: FxHashMap<ValueId, ValueId>,
+    literals: FxHashMap<i32, ValueId>,
 }
 
 impl NormalizedBuilder<'_> {
@@ -276,7 +276,10 @@ impl NormalizedBuilder<'_> {
 
     fn expression(&mut self, expression: LinearExpression) -> ValueId {
         // Combine equal note bit patterns before emitting anything, so canceled duplicate notes disappear too.
-        let mut coefficients = BTreeMap::<AtomKey, (u32, ValueId)>::new();
+        let mut coefficients = FxHashMap::<AtomKey, (u32, ValueId)>::with_capacity_and_hasher(
+            expression.atoms.len(),
+            Default::default(),
+        );
         for (id, coefficient) in expression.atoms {
             let key = match &self.source[id] {
                 Node::Note(kernel) => AtomKey::Note(kernel.bits()),
@@ -286,8 +289,10 @@ impl NormalizedBuilder<'_> {
             let value = coefficients.entry(key).or_insert((0, id));
             value.0 = value.0.wrapping_add(coefficient);
         }
+        let mut sorted: Vec<(AtomKey, (u32, ValueId))> = coefficients.into_iter().collect();
+        sorted.sort_unstable_by_key(|(k, _)| *k);
         let mut sum = (expression.constant != 0).then(|| self.literal(expression.constant));
-        for (key, (coefficient, original)) in coefficients {
+        for (key, (coefficient, original)) in sorted {
             if coefficient == 0 {
                 continue;
             }
@@ -423,9 +428,36 @@ impl Kernel {
             event.to_bits(),
         ]
     }
-    // Keep optional recording work behind its call boundary in the score calculator.
-    #[inline(never)]
+    #[inline]
     #[allow(clippy::too_many_arguments)]
+    pub(super) fn from_terms(
+        calc: &LiveScoreCalculator,
+        current_life: i32,
+        note_pct: i32,
+        judge_pct: i32,
+        combo: f32,
+        score_up: f32,
+        luck: f32,
+        origin_power: i32,
+    ) -> Self {
+        Self {
+            power_delta: calc.state.band_total_power.wrapping_sub(origin_power),
+            adjustment: calc.score_adjustment_factor,
+            difficulty: calc.music_difficulty_factor,
+            note_pct,
+            judge_pct,
+            combo,
+            score_up,
+            luck,
+            count: calc.converted_note_count,
+            assist: calc.assist_factor,
+            life: if current_life > 0 { 1f32 } else { calc.life_onus_factor },
+            event: calc.event_bonus_factor,
+        }
+    }
+    // Keep optional recording work behind its call boundary in the score calculator.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn capture(
         calc: &LiveScoreCalculator,
         combo_count: i32,
@@ -572,6 +604,22 @@ impl NodeLog {
         id
     }
 
+    fn clone_nodes(&self) -> Vec<Node> {
+        let storage = self.0.borrow();
+        let mut chunks = Vec::new();
+        let mut head = storage.head.clone();
+        while let Some(chunk) = head {
+            head = chunk.previous.clone();
+            chunks.push(chunk);
+        }
+        let mut nodes = Vec::with_capacity(storage.len);
+        for chunk in chunks.into_iter().rev() {
+            nodes.extend(chunk.nodes.iter().cloned());
+        }
+        nodes.extend(storage.tail.iter().cloned());
+        nodes
+    }
+
     fn into_nodes(self) -> Vec<Node> {
         let storage = self.0.into_inner();
         let mut chunks = Vec::new();
@@ -589,12 +637,22 @@ impl NodeLog {
     }
 }
 
+const NOTE_PAGE_SHIFT: usize = 6;
+const NOTE_PAGE_MASK: usize = (1 << NOTE_PAGE_SHIFT) - 1;
+
+/// Paged copy-on-write storage for recorded frame note IDs. Cloning copies only the ~70 page pointers instead of
+/// thousands of per-frame Vecs, and writing in a branch clones only the touched 64-frame page.
+#[derive(Clone, Debug)]
+struct NotePage {
+    entries: Vec<(u8, u16, ValueId)>,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Recorder {
     nodes: NodeLog,
     score: ValueId,
     origin_power: i32,
-    notes: Vec<Vec<Option<ValueId>>>,
+    notes: Vec<Option<Arc<NotePage>>>,
     fixed: Vec<(i32, ValueId)>,
     pending: Option<ValueId>,
     finished: OnceCell<Arc<ScoreProgram>>,
@@ -604,11 +662,12 @@ impl Recorder {
     pub(super) fn new(origin_power: i32, frames: usize) -> Self {
         let mut nodes = NodeLog::default();
         nodes.push(Node::Literal(0));
+        let pages = frames.div_ceil(1 << NOTE_PAGE_SHIFT);
         Self {
             nodes,
             score: 0,
             origin_power,
-            notes: vec![Vec::new(); frames],
+            notes: vec![None; pages],
             fixed: Vec::new(),
             pending: None,
             finished: OnceCell::new(),
@@ -624,19 +683,49 @@ impl Recorder {
         self.finished.take();
         self.nodes.push(node)
     }
-    pub(super) fn add_note(&mut self, frame: usize) {
-        self.notes[frame].push(None);
-    }
+    #[inline]
+    pub(super) fn add_note(&mut self, _frame: usize) {}
     #[inline(never)]
     pub(super) fn execute_note(&mut self, frame: usize, index: usize, kernel: Kernel) {
         let note = self.push(Node::Note(kernel));
-        self.notes[frame][index] = Some(note);
+        let page_idx = frame >> NOTE_PAGE_SHIFT;
+        let off = (frame & NOTE_PAGE_MASK) as u8;
+        let idx = index as u16;
+        debug_assert_eq!(idx as usize, index);
+        let page = self.notes[page_idx].get_or_insert_with(|| Arc::new(NotePage { entries: Vec::new() }));
+        let page = Arc::make_mut(page);
+        let key = (off, idx);
+        match page.entries.binary_search_by_key(&key, |&(o, i, _)| (o, i)) {
+            Ok(pos) => page.entries[pos].2 = note,
+            Err(pos) => page.entries.insert(pos, (off, idx, note)),
+        }
         self.score = self.push(Node::Add(self.score, note));
     }
     #[inline(never)]
     pub(super) fn undo(&mut self, frame: usize) {
-        for index in 0..self.notes[frame].len() {
-            if let Some(note) = self.notes[frame][index] {
+        let page_idx = frame >> NOTE_PAGE_SHIFT;
+        let off = (frame & NOTE_PAGE_MASK) as u8;
+        if let Some(page) = self.notes[page_idx].as_deref() {
+            // Avoid borrowing `page` across `self.push` by copying matching note IDs (almost always <= 4 per frame).
+            let mut ids = [0usize; 8];
+            let mut n = 0usize;
+            let mut overflow = Vec::new();
+            let start = page.entries.partition_point(|&(o, _, _)| o < off);
+            for &(o, _, note) in &page.entries[start..] {
+                if o != off {
+                    break;
+                }
+                if n < ids.len() {
+                    ids[n] = note;
+                    n += 1;
+                } else {
+                    overflow.push(note);
+                }
+            }
+            for &note in &ids[..n] {
+                self.score = self.push(Node::Sub(self.score, note));
+            }
+            for note in overflow {
                 self.score = self.push(Node::Sub(self.score, note));
             }
         }
@@ -670,27 +759,24 @@ impl Recorder {
             self.score = self.push(Node::Add(self.score, *value));
         }
     }
-    pub(super) fn finish(self, origin_score: i32) -> Result<ScoreProgram, Error> {
-        // The modular normalizer removes both unreachable nodes and replay contributions that are reachable
-        // but cancel exactly. Work on the original log directly; no intermediate full-size compact clone.
-        let source = ScoreProgram {
-            nodes: self.nodes.into_nodes(),
-            result: self.score,
-            origin_power: self.origin_power,
-            origin_score,
-        };
+    fn normalize_nodes(nodes: Vec<Node>, result: ValueId, origin_power: i32, origin_score: i32) -> Result<ScoreProgram, Error> {
+        let source = ScoreProgram { nodes, result, origin_power, origin_score };
         let program = source.normalized_additive();
-        if program.evaluate(self.origin_power) != origin_score {
+        if program.evaluate(origin_power) != origin_score {
             return Err(Error::Game("score program differs from its recorded execution".into()));
         }
         Ok(program)
+    }
+    pub(super) fn finish(self, origin_score: i32) -> Result<ScoreProgram, Error> {
+        Self::normalize_nodes(self.nodes.into_nodes(), self.score, self.origin_power, origin_score)
     }
 
     pub(super) fn export(&self, origin_score: i32) -> Result<Arc<ScoreProgram>, Error> {
         if let Some(program) = self.finished.get() {
             return Ok(program.clone());
         }
-        let program = Arc::new(self.clone().finish(origin_score)?);
+        let program =
+            Arc::new(Self::normalize_nodes(self.nodes.clone_nodes(), self.score, self.origin_power, origin_score)?);
         let _ = self.finished.set(program.clone());
         Ok(program)
     }

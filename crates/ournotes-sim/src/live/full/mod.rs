@@ -324,9 +324,10 @@ pub struct LiveModel {
     /// LUCK weighted lives: by effect row, whether its note score-up reads the lottery and is taken from the weights.
     luck_suppressed: Vec<bool>,
     program_has_started: bool,
-    notes: FxHashMap<i32, LiveNote>,
-    events: Vec<(i32, i32)>,
+    notes: std::sync::Arc<FxHashMap<i32, LiveNote>>,
+    events: std::sync::Arc<[(i32, i32)]>,
     fired: Vec<bool>,
+    events_left: usize,
     music_length_ms: i32,
     is_live_finished: bool,
     random: LiveRandom,
@@ -336,7 +337,8 @@ pub struct LiveModel {
     combo: combo::ComboCounter,
     score: IncrementalCalculator,
     conversion: Conversion,
-    rows: Vec<EffectRow>,
+    rows: std::sync::Arc<[EffectRow]>,
+    has_negative_duration_adjust: bool,
     live: Vec<LiveSkill>,
     live_pools: Vec<LivePool>,
     enabled_live: Vec<usize>,
@@ -363,7 +365,7 @@ pub struct LiveModel {
     raw_pending: Option<Vec<RawJudgedNote>>,
     /// The Gekisou rank confirmation taken when the current frame began.
     frame_rank_confirmation: Option<i32>,
-    rank_timeline: Vec<crate::replay::RankConfirmation>,
+    rank_timeline: std::sync::Arc<[crate::replay::RankConfirmation]>,
     next_rank_confirmation: usize,
     scratch: FrameScratch,
     /// Positions (bit k: performer k) whose chart skill events have fired.

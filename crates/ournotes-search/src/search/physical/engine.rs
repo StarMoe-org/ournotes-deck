@@ -473,6 +473,8 @@ impl Engine<'_, '_> {
     /// The counters kept outside the document, the last incumbent and the proof. `stopped` is true when the search
     /// has ended (completed or stopped, with what a stop leaves unexplored bounded); a progress report is neither.
     fn close_telemetry(&self, tel: &mut Telemetry, standing: (i128, Option<i128>, usize), stopped: bool) {
+        tel.joint.flush_hot_modules();
+        tel.composition.flush_hot_modules();
         (tel.caches.bonus_rows, tel.caches.bonus_rows_refused) = self.bonus_scratch.cache_use();
         tel.caches.rush_windows = self.bound_scratch.rush_windows();
         let (best, kth, filled) = standing;

@@ -90,7 +90,7 @@ impl LiveModel {
     /// keeps that final frame open and settles only frames strictly below the horizon, so every settled frame
     /// retains its final score.
     pub fn settle(&mut self, future_note_ms: i32) -> Settled {
-        if self.rows.iter().any(|row| row.effect_type == 15000 && row.effect_value < 0) {
+        if self.has_negative_duration_adjust {
             return Settled { frame: 0, total: 0, fixed: 0 };
         }
         let mut horizon = self.frame_time.min(future_note_ms);
@@ -290,11 +290,14 @@ impl LiveModel {
             }
         }
         self.frame_events.clear();
-        for (i, &(index, ev_t)) in self.events.iter().enumerate() {
-            if !self.fired[i] && ev_t <= t {
-                self.fired[i] = true;
-                self.frame_events.push((index, ev_t));
-                self.touched_events |= position_bit(index);
+        if self.events_left > 0 {
+            for (i, &(index, ev_t)) in self.events.iter().enumerate() {
+                if !self.fired[i] && ev_t <= t {
+                    self.fired[i] = true;
+                    self.events_left -= 1;
+                    self.frame_events.push((index, ev_t));
+                    self.touched_events |= position_bit(index);
+                }
             }
         }
         self.judged.clear();
@@ -361,21 +364,28 @@ impl LiveModel {
         for &si in &self.enabled_live {
             self.live[si].trigger = TriggerResult::default();
         }
-        for pool in &mut self.live_pools {
-            if let Some(&(_, time_ms)) =
-                self.frame_events.iter().rev().find(|&&(index, _)| index as i64 == pool.member as i64)
-            {
-                let si = pool.available.pop_front().ok_or_else(|| Error::Game("live skill pool is empty".into()))?;
-                let s = &mut self.live[si];
-                s.trigger = TriggerResult { is_trigger: true, time_ms, end_time_ms: None };
-                // Execute calls Stay, not UpdateEndFrame: counters and checker state survive.
-                for e in &mut s.effects {
-                    e.state.state = STAY;
+        if !self.frame_events.is_empty() {
+            let mut pushed = false;
+            for pool in &mut self.live_pools {
+                if let Some(&(_, time_ms)) =
+                    self.frame_events.iter().rev().find(|&&(index, _)| index as i64 == pool.member as i64)
+                {
+                    let si = pool.available.pop_front().ok_or_else(|| Error::Game("live skill pool is empty".into()))?;
+                    let s = &mut self.live[si];
+                    s.trigger = TriggerResult { is_trigger: true, time_ms, end_time_ms: None };
+                    // Execute calls Stay, not UpdateEndFrame: counters and checker state survive.
+                    for e in &mut s.effects {
+                        e.state.state = STAY;
+                    }
+                    self.enabled_live.push(si);
+                    pushed = true;
                 }
-                self.enabled_live.push(si);
+            }
+            if pushed {
+                self.enabled_live
+                    .sort_by_key(|&i| self.live[i].key.wrapping_mul(10).wrapping_add(self.live[i].index as i64));
             }
         }
-        self.enabled_live.sort_by_key(|&i| self.live[i].key.wrapping_mul(10).wrapping_add(self.live[i].index as i64));
         for c in self.cond.iter_mut() {
             c.updater.begin_frame();
         }

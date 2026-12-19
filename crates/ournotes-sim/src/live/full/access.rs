@@ -57,8 +57,9 @@ impl LiveModel {
         {
             return Err(Error::Input("rank timeline requires unique known ranges and group ranks 1..5".into()));
         }
-        self.rank_timeline = confirmations.to_vec();
-        self.rank_timeline.sort_by_key(|c| (c.frame, c.range));
+        let mut timeline = confirmations.to_vec();
+        timeline.sort_by_key(|c| (c.frame, c.range));
+        self.rank_timeline = std::sync::Arc::from(timeline);
         self.next_rank_confirmation = 0;
         Ok(())
     }

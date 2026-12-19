@@ -476,7 +476,7 @@ impl StepsTail {
         cutoff: (i128, i32),
     ) {
         let below = |e: &mut Engine<'_, '_>, at: usize| {
-            e.tel.joint.modules.entry("orderStepsTail").or_default().checks += 1;
+            e.tel.joint.hot_modules.order_steps_tail.checks += 1;
             let bound = bounds.order_steps_suffix(&e.positions, &mut e.order_steps[depth], at);
             // The suffix summaries hold the open pairs' gains and frontier: the bound of one pass over the suffix.
             debug_assert_eq!(
@@ -538,19 +538,23 @@ pub(super) fn joint_rec(
         carriers.levels = carriers.levels.max(bounds.carrier_level_count());
     }
     // One clock read serves both the deadline and the per-depth time.
-    let (now, _) = e.rec.clock.lap(depth);
+    let now = e.rec.clock.lap_node(depth);
     if e.expired_at(now) {
         e.unexplored_node(p, depth, domain, bounds, orders)?;
         return Ok(false);
     }
-    if domain.required().iter().filter(|r| !SLOTS[..depth].iter().any(|&slot| p.members[slot] == **r)).count()
-        > 5 - depth
+    if !domain.required().is_empty()
+        && domain.required().iter().filter(|r| !SLOTS[..depth].iter().any(|&slot| p.members[slot] == **r)).count()
+            > 5 - depth
     {
         return Ok(true);
     }
     if !domain.required_snaps().is_empty() {
-        let placed_snaps: Vec<_> = SLOTS[..depth].iter().map(|&slot| p.snaps[slot]).collect();
-        if !domain.can_complete_snaps(&placed_snaps, 5 - depth) {
+        let mut placed_snaps = [None; 5];
+        for (i, &slot) in SLOTS[..depth].iter().enumerate() {
+            placed_snaps[i] = p.snaps[slot];
+        }
+        if !domain.can_complete_snaps(&placed_snaps[..depth], 5 - depth) {
             return Ok(true);
         }
     }
@@ -607,7 +611,7 @@ pub(super) fn joint_rec(
             && let Some((steps, steps_power)) =
                 node_bounds.order_steps_suffix(&e.positions, &mut e.order_steps[depth], start)
         {
-            let module = joint.modules.entry("orderSteps").or_default();
+            let module = &mut joint.hot_modules.order_steps;
             module.checks += 1;
             if steps < threshold || (exact_ties && steps == threshold && steps_power < i64::from(cutoff_power)) {
                 module.pruned += 1;
@@ -627,7 +631,7 @@ pub(super) fn joint_rec(
         if depth < 5
             && let Some(cap) = bounds.carrier_split_expected_upper(domain, p, depth, start, orders, threshold)
         {
-            let module = joint.modules.entry("carrierSplit").or_default();
+            let module = &mut joint.hot_modules.carrier_split;
             module.checks += 1;
             if cap < threshold || (exact_ties && cap == threshold && power < i64::from(cutoff_power)) {
                 module.pruned += 1;
@@ -768,7 +772,7 @@ pub(super) fn joint_rec(
         {
             let block = offset / crate::search::joint::PAIR_BLOCK;
             let (upper, power) = high.block_upper(state, block)?;
-            let module = e.tel.joint.modules.entry("pairBlocks").or_default();
+            let module = &mut e.tel.joint.hot_modules.pair_blocks;
             module.checks += 1;
             if upper < threshold || (upper == threshold && power < i64::from(cutoff_power)) {
                 module.pruned += 1;
@@ -799,7 +803,7 @@ pub(super) fn joint_rec(
                 steps_tail.search(node_bounds, e, depth, (offset, step, width), cutoff);
             }
             if steps_tail.cut_below(offset, cutoff) {
-                e.tel.joint.modules.entry("orderStepsTail").or_default().pruned += 1;
+                e.tel.joint.hot_modules.order_steps_tail.pruned += 1;
                 e.tel.joint.tail_choices_skipped[depth] += (width - offset) as u64;
                 break;
             }
@@ -812,7 +816,7 @@ pub(super) fn joint_rec(
             && let Some((threshold, _)) = e.safe_cutoff()
             && let Some(cap) = bounds.carrier_split_expected_upper(domain, p, depth, offset, orders, threshold)
         {
-            let module = e.tel.joint.modules.entry("carrierSplitTail").or_default();
+            let module = &mut e.tel.joint.hot_modules.carrier_split_tail;
             module.checks += 1;
             if cap < threshold {
                 module.pruned += 1;
@@ -916,7 +920,7 @@ pub(super) fn joint_rec(
                 node_bounds.order_steps_pair(&e.positions, &mut e.order_steps[depth], offset, m, choice)
         {
             let exact_ties = cutoff_power > i32::MIN;
-            let module = e.tel.joint.modules.entry("orderStepsPair").or_default();
+            let module = &mut e.tel.joint.hot_modules.order_steps_pair;
             module.checks += 1;
             if steps < threshold || (exact_ties && steps == threshold && steps_power < i64::from(cutoff_power)) {
                 module.pruned += 1;
@@ -929,7 +933,7 @@ pub(super) fn joint_rec(
         // The leader's children start the ascending run of the other slots.
         let next = if depth == 0 { 0 } else { offset + 1 };
         let more = joint_rec(depth + 1, next, p, domain, bounds, orders, e, seed_bonus)?;
-        e.rec.clock.lap(depth);
+        e.rec.clock.lap_node(depth);
         if !more {
             e.unexplored_choices(p, depth, offset + 1, tail_check, root.as_ref(), domain, bounds, orders)?;
             return Ok(false);

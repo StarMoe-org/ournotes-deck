@@ -286,6 +286,18 @@ impl JointBounds {
         } else {
             [scale * 0.25, scale, scale * 4.0]
         };
+        let mut snap_index = vec![u32::MAX; pool.snaps.len()];
+        for (j, &s) in domain.snaps().iter().enumerate() {
+            snap_index[s] = j as u32;
+        }
+        let mut w_sorted = vec![Vec::new(); n];
+        if domain.snaps().len() < u32::MAX as usize {
+            for &m in domain.members() {
+                let mut row: Vec<(i64, u32)> = t.w[m].iter().enumerate().map(|(j, &w)| (w, j as u32)).collect();
+                row.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+                w_sorted[m] = row;
+            }
+        }
         let mut compiled = Self {
             a: t.a,
             w: t.w,
@@ -328,6 +340,8 @@ impl JointBounds {
             order_potentials: None,
             order_offset: 0.0,
             root_keys: None,
+            snap_index,
+            w_sorted,
         };
         compiled.compile_tables(pool, domain);
         if budget.expired() {
@@ -533,6 +547,8 @@ impl JointBounds {
             order_potentials: None,
             order_offset: 0.0,
             root_keys: None,
+            snap_index: self.snap_index.clone(),
+            w_sorted: self.w_sorted.clone(),
         };
         b.compile_tables(pool, domain);
         b

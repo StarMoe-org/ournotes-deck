@@ -241,7 +241,7 @@ impl JointBounds {
             chars.insert(pool.members[m].character_id);
             let extra = p.snaps[slot].map_or(0, |s| {
                 used.insert(s);
-                self.w[m][domain.snaps().iter().position(|&v| v == s).expect("compiled Snap")]
+                self.w[m][self.snap_pos(domain, s)]
             });
             fixed += self.a[m] + self.lead[profile][m] + extra;
         }

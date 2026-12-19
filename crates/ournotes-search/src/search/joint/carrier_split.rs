@@ -443,21 +443,25 @@ impl JointBounds {
         let r = 5 - depth;
         let mut taken = vec![false; split.characters];
         let mut taken_snaps = vec![false; split.snaps];
-        let mut placed = Vec::with_capacity(depth);
-        let mut placed_ids = Vec::with_capacity(depth);
+        let mut placed_buf = [(0usize, 0usize); 5];
+        let mut placed_ids_buf = [0u16; 5];
+        let mut placed_ids_len = 0usize;
         let mut p0 = 0i64;
-        for &slot in &SLOTS[..depth] {
+        for (i, &slot) in SLOTS[..depth].iter().enumerate() {
             let (m, c) = (p.members[slot], choices[slot]);
             taken[split.character[m] as usize] = true;
             if c > 0 {
                 taken_snaps[c - 1] = true;
             }
             if let Some(id) = keys.list(m, c) {
-                placed_ids.push(id);
+                placed_ids_buf[placed_ids_len] = id;
+                placed_ids_len += 1;
             }
             p0 += self.a[m] + self.lead[profile][m] + if c == 0 { 0 } else { self.w[m][c - 1] };
-            placed.push((m, c));
+            placed_buf[i] = (m, c);
         }
+        let placed = &placed_buf[..depth];
+        let placed_ids = &placed_ids_buf[..placed_ids_len];
         let commands = keys.commands_of(placed.iter().copied(), r);
         // [slots to fill without a carrier]: their power, the same under every envelope
         let mut free_power = [None; 5];
@@ -480,7 +484,7 @@ impl JointBounds {
             let e = split.env(&ids);
             let a0 = keys.a0_of(&e.env, commands);
             let mut gain = 0f64;
-            for &(m, c) in &placed {
+            for &(m, c) in placed {
                 gain = add_up(gain, split.gain(&e, m, c));
             }
             let placed_gain = gain;
