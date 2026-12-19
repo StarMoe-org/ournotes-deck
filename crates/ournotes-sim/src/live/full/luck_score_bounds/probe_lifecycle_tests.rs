@@ -243,6 +243,9 @@ fn probe_boundary_guard_requires_every_late_transition_to_stay_off_and_all_nativ
         frames: 100,
         probes: vec![ProbeRow { owner: 1, value: 0.1 }],
         combo: Default::default(),
+        det_fast: false,
+        force_query: false,
+        note_added: false,
         has_luck: true,
     };
     let frame_times: Vec<_> = play.frames.iter().map(|frame| frame.time_ms).collect();

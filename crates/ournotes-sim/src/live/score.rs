@@ -423,7 +423,7 @@ impl LiveScoreCalculator {
     }
 
     #[inline]
-    fn note_score_from_pcts(
+    pub(crate) fn note_score_from_pcts(
         &self,
         current_life: i32,
         note_pct: i32,

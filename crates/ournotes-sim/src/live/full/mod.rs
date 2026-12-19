@@ -100,7 +100,7 @@ pub use luck_shapes::{
     FORMATION, LOTTERY_CONDITIONS, LUCK_REPLAY_CONDITIONS, LuckCondition, LuckScoreShape, LuckShapeProbe, LuckSkillKey,
     LuckSkills, LuckSource, formation_targets, is_luck_chain, luck_holder, luck_skill_key, luck_skills,
 };
-pub use orders::{MaximumOrdersOutcome, OrderSharing, OrderedLive, OrdersOutcome, RecordedOrder};
+pub use orders::{MaximumOrdersOutcome, OrderSharing, OrderedLive, OrdersOutcome, RecordedOrder, without_trace};
 mod raw_runtime;
 mod replay_rank;
 mod score_program;
@@ -350,6 +350,10 @@ pub struct LiveModel {
     frame_events: Vec<(i32, i32)>,
     judged: Vec<(i32, i32, i32)>,
     trace: Vec<(i32, i32)>,
+    frames_played: usize,
+    record_trace: bool,
+    scored_note_mask: u64,
+    scored_note_overflow: bool,
     frame_time: i32,
     frame_score: i32,
     prev_confirmed_rank: Option<i32>,

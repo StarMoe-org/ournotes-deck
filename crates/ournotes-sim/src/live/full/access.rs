@@ -194,7 +194,13 @@ impl LiveModel {
 
     /// The number of frames played so far.
     pub fn frames_played(&self) -> usize {
-        self.trace.len()
+        self.frames_played
+    }
+
+    /// Enables or disables recording per-frame `(time_ms, score)` entries into [`LiveModel::trace`].
+    /// `frames_played()` remains exact either way.
+    pub fn set_record_trace(&mut self, record: bool) {
+        self.record_trace = record;
     }
 
     /// The performance positions that have acted so far (bit k: position k): those whose chart skill events have

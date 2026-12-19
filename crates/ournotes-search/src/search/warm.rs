@@ -70,6 +70,7 @@ fn snap_of(domain: &CandidateDomain, choice: usize) -> Option<usize> {
 }
 
 /// Root children of one traversal in descending order of their depth-1 node bound, with that bound.
+#[derive(Clone)]
 pub(super) struct RootOrder {
     pub(super) children: Vec<(usize, usize)>,
     /// The bound each child's depth-1 node checks first.

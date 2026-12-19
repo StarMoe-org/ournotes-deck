@@ -307,8 +307,8 @@ fn lottery_free_orders_match_the_native_play_of_each_order() {
         ),
         // A live skill that writes the Gekisou state is outside the certificate.
         ("live-skill Gekisou bonus", formation(&[(12, 12000, 500, 0)], &[], &[]), false),
-        // Live skill 16 converts Perfect into Just; its holder plays faster in a simulation.
-        ("converter", formation(&[(16, 13005, 0, 0)], &[], &[]), false),
+        // Live skill 16 converts Perfect into Just; with one converter, block splicing handles it in 5x4 rotations.
+        ("converter", formation(&[(16, 13005, 0, 0)], &[], &[]), true),
     ];
     let orders = permutations();
     for (name, mut formation, covered) in cases {

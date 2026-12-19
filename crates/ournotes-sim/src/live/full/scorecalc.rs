@@ -275,6 +275,7 @@ impl IncrementalCalculator {
         if let Some(trace) = &mut self.bounds_trace {
             trace.events.push(BoundsEvent::Note { frame: f, index: len, note: cmd });
             trace.combo.filed(f);
+            trace.note_added = true;
         }
         if let Some(program) = &mut self.program {
             program.add_note(f);
@@ -297,7 +298,33 @@ impl IncrementalCalculator {
             probes,
             combo: Default::default(),
             has_luck,
+            det_fast: false,
+            force_query: false,
+            note_added: false,
         });
+    }
+
+    pub(super) fn begin_bounds_det(&mut self) {
+        self.bounds_trace = Some(BoundsTrace {
+            events: Vec::new(),
+            queries: 0,
+            frames: self.frame_count,
+            probes: Vec::new(),
+            combo: Default::default(),
+            has_luck: false,
+            det_fast: true,
+            force_query: false,
+            note_added: false,
+        });
+    }
+
+    #[inline]
+    pub(super) fn force_det_query(&mut self) {
+        if let Some(trace) = &mut self.bounds_trace
+            && trace.det_fast
+        {
+            trace.force_query = true;
+        }
     }
 
     /// A possible Rush filing at `time_ms`: at a play frame's `start`, or by the play frame's lotteries.
@@ -419,6 +446,18 @@ impl IncrementalCalculator {
         self.fixed.iter().find(|x| x.0 == f).map(|x| x.1)
     }
 
+    /// Whether calling [`Self::calculate`] at `t` would be a complete no-op (no dirty frames, no pending fixed score,
+    /// no bounds trace, and same clamped frame index).
+    #[inline]
+    pub(crate) fn is_clean_at(&self, t: i32) -> bool {
+        if self.added >= 0 || self.pending_fixed.is_some() || self.bounds_trace.is_some() {
+            return false;
+        }
+        let g = get_frame(t);
+        let to = if g < 0 { 0 } else if self.max_frame <= g { self.max_frame - 1 } else { g };
+        to == self.prev
+    }
+
     /// Brings the score to the frame of `t`, undoing first down to the earliest frame that received a command.
     pub(crate) fn calculate(
         &mut self,
@@ -431,6 +470,7 @@ impl IncrementalCalculator {
         if self.max_frame <= g {
             to = self.max_frame - 1;
         }
+        let old_prev = self.prev;
         let u = if self.added < 0 { to } else { to.min(self.added - 1) };
         let start = if u < self.prev {
             for f in (u + 1..=self.prev).rev() {
@@ -443,6 +483,7 @@ impl IncrementalCalculator {
         for f in start..=to {
             self.execute(f as usize, combo, gekisou)?;
         }
+        let had_pending = self.pending_fixed.is_some();
         if let Some((ft, fs)) = self.pending_fixed.take() {
             let ff = get_frame(ft);
             if self.fixed_at(ff).is_some() {
@@ -463,6 +504,7 @@ impl IncrementalCalculator {
             let frames = ((to + 1).max(0) as usize).min(self.frame_count);
             let last = self.max_frame - 1;
             let stale = trace.combo.begin(frames, combo, gekisou, |t| get_frame(t).min(last).max(0) as usize);
+            let mut combo_changed = false;
             for frame in stale.iter().flat_map(|&(from, until)| from..until) {
                 let notes = match self.pages[frame >> SCORE_PAGE_SHIFT].as_deref() {
                     Some(page) => &page.notes[frame & SCORE_PAGE_MASK],
@@ -471,6 +513,7 @@ impl IncrementalCalculator {
                 for (index, note) in notes.iter().enumerate() {
                     let (ordinary, gk) = combo_inputs(&self.calc, combo, gekisou, note.time_ms)?;
                     if trace.combo.changed(frame, index, (ordinary.to_bits(), gk.to_bits())) {
+                        combo_changed = true;
                         trace.events.push(BoundsEvent::Combo { frame, index, ordinary, gekisou: gk });
                     }
                 }
@@ -487,8 +530,13 @@ impl IncrementalCalculator {
                     assert_eq!(trace.combo.seen(frame, index), Some((ordinary.to_bits(), gk.to_bits())));
                 }
             }
-            trace.events.push(BoundsEvent::Query { time_ms: t, to });
-            trace.queries += 1;
+            let force = std::mem::take(&mut trace.force_query);
+            let note_added = std::mem::take(&mut trace.note_added);
+            let common_dirty = note_added || had_pending || combo_changed || force || to != old_prev || trace.queries == 0;
+            if !trace.det_fast || common_dirty {
+                trace.events.push(BoundsEvent::Query { time_ms: t, to });
+                trace.queries += 1;
+            }
         }
         Ok(self.score)
     }

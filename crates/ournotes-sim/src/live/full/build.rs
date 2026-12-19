@@ -212,6 +212,15 @@ impl LiveModel {
         }
         let has_negative_duration_adjust = rows.iter().any(|row| row.effect_type == 15000 && row.effect_value < 0);
 
+        let mut scored_note_mask = 0u64;
+        let mut scored_note_overflow = false;
+        for &note_type in calc.note_factor_percent.keys() {
+            if (0..64).contains(&note_type) {
+                scored_note_mask |= 1u64 << note_type;
+            } else {
+                scored_note_overflow = true;
+            }
+        }
         Ok(LiveModel {
             #[cfg(feature = "search-diagnostics")]
             rush_probes: None,
@@ -243,6 +252,10 @@ impl LiveModel {
             frame_events: Vec::new(),
             judged: Vec::new(),
             trace: Vec::new(),
+            frames_played: 0,
+            record_trace: true,
+            scored_note_mask,
+            scored_note_overflow,
             frame_time: 0,
             frame_score: 0,
             prev_confirmed_rank: None,

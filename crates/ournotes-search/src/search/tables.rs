@@ -188,6 +188,37 @@ impl<'m> Tables<'m> {
         Ok(Some(Tables { song, base, a, w, snaps: allowed_snaps.to_vec(), wmax, profiles, profile_of, lead }))
     }
 
+    /// Slices this table to a subset of `self.snaps` without recomputing member, leader, or Snap power terms.
+    pub(crate) fn subset(&self, allowed_snaps: &[usize]) -> Option<Tables<'m>> {
+        let index: ournotes_sim::num::FxHashMap<usize, usize> =
+            self.snaps.iter().enumerate().map(|(pos, &s)| (s, pos)).collect();
+        let cols: Vec<usize> = allowed_snaps.iter().map(|s| index.get(s).copied()).collect::<Option<_>>()?;
+        let mut w = Vec::with_capacity(self.w.len());
+        let mut wmax = Vec::with_capacity(self.w.len());
+        for row in &self.w {
+            let mut sub = Vec::with_capacity(cols.len());
+            let mut best = 0i64;
+            for &c in &cols {
+                let v = row[c];
+                sub.push(v);
+                best = best.max(v);
+            }
+            w.push(sub);
+            wmax.push(best);
+        }
+        Some(Tables {
+            song: self.song.clone(),
+            base: self.base.clone(),
+            a: self.a.clone(),
+            w,
+            snaps: allowed_snaps.to_vec(),
+            wmax,
+            profiles: self.profiles.clone(),
+            profile_of: self.profile_of.clone(),
+            lead: self.lead.clone(),
+        })
+    }
+
     pub(crate) fn member_power_lower_bound(&self, pool: &Pool, profile: usize, member: usize) -> Result<i64, Error> {
         let pct = self.profiles[profile].percent_lower_bound(pool.master, &pool.members[member])?;
         if !pct.to_array().iter().all(|value| value.unsigned_abs() < PCT_LIMIT as u64) {

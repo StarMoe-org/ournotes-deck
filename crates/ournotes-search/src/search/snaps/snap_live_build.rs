@@ -1,6 +1,15 @@
 //! Construction of the Snap Live objective and its bound envelopes.
 use super::*;
 
+/// Cached per-skill compiled row sets shared across conversion-partition sub-domains of the same request.
+#[derive(Default)]
+pub(crate) struct SnapRowCache {
+    live: HashMap<(i64, i64), Vec<Row>>,
+    snap: HashMap<usize, Vec<Vec<Row>>>,
+    snap_gk: HashMap<usize, Vec<Vec<Row>>>,
+    member_gk: HashMap<(i64, i64), Vec<Row>>,
+}
+
 impl<'a> SnapLive<'a> {
     /// Prepares the objective for the allowed members and snaps (`t.snaps`); rejects cards the simulation cannot run
     /// and inputs outside the domain of the bounds. The luck weights under `laws` are read from `memo` when it holds
@@ -12,6 +21,18 @@ impl<'a> SnapLive<'a> {
         setup: &'a FullSetup,
         laws: &[std::sync::Arc<ournotes_sim::live::full::LuckDpCertifiedResult>],
         memo: Option<&WeightsMemo>,
+    ) -> Result<SnapLive<'a>, Error> {
+        Self::new_with_cache(pool, t, allowed_members, setup, laws, memo, None)
+    }
+
+    pub(crate) fn new_with_cache(
+        pool: &Pool<'a>,
+        t: &Tables,
+        allowed_members: &[bool],
+        setup: &'a FullSetup,
+        laws: &[std::sync::Arc<ournotes_sim::live::full::LuckDpCertifiedResult>],
+        memo: Option<&WeightsMemo>,
+        row_cache: Option<&mut SnapRowCache>,
     ) -> Result<SnapLive<'a>, Error> {
         let luck = LuckLaws::new(laws);
         let master: &'a Master = pool.master;
@@ -104,22 +125,49 @@ impl<'a> SnapLive<'a> {
             budget_cache: RefCell::new(HashMap::new()),
             ramp_cache: RefCell::new(HashMap::new()),
         };
+        let mut row_cache = row_cache;
         // every row an allowed card can bring
         let mut live: HashMap<(i64, i64), Vec<Row>> = HashMap::new();
         for &m in &members {
             let v = &pool.members[m];
             let k = (v.live_skill_id, v.live_skill_level);
             if let std::collections::hash_map::Entry::Vacant(e) = live.entry(k) {
-                e.insert(live_rows(&env, k.0, k.1)?);
+                let rows = if let Some(cache) = row_cache.as_deref_mut() {
+                    if let Some(cached) = cache.live.get(&k) {
+                        cached.clone()
+                    } else {
+                        let built = live_rows(&env, k.0, k.1)?;
+                        cache.live.insert(k, built.clone());
+                        built
+                    }
+                } else {
+                    live_rows(&env, k.0, k.1)?
+                };
+                e.insert(rows);
             }
         }
         let mut snap_rows: Vec<Vec<Vec<Row>>> = Vec::with_capacity(t.snaps.len());
         for &s in &t.snaps {
-            let mut per = Vec::new();
-            for (id, lv) in pool.snaps[s].support_skills()? {
-                per.push(support_rows(&env, id, lv)?);
-            }
-            check_snap_program_identities(per.iter().flatten())?;
+            let per = if let Some(cache) = row_cache.as_deref_mut() {
+                if let Some(cached) = cache.snap.get(&s) {
+                    cached.clone()
+                } else {
+                    let mut per = Vec::new();
+                    for (id, lv) in pool.snaps[s].support_skills()? {
+                        per.push(support_rows(&env, id, lv)?);
+                    }
+                    check_snap_program_identities(per.iter().flatten())?;
+                    cache.snap.insert(s, per.clone());
+                    per
+                }
+            } else {
+                let mut per = Vec::new();
+                for (id, lv) in pool.snaps[s].support_skills()? {
+                    per.push(support_rows(&env, id, lv)?);
+                }
+                check_snap_program_identities(per.iter().flatten())?;
+                per
+            };
             snap_rows.push(per);
         }
         // with Gekisou on: the Gekisou support skills of each snap (they run only for a member with a Gekisou skill)
@@ -129,21 +177,49 @@ impl<'a> SnapLive<'a> {
         let mut member_gk: HashMap<(i64, i64), Vec<Row>> = HashMap::new();
         if gk_on {
             for (j, &s) in t.snaps.iter().enumerate() {
-                for (id, lv) in pool.snaps[s].gekisou_support_skills()? {
-                    let row = master
-                        .gekisou_support_skill(id)
-                        .ok_or_else(|| Error::Master(format!("unknown Gekisou support skill {id}")))?;
-                    let table = &master.gekisou_support_skill_effects;
-                    snap_gk_rows[j].push(gekisou_rows(
-                        &env,
-                        table,
-                        RowSource::GekisouSupport,
-                        id,
-                        lv,
-                        row.gekisou_mission_type,
-                    )?);
-                }
-                check_snap_program_identities(snap_gk_rows[j].iter().flatten())?;
+                let per = if let Some(cache) = row_cache.as_deref_mut() {
+                    if let Some(cached) = cache.snap_gk.get(&s) {
+                        cached.clone()
+                    } else {
+                        let mut per = Vec::new();
+                        for (id, lv) in pool.snaps[s].gekisou_support_skills()? {
+                            let row = master
+                                .gekisou_support_skill(id)
+                                .ok_or_else(|| Error::Master(format!("unknown Gekisou support skill {id}")))?;
+                            let table = &master.gekisou_support_skill_effects;
+                            per.push(gekisou_rows(
+                                &env,
+                                table,
+                                RowSource::GekisouSupport,
+                                id,
+                                lv,
+                                row.gekisou_mission_type,
+                            )?);
+                        }
+                        check_snap_program_identities(per.iter().flatten())?;
+                        cache.snap_gk.insert(s, per.clone());
+                        per
+                    }
+                } else {
+                    let mut per = Vec::new();
+                    for (id, lv) in pool.snaps[s].gekisou_support_skills()? {
+                        let row = master
+                            .gekisou_support_skill(id)
+                            .ok_or_else(|| Error::Master(format!("unknown Gekisou support skill {id}")))?;
+                        let table = &master.gekisou_support_skill_effects;
+                        per.push(gekisou_rows(
+                            &env,
+                            table,
+                            RowSource::GekisouSupport,
+                            id,
+                            lv,
+                            row.gekisou_mission_type,
+                        )?);
+                    }
+                    check_snap_program_identities(per.iter().flatten())?;
+                    per
+                };
+                snap_gk_rows[j] = per;
             }
             for &m in &members {
                 let v = &pool.members[m];
@@ -151,13 +227,39 @@ impl<'a> SnapLive<'a> {
                 if k.0 == 0 || member_gk.contains_key(&k) {
                     continue;
                 }
-                let row =
-                    master.gekisou_skill(k.0).ok_or_else(|| Error::Master(format!("unknown Gekisou skill {}", k.0)))?;
-                if !(1..=3).contains(&row.gekisou_mission_type) {
-                    return Err(Error::Unsupported(format!("Gekisou mission type {}", row.gekisou_mission_type)));
-                }
-                let table = &master.gekisou_skill_effects;
-                member_gk.insert(k, gekisou_rows(&env, table, RowSource::Gekisou, k.0, k.1, row.gekisou_mission_type)?);
+                let rows = if let Some(cache) = row_cache.as_deref_mut() {
+                    if let Some(cached) = cache.member_gk.get(&k) {
+                        cached.clone()
+                    } else {
+                        let row = master
+                            .gekisou_skill(k.0)
+                            .ok_or_else(|| Error::Master(format!("unknown Gekisou skill {}", k.0)))?;
+                        if !(1..=3).contains(&row.gekisou_mission_type) {
+                            return Err(Error::Unsupported(format!(
+                                "Gekisou mission type {}",
+                                row.gekisou_mission_type
+                            )));
+                        }
+                        let table = &master.gekisou_skill_effects;
+                        let built =
+                            gekisou_rows(&env, table, RowSource::Gekisou, k.0, k.1, row.gekisou_mission_type)?;
+                        cache.member_gk.insert(k, built.clone());
+                        built
+                    }
+                } else {
+                    let row = master
+                        .gekisou_skill(k.0)
+                        .ok_or_else(|| Error::Master(format!("unknown Gekisou skill {}", k.0)))?;
+                    if !(1..=3).contains(&row.gekisou_mission_type) {
+                        return Err(Error::Unsupported(format!(
+                            "Gekisou mission type {}",
+                            row.gekisou_mission_type
+                        )));
+                    }
+                    let table = &master.gekisou_skill_effects;
+                    gekisou_rows(&env, table, RowSource::Gekisou, k.0, k.1, row.gekisou_mission_type)?
+                };
+                member_gk.insert(k, rows);
             }
         }
         let all_rows = || {

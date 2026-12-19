@@ -57,7 +57,7 @@ impl JointBounds {
         simulation: &SimulationInput,
         budget: SearchBudget,
     ) -> Result<Self, Error> {
-        Self::compile_with_laws(pool, request, domain, metric, input, simulation, &[], None, budget)
+        Self::compile_with_cache(pool, request, domain, metric, input, simulation, &[], None, budget, None, None)
     }
 
     /// [`JointBounds::compile`] with the certified lottery laws of every team of the domain in every order: the
@@ -79,6 +79,23 @@ impl JointBounds {
         laws: &[std::sync::Arc<ournotes_sim::live::full::LuckDpCertifiedResult>],
         memo: Option<&crate::search::snaps::WeightsMemo>,
         budget: SearchBudget,
+    ) -> Result<Self, Error> {
+        Self::compile_with_cache(pool, request, domain, metric, input, simulation, laws, memo, budget, None, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn compile_with_cache(
+        pool: &Pool,
+        request: &SearchRequest,
+        domain: &CandidateDomain,
+        metric: &Metric,
+        input: Option<&EventPayoffInput>,
+        simulation: &SimulationInput,
+        laws: &[std::sync::Arc<ournotes_sim::live::full::LuckDpCertifiedResult>],
+        memo: Option<&crate::search::snaps::WeightsMemo>,
+        budget: SearchBudget,
+        precomputed_tables: Option<Tables<'_>>,
+        row_cache: Option<&mut crate::search::snaps::SnapRowCache>,
     ) -> Result<Self, Error> {
         if budget.expired() {
             return Err(unavailable("the request deadline was reached before the bounds compiled"));
@@ -118,8 +135,11 @@ impl JointBounds {
             return Err(unavailable("joint preparation exceeds bounded table capacity"));
         }
         let (song, event, _) = crate::search::objective_song(pool, &request.objective)?;
-        let t = Tables::new(pool, song, event, domain.snaps(), budget)?
-            .ok_or_else(|| unavailable("the request deadline was reached while the power tables built"))?;
+        let t = match precomputed_tables {
+            Some(t) => t,
+            None => Tables::new(pool, song, event, domain.snaps(), budget)?
+                .ok_or_else(|| unavailable("the request deadline was reached while the power tables built"))?,
+        };
         let mut allowed = vec![false; n];
         for &m in domain.members() {
             allowed[m] = true;
@@ -146,7 +166,7 @@ impl JointBounds {
         if budget.expired() {
             return Err(unavailable("the request deadline was reached while the bounds compiled"));
         }
-        let envelope = SnapLive::new(pool, &t, &allowed, &setup, laws, memo)?;
+        let envelope = SnapLive::new_with_cache(pool, &t, &allowed, &setup, laws, memo, row_cache)?;
         let nonnegative_scores = envelope.nonnegative_scores();
         let (a0, global, eps, order_gains) = envelope.joint_envelope();
         let levels = if setup.gk.is_some() { envelope.joint_carrier_levels() } else { None };
@@ -238,7 +258,7 @@ impl JointBounds {
             points => points,
         };
         // Per-note caps of complete teams: one per performance order, and the cutoff tables of the simulations.
-        let fine = Some(envelope.into_joint_fine());
+        let fine = Some(std::sync::Arc::new(envelope.into_joint_fine()));
         // This estimate only orders branches. It never removes a pair or claims a native order.
         // A combined metric whose first level reads no event bonus is decided by the score first: the term that reads
         // the bonuses only orders the pairs whose power is equal.
@@ -328,6 +348,7 @@ impl JointBounds {
             rules: None,
             relax_tables: None,
             forced_tables: Default::default(),
+            forced_cache: Default::default(),
             step_pairs: None,
             prefix_resource: None,
             prefix_character: None,
@@ -535,6 +556,7 @@ impl JointBounds {
             rules: None,
             relax_tables: None,
             forced_tables: Default::default(),
+            forced_cache: Default::default(),
             step_pairs: None,
             prefix_resource: None,
             prefix_character: None,
@@ -557,6 +579,7 @@ impl JointBounds {
     /// The optional tables of the cheap bounds: the choice-suffix maxima, the relaxation tables, the order-step
     /// candidates and, for Gekisou score, the prefix resource and character tables.
     fn compile_tables(&mut self, pool: &Pool, domain: &CandidateDomain) {
+        self.forced_cache.clear();
         // Bounded storage; an unavailable optional table never truncates the search domain.
         self.tails = ((self.lead.len() + 6).saturating_mul(self.choices.len() + 1) <= 1_000_000).then(|| {
             let n = self.choices.len();
@@ -569,15 +592,16 @@ impl JointBounds {
                 suffix.add(self, i, m, choice);
                 blocks.add(self, i / tail::PAIR_BLOCK, m, choice);
             }
-            TailTables { suffix, blocks }
+            std::sync::Arc::new(TailTables { suffix, blocks })
         });
-        self.relax_tables = relax_tables::RelaxTables::compile(self, pool, domain);
-        self.step_pairs = self.points.as_ref().map(|pt| order_steps::StepPairs::compile(self, pool, pt));
+        self.relax_tables = relax_tables::RelaxTables::compile(self, pool, domain).map(std::sync::Arc::new);
+        self.step_pairs =
+            self.points.as_ref().map(|pt| std::sync::Arc::new(order_steps::StepPairs::compile(self, pool, pt)));
         if self.gekisou {
             let (resource, character) = prefix_character::compile_prefix_tables(self, pool, domain);
             // The resource caps bound a score payoff; the character caps also bound the mean score a points bound reads.
-            self.prefix_resource = resource.filter(|_| self.points.is_none());
-            self.prefix_character = character;
+            self.prefix_resource = resource.filter(|_| self.points.is_none()).map(std::sync::Arc::new);
+            self.prefix_character = character.map(std::sync::Arc::new);
         }
     }
 }

@@ -284,17 +284,19 @@ impl Engine<'_, '_> {
             self.rec.clock.lap(resume);
             Ok(ControlFlow::Continue(maximum))
         };
-        let result = live.maximize_orders_bounded_recorded_partial(
-            master,
-            &orders,
-            LiveRandom::new(0),
-            capture_budget,
-            stop_below,
-            CUTOFF_EVERY,
-            (cached_count > 0).then_some(cached_best),
-            upper,
-            &mut visit,
-        );
+        let result = ournotes_sim::live::full::without_trace(|| {
+            live.maximize_orders_bounded_recorded_partial(
+                master,
+                &orders,
+                LiveRandom::new(0),
+                capture_budget,
+                stop_below,
+                CUTOFF_EVERY,
+                (cached_count > 0).then_some(cached_best),
+                upper,
+                &mut visit,
+            )
+        });
         self.rec.clock.lap(resume);
         if let Some(started) = recording_started {
             self.tel.caches.program_recording_ms += started.elapsed().as_secs_f64() * 1000.0;

@@ -1035,6 +1035,38 @@ pub(super) fn record_exact(
     Ok(model.score.bounds_trace.take().expect("bounds recorder enabled"))
 }
 
+/// Plays `model` once with the lightweight deterministic bounds recorder (no probes, no Rush, skips redundant
+/// clean queries).
+pub(super) fn record_exact_det(
+    model: &mut LiveModel,
+    play: &LivePlay,
+    delta_times: &[f32],
+) -> Result<BoundsTrace, Error> {
+    model.score.begin_bounds_det();
+    if delta_times.len() != play.frames.len() {
+        return Err(Error::Input("one delta time per frame".into()));
+    }
+    model.random.set_seed(play.base_seed);
+    for (frame, &delta) in play.frames.iter().zip(delta_times) {
+        model.frame_timed(frame.time_ms, &frame.judged, delta)?;
+    }
+    if model.random.draws() != 0 {
+        return Err(refuse("the supposedly deterministic recorder consumed random draws"));
+    }
+    if model.gk.as_ref().is_none_or(|g| g.ctrl.states.iter().any(|state| state.state != gekisou::S_FINISH)) {
+        return Err(refuse("terminal query precedes a range FINISH"));
+    }
+    let mut trace = model.score.bounds_trace.take().expect("bounds recorder enabled");
+    if !matches!(trace.events.last(), Some(BoundsEvent::Query { .. })) {
+        let time_ms = play.frames.last().map_or(0, |f| f.time_ms);
+        let last = (trace.frames as i32 - 1).max(0);
+        let to = crate::live::score::get_frame(time_ms).clamp(0, last);
+        trace.events.push(BoundsEvent::Query { time_ms, to });
+        trace.queries += 1;
+    }
+    Ok(trace)
+}
+
 /// Whether a range of the live is a LUCK range.
 pub(super) fn has_luck(setup: &GekisouSetup) -> bool {
     setup.missions.iter().take(setup.fevers.len()).any(|&mission| mission == gekisou::M_LUCK)

@@ -350,7 +350,7 @@ impl JointBounds {
             }
         }
         let taken = self.relax_tables.as_ref().map(|t| t.taken(pool, domain, p, depth));
-        let (free_power, free_gain, free_bonus) = match (&self.relax_tables, &taken) {
+        let (free_power, free_gain, free_bonus) = match (self.relax_tables.as_deref(), &taken) {
             (Some(t), Some(taken)) => t.free_part(self, profile, remaining_slots, positions, taken),
             _ => self.scan_free(pool, domain, profile, &characters, &used, remaining_slots, positions),
         };

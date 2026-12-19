@@ -177,7 +177,7 @@ impl LiveModel {
 
     /// Configures raw timing before the first frame. Runtime timings are explicit client data.
     pub fn enable_raw_runtime(&mut self, runtime: RawJudgementRuntime) -> Result<(), Error> {
-        if self.raw_pending.is_some() || !self.trace.is_empty() {
+        if self.raw_pending.is_some() || self.frames_played != 0 {
             return Err(Error::Input("raw runtime must be configured before play".into()));
         }
         self.raw_runtime = Some(runtime);
@@ -338,7 +338,12 @@ impl LiveModel {
             let life = self.life.get_life_at_ms(n.time_ms)?;
             // LiveScoreController.AddNoteScore checks the operation table before converting the score type.
             // Unscored simulator results (including type 122 / Pass) still reach life, combo and callbacks.
-            if self.score.calc.note_factor_percent.contains_key(&n.note_operate_type) {
+            let is_scored = if !self.scored_note_overflow && (0..64).contains(&n.note_operate_type) {
+                (self.scored_note_mask >> n.note_operate_type) & 1 != 0
+            } else {
+                self.score.calc.note_factor_percent.contains_key(&n.note_operate_type)
+            };
+            if is_scored {
                 let score_type = convert_score_type(conv as i64)?;
                 self.score.add_note(NoteCommand::new(n.time_ms, life, n.note_id, n.note_operate_type, score_type));
             }
@@ -558,13 +563,18 @@ impl LiveModel {
                 self.score.bounds_potential_skills(self.music_length_ms, t);
             }
         }
-        let info = self.gk.as_ref().map(|g| &g.ctrl as &dyn GekisouComboInfo);
-        self.score.calculate(t, &self.combo, info)?;
+        if !self.score.is_clean_at(t) {
+            let info = self.gk.as_ref().map(|g| &g.ctrl as &dyn GekisouComboInfo);
+            self.score.calculate(t, &self.combo, info)?;
+        }
         self.frame_score = self.score.score;
         if self.gk.is_some() {
             self.gekisou_after(t, results)?;
         }
-        self.trace.push((t, self.score.score));
+        self.frames_played += 1;
+        if self.record_trace {
+            self.trace.push((t, self.score.score));
+        }
         Ok(())
     }
 }

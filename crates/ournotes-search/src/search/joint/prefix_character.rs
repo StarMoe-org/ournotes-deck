@@ -495,6 +495,7 @@ mod tests {
             rules: None,
             relax_tables: None,
             forced_tables: Default::default(),
+            forced_cache: Default::default(),
             step_pairs: None,
             choices: vec![(0, 0); n],
             carrier_levels: None,

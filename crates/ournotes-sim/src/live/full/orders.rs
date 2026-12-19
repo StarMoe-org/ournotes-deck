@@ -16,6 +16,24 @@ use std::ops::ControlFlow;
 
 use super::*;
 
+thread_local! {
+    static SKIP_TRACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with per-frame `LiveModel::trace` recording disabled inside `OrderedLive::play_orders`.
+/// `frames_played()` remains exact, and existing trace-inspecting callers are unaffected.
+pub fn without_trace<R>(f: impl FnOnce() -> R) -> R {
+    struct Guard(bool);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            SKIP_TRACE.with(|c| c.set(self.0));
+        }
+    }
+    let prev = SKIP_TRACE.with(|c| c.replace(true));
+    let _guard = Guard(prev);
+    f()
+}
+
 /// The inputs of a live whose members can perform in any order.
 #[derive(Clone, Debug)]
 pub struct OrderedLive {
@@ -464,6 +482,7 @@ impl OrderedLive {
             self.check_order(o)?;
         }
         let mut model = self.model(master, first)?;
+        model.set_record_trace(!SKIP_TRACE.with(std::cell::Cell::get));
         model.set_random(random);
         if record {
             model.begin_score_program_recording()?;

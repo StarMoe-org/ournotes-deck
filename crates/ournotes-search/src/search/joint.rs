@@ -110,25 +110,27 @@ pub(crate) struct JointBounds {
     points: Option<PointBound>,
     /// The least final life of a score and life target: an order whose final life cap is below it pays nothing.
     min_final_life: Option<i64>,
-    fine: Option<JointFineBounds>,
+    fine: Option<std::sync::Arc<JointFineBounds>>,
     correlation_scales: [f64; 3],
-    tails: Option<TailTables>,
+    tails: Option<std::sync::Arc<TailTables>>,
     composition: Option<composition::CompositionTables>,
     /// Bound modules both traversals consult after the built-in bounds (see `NodeBound`).
     modules: Vec<Box<dyn NodeBound>>,
     gekisou: bool,
     class_search: bool,
     class_resource_caps: bool,
-    prefix_resource: Option<prefix_resource::PrefixResourceTables>,
-    prefix_character: Option<prefix_character::PrefixCharacterTables>,
+    prefix_resource: Option<std::sync::Arc<prefix_resource::PrefixResourceTables>>,
+    prefix_character: Option<std::sync::Arc<prefix_character::PrefixCharacterTables>>,
     /// Optional per-slot choice rules of a domain partition; see `SlotRules`.
     rules: Option<SlotRules>,
     /// Table form of the free-slot relaxation (identical values); None keeps the member/Snap scan.
-    relax_tables: Option<relax_tables::RelaxTables>,
+    relax_tables: Option<std::sync::Arc<relax_tables::RelaxTables>>,
     /// Table form of each forced slot's term for the current rules.
-    forced_tables: [Option<relax_tables::ForcedTable>; 5],
+    forced_tables: [Option<std::sync::Arc<relax_tables::ForcedTable>>; 5],
+    /// Cached forced-slot tables keyed by the choice mask (cleared whenever `compile_tables` runs).
+    forced_cache: ournotes_sim::num::FxHashMap<Vec<bool>, std::sync::Arc<relax_tables::ForcedTable>>,
     /// With a point bound: the candidates as the passes of the order-step bound read them.
-    step_pairs: Option<order_steps::StepPairs>,
+    step_pairs: Option<std::sync::Arc<order_steps::StepPairs>>,
     /// (pool member, choice index: 0=None, j+1=domain.snaps[j]). Ordering only.
     pub(crate) choices: Vec<(usize, usize)>,
     /// With a Gekisou combo range: the cheap bounds of decks with few combo carriers (see `CarrierLevels`).
@@ -402,6 +404,68 @@ impl JointBounds {
         self.fine.as_ref().map_or_else(Vec::new, |fine| fine.conversion_snaps(domain.members(), domain.snaps()))
     }
 
+    /// Clones these bounds with cleared slot rules so a partition that matches the root domain can call
+    /// [`Self::set_rules`] without mutating the root bounds or recompiling them.
+    pub(crate) fn clone_for_rules(&self) -> Option<Self> {
+        if !self.modules.is_empty()
+            || self.composition.is_some()
+            || self.carrier_levels.is_some()
+            || self.carrier_split.is_some()
+            || self.law_clusters.is_some()
+            || self.part.is_some()
+        {
+            return None;
+        }
+        Some(Self {
+            a: self.a.clone(),
+            w: self.w.clone(),
+            lead: self.lead.clone(),
+            profile: self.profile.clone(),
+            gains: self.gains.clone(),
+            order_gains: self.order_gains.clone(),
+            spread: self.spread.clone(),
+            spread_top: self.spread_top,
+            column: self.column,
+            a0: self.a0,
+            global: self.global,
+            eps: self.eps,
+            points: self.points.clone(),
+            min_final_life: self.min_final_life,
+            fine: self.fine.clone(),
+            correlation_scales: self.correlation_scales,
+            tails: self.tails.clone(),
+            composition: None,
+            modules: Vec::new(),
+            gekisou: self.gekisou,
+            class_search: self.class_search,
+            class_resource_caps: self.class_resource_caps,
+            prefix_resource: self.prefix_resource.clone(),
+            prefix_character: self.prefix_character.clone(),
+            rules: None,
+            relax_tables: self.relax_tables.clone(),
+            forced_tables: Default::default(),
+            forced_cache: Default::default(),
+            step_pairs: self.step_pairs.clone(),
+            choices: self.choices.clone(),
+            carrier_levels: None,
+            carrier_split: None,
+            laws: self.laws.clone(),
+            law_clusters: None,
+            part: None,
+            order_potentials: self.order_potentials,
+            order_offset: self.order_offset,
+            root_keys: self.root_keys.clone(),
+            snap_index: self.snap_index.clone(),
+            w_sorted: self.w_sorted.clone(),
+        })
+    }
+
+    /// Whether every row of `gains` is identical across all five performance positions (true for position-mean gains
+    /// and for `order_maximum_with` excesses), so a forced slot's relaxation depends only on the mask, not the slot.
+    pub(crate) fn has_uniform_gains(&self) -> bool {
+        self.gains.iter().flatten().all(|row| row[1..].iter().all(|&g| g.to_bits() == row[0].to_bits()))
+    }
+
     /// Restrict the choices of physical slots for the following traversal (`None` lifts the rules).
     pub(crate) fn set_rules(&mut self, pool: &Pool, domain: &CandidateDomain, rules: Option<SlotRules>) {
         if let Some(levels) = &mut self.carrier_levels {
@@ -415,10 +479,17 @@ impl JointBounds {
             }
         }
         self.forced_tables = Default::default();
-        if let (Some(r), Some(t)) = (&rules, &self.relax_tables) {
+        if let (Some(r), Some(t)) = (&rules, self.relax_tables.as_deref()) {
             for slot in 0..5 {
                 if let Some(mask) = &r.forced[slot] {
-                    self.forced_tables[slot] = Some(relax_tables::ForcedTable::compile(self, pool, domain, t, mask));
+                    let table = if let Some(cached) = self.forced_cache.get(mask) {
+                        std::sync::Arc::clone(cached)
+                    } else {
+                        let built = std::sync::Arc::new(relax_tables::ForcedTable::compile(self, pool, domain, t, mask));
+                        self.forced_cache.insert(mask.clone(), std::sync::Arc::clone(&built));
+                        built
+                    };
+                    self.forced_tables[slot] = Some(table);
                 }
             }
         }

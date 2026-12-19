@@ -933,6 +933,7 @@ mod tests {
             rules: None,
             relax_tables: None,
             forced_tables: Default::default(),
+            forced_cache: Default::default(),
             step_pairs: None,
             choices: Vec::new(),
             carrier_levels: None,

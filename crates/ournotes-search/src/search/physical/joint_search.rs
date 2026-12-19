@@ -204,6 +204,8 @@ pub(super) fn joint_regimes(
         e.fold_unexplored(upper, started);
         Ok(())
     };
+    let mut base_tables: Option<Option<crate::search::tables::Tables<'_>>> = None;
+    let mut row_cache = crate::search::snaps::SnapRowCache::default();
     for (i, (domain, rules)) in schedule {
         if !domain.is_feasible() {
             e.rec.parts_done += rules.len() as u64;
@@ -220,9 +222,49 @@ pub(super) fn joint_regimes(
             census = e.certified.as_mut().and_then(|state| state.census.take());
         }
         let weighed = census.as_mut().and_then(|census| e.weighed_bounds(census, &domain, false));
+        let same_as_root = domain.snaps() == plan.domain.snaps() && domain.members() == plan.domain.members();
         let result = match weighed {
             Some(weighed) => Ok(weighed),
-            None => JointBounds::compile(e.pool, e.request, &domain, e.metric, e.event_input, e.simulation, e.budget),
+            None => {
+                if same_as_root
+                    && !certified_maximum(e)
+                    && let Some(reused) = bounds.clone_for_rules()
+                {
+                    Ok(reused)
+                } else {
+                    let sub_tables = base_tables
+                        .get_or_insert_with(|| {
+                            crate::search::objective_song(e.pool, &e.request.objective).ok().and_then(
+                                |(song, event, _)| {
+                                    crate::search::tables::Tables::new(
+                                        e.pool,
+                                        song,
+                                        event,
+                                        plan.domain.snaps(),
+                                        e.budget,
+                                    )
+                                    .ok()
+                                    .flatten()
+                                },
+                            )
+                        })
+                        .as_ref()
+                        .and_then(|bt| bt.subset(domain.snaps()));
+                    JointBounds::compile_with_cache(
+                        e.pool,
+                        e.request,
+                        &domain,
+                        e.metric,
+                        e.event_input,
+                        e.simulation,
+                        &[],
+                        None,
+                        e.budget,
+                        sub_tables,
+                        Some(&mut row_cache),
+                    )
+                }
+            }
         };
         let result = result.map(|mut part| {
             if certified_maximum(e) {
@@ -268,6 +310,12 @@ pub(super) fn joint_regimes(
         e.resource = part.resource_worthwhile(e.pool, &domain, part_orders, e.correlated)?;
         let mut rule_order: Vec<_> = (0..rules.len()).collect();
         rule_order.sort_by_key(|&j| std::cmp::Reverse(priority.get(&(i, j)).copied()));
+        let can_cache_root = part.law_clusters().is_none()
+            && !warm::static_order()
+            && part.has_uniform_gains()
+            && part_orders.len() == 1;
+        let mut root_cache: ournotes_sim::num::FxHashMap<(Option<Vec<bool>>, Option<Vec<bool>>, Vec<Vec<bool>>), warm::RootOrder> =
+            Default::default();
         for j in rule_order {
             e.rec.frontier.clear();
             if e.expired() {
@@ -278,6 +326,26 @@ pub(super) fn joint_regimes(
             part.set_rules(e.pool, &domain, r.clone());
             *p = PhysicalDeck { members: [0; 5], snaps: [None; 5] };
             e.rec.begin(&mut e.tel, "search", Some(label.clone()));
+            if can_cache_root {
+                let (lf, le, mut nlf) = match r {
+                    Some(rules) => (
+                        rules.forced[SLOTS[0]].clone(),
+                        rules.excluded[SLOTS[0]].clone(),
+                        SLOTS[1..].iter().filter_map(|&slot| rules.forced[slot].clone()).collect::<Vec<_>>(),
+                    ),
+                    None => (None, None, Vec::new()),
+                };
+                nlf.sort();
+                let key = (lf, le, nlf);
+                if let Some(cached) = root_cache.get(&key) {
+                    e.root_order = Some(cached.clone());
+                } else {
+                    e.rec.clock.lap(0);
+                    let root = warm::RootOrder::new(&domain, &part, part_orders, e)?;
+                    root_cache.insert(key, root.clone());
+                    e.root_order = Some(root);
+                }
+            }
             let more = traverse(p, &domain, &part, part_orders, e)?;
             e.rec.end(&mut e.tel);
             if !more {
@@ -392,7 +460,10 @@ pub(super) fn ordered_root(
     if !warm::static_order() {
         // Root-level bound work.
         e.rec.clock.lap(0);
-        let root = warm::RootOrder::new(domain, bounds, orders, e)?;
+        let root = match e.root_order.take() {
+            Some(cached) => cached,
+            None => warm::RootOrder::new(domain, bounds, orders, e)?,
+        };
         if let Some(threshold) = crate::search::snaps::census() {
             let open = root.caps.iter().filter(|c| c.0 >= threshold).count();
             let census = e.tel.leaves.census.get_or_insert_with(|| telemetry::Census::new(threshold));

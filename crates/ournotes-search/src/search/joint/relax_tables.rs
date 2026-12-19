@@ -459,6 +459,37 @@ impl ForcedTable {
             tables.characters.iter().position(|&x| x == c).expect("domain character")
         };
         let choices: Vec<usize> = (0..mask.len()).filter(|&c| mask[c]).collect();
+        if choices.len() == 1 {
+            let only = choices[0];
+            let best_float = |value: &dyn Fn(usize, usize) -> f64| -> Vec<Top<f64>> {
+                let mut best = vec![f64::NEG_INFINITY; nc];
+                for &m in domain.members() {
+                    let c = character(m);
+                    best[c] = best[c].max(value(m, only));
+                }
+                best.into_iter().map(|v| Top::from_best(std::iter::once((v, only as u32)))).collect()
+            };
+            let best_int = |value: &dyn Fn(usize, usize) -> i64| -> Vec<Top<i64>> {
+                let mut best = vec![i64::MIN; nc];
+                for &m in domain.members() {
+                    let c = character(m);
+                    best[c] = best[c].max(value(m, only));
+                }
+                best.into_iter().map(|v| Top::from_best(std::iter::once((v, only as u32)))).collect()
+            };
+            let snap_w = |m: usize, choice: usize| if choice == 0 { 0 } else { b.w[m][choice - 1] };
+            let power = (0..b.lead.len())
+                .map(|profile| best_int(&|m, choice| b.a[m] + b.lead[profile][m] + snap_w(m, choice)))
+                .collect();
+            let per_position: Vec<Vec<Top<f64>>> =
+                (0..5).map(|pos| best_float(&|m, choice| b.gains[m][choice][pos])).collect();
+            let gain = (0..nc).map(|c| std::array::from_fn(|pos| per_position[pos][c].clone())).collect();
+            let bonus = match &b.points {
+                Some(pt) => best_int(&|m, choice| pt.member[m] + if choice == 0 { 0 } else { pt.snap[choice - 1] }),
+                None => vec![Top::default(); nc],
+            };
+            return ForcedTable { power, gain, bonus };
+        }
         let keys = || choices.iter().map(|&c| c as u32);
         let best_float = |value: &dyn Fn(usize, usize) -> f64| -> Vec<Top<f64>> {
             let mut best = vec![vec![f64::NEG_INFINITY; choices.len()]; nc];

@@ -37,7 +37,7 @@
 
 use super::exact::{
     LuckExactProfile, LuckExactScore, Observers, PowerTwin, Schedule, Stopwatch, check_probes, exact_model,
-    exact_schedule, exact_score, has_luck, lottery_law, no_lottery, record_exact, rush_percent,
+    exact_schedule, exact_score, has_luck, lottery_law, no_lottery, record_exact, record_exact_det, rush_percent,
 };
 use super::exact_paths::{MAX_LANES, Orders, first_orders};
 use super::*;
@@ -154,19 +154,519 @@ pub fn lottery_free_orders(
         return Err(Error::Input("an order is a permutation of the five performers".into()));
     }
     let live = LotteryLive { master, skills, notes, events, params, setup, play, delta_times, ranking };
-    if !converters(&live, deck).is_empty() {
+    let pinned = converters(&live, deck);
+    if pinned.len() > 1 {
         return Err(refuse("a performer converts a judgement of the play"));
     }
-    let mut curves = LuckDpCache::new(0);
-    let mut profile = LuckExactOrdersProfile::default();
-    splice(&live, deck, orders, None, &mut curves, false, &mut profile, None)?
-        .scores
-        .iter()
-        .map(|score| {
-            let support = score.final_support;
-            if support.lower == support.upper { Ok(support.lower) } else { Err(refuse("a score is not one integer")) }
-        })
-        .collect()
+    lottery_free_fast(&live, deck, orders, &pinned)
+}
+
+/// Fast deterministic replay for lottery-free lives: bypasses `order_shape` x 120, `BoundsEvent` cloning, and
+/// `ExactReplay` interval tracking, replaying each order's factor commands with exact native `f32`/`i32` arithmetic
+/// matching `IncrementalCalculator` line for line.
+fn lottery_free_fast(
+    live: &LotteryLive,
+    deck: &[Performer],
+    orders: &[[usize; MEMBERS]],
+    pinned: &[usize],
+) -> Result<Vec<i32>, Error> {
+    if pinned.len() > MAX_PINNED {
+        return Err(refuse("more performers convert judgements than the rotations hold in place"));
+    }
+    let mut blocks = Vec::<(Vec<usize>, Vec<usize>)>::new();
+    for (index, order) in orders.iter().enumerate() {
+        let at: Vec<usize> = pinned
+            .iter()
+            .map(|&member| order.iter().position(|&other| other == member).expect("an order is a permutation"))
+            .collect();
+        match blocks.iter_mut().find(|(other, _)| *other == at) {
+            Some((_, block)) => block.push(index),
+            None => blocks.push((at, vec![index])),
+        }
+    }
+    let mut scores = vec![0i32; orders.len()];
+    let mut life = None;
+    let mut base_model = live.model(deck)?;
+    base_model.set_record_trace(false);
+    let mut assign: Vec<usize> = (0..MEMBERS).collect();
+    for (at, block) in &blocks {
+        let block_orders: Vec<_> = block.iter().map(|&index| orders[index]).collect();
+        let block_scores =
+            lottery_free_block(live, &mut base_model, &mut assign, pinned, at, &block_orders, &mut life)?;
+        for (&index, score) in block.iter().zip(block_scores) {
+            scores[index] = score;
+        }
+    }
+    Ok(scores)
+}
+
+enum DetEvent {
+    Note { frame: usize, idx: u32 },
+    Combo { idx: u32, ordinary: f32, gekisou: f32 },
+    Factor { frame: usize, cmd: crate::live::skill::FactorCommand },
+    Query { to: i32, slot: Option<u8> },
+    Rank { time_ms: i32, percent: i64, start: Option<u8>, end: u8 },
+}
+
+#[derive(Clone, Copy)]
+struct DetNoteMeta {
+    time_ms: i32,
+    note_id: i32,
+    life: i32,
+    note_pct: i32,
+    judge_pct: i32,
+    score_type: i32,
+}
+
+#[derive(Clone, Copy, Default)]
+struct DetDiff {
+    band_total_power: i32,
+    combo: f32,
+    note: f32,
+    just: f32,
+    perfect: f32,
+    great: f32,
+    good: f32,
+    luck: i32,
+}
+
+impl DetDiff {
+    #[inline]
+    fn add(&mut self, cmd: &crate::live::skill::FactorCommand) {
+        let mill = |m: i32| if m != 0 { m as f32 / 100000f32 } else { 0f32 };
+        self.band_total_power = self.band_total_power.wrapping_add(cmd.band_total_power);
+        self.luck = self.luck.wrapping_add(cmd.luck);
+        let (fc, fn_, fj) = (mill(cmd.combo_mill), mill(cmd.note_mill), mill(cmd.judge_mill));
+        if fc != 0.0 {
+            self.combo += fc;
+        }
+        if fn_ != 0.0 {
+            self.note += fn_;
+        }
+        match cmd.judgement {
+            6 => self.just += fj,
+            5 => self.perfect += fj,
+            4 => self.great += fj,
+            3 => self.good += fj,
+            _ => {}
+        }
+    }
+
+    #[inline]
+    fn undo(&mut self, s: &mut crate::live::score::ScoreFactorState) {
+        s.band_total_power = s.band_total_power.wrapping_sub(self.band_total_power);
+        s.just -= self.just;
+        s.perfect -= self.perfect;
+        s.combo_score_up -= self.combo;
+        s.note_score_up -= self.note;
+        s.added_luck_bonus = s.added_luck_bonus.wrapping_sub(self.luck);
+        s.great -= self.great;
+        s.good -= self.good;
+        *self = Self::default();
+    }
+}
+
+struct DetCalc<'a> {
+    calc: &'a mut LiveScoreCalculator,
+    base_state: crate::live::score::ScoreFactorState,
+    notes_meta: &'a [DetNoteMeta],
+    combo: Vec<(f32, f32)>,
+    frame_notes: Vec<Vec<(u32, i32)>>,
+    frame_factors: Vec<Vec<crate::live::skill::FactorCommand>>,
+    diffs: Vec<DetDiff>,
+    dirty_frames: Vec<usize>,
+    order_f: Vec<usize>,
+    order_n: Vec<usize>,
+    fixed: Vec<(i32, i32)>,
+    pending_fixed: Option<(i32, i32)>,
+    prev: i32,
+    added: i32,
+    score: i32,
+}
+
+impl<'a> DetCalc<'a> {
+    fn new(calc: &'a mut LiveScoreCalculator, frames: usize, notes_meta: &'a [DetNoteMeta]) -> Self {
+        let mut frame_notes = Vec::with_capacity(frames);
+        frame_notes.resize_with(frames, Vec::new);
+        let mut frame_factors = Vec::with_capacity(frames);
+        frame_factors.resize_with(frames, Vec::new);
+        let base_state = calc.state.clone();
+        Self {
+            calc,
+            base_state,
+            notes_meta,
+            combo: vec![(1.0, 1.0); notes_meta.len()],
+            frame_notes,
+            frame_factors,
+            diffs: vec![DetDiff::default(); frames],
+            dirty_frames: Vec::new(),
+            order_f: Vec::new(),
+            order_n: Vec::new(),
+            fixed: Vec::new(),
+            pending_fixed: None,
+            prev: -1,
+            added: -1,
+            score: 0,
+        }
+    }
+
+    fn reset(&mut self) {
+        for &f in &self.dirty_frames {
+            self.frame_notes[f].clear();
+            self.frame_factors[f].clear();
+            self.diffs[f] = DetDiff::default();
+        }
+        self.dirty_frames.clear();
+        self.combo.fill((1.0, 1.0));
+        self.fixed.clear();
+        self.pending_fixed = None;
+        self.calc.state = self.base_state.clone();
+        self.prev = -1;
+        self.added = -1;
+        self.score = 0;
+    }
+
+    #[inline]
+    fn mark_frame(&mut self, f: usize) {
+        if self.frame_notes[f].is_empty() && self.frame_factors[f].is_empty() {
+            self.dirty_frames.push(f);
+        }
+    }
+
+    #[inline]
+    fn add_note(&mut self, f: usize, idx: u32) {
+        self.mark_frame(f);
+        self.frame_notes[f].push((idx, 0));
+        let fi = f as i32;
+        if self.added < 0 || fi < self.added {
+            self.added = fi;
+        }
+    }
+
+    #[inline]
+    fn add_factor(&mut self, f: usize, cmd: crate::live::skill::FactorCommand) {
+        self.mark_frame(f);
+        self.frame_factors[f].push(cmd);
+        let fi = f as i32;
+        if self.added < 0 || fi < self.added {
+            self.added = fi;
+        }
+    }
+
+    #[inline]
+    fn fixed_at(&self, frame: i32) -> Option<i32> {
+        self.fixed.iter().find(|&&(f, _)| f == frame).map(|&(_, v)| v)
+    }
+
+    #[inline]
+    fn undo(&mut self, f: usize) {
+        let mut score = self.score;
+        for &(_, added) in &self.frame_notes[f] {
+            score = score.wrapping_sub(added);
+        }
+        self.diffs[f].undo(&mut self.calc.state);
+        if let Some(v) = self.fixed_at(f as i32) {
+            score = score.wrapping_sub(v);
+        }
+        self.score = score;
+    }
+
+    #[inline]
+    fn execute(&mut self, f: usize) {
+        let fl = &self.frame_factors[f];
+        let nl = &mut self.frame_notes[f];
+        if !fl.is_empty() || !nl.is_empty() {
+            let diff = &mut self.diffs[f];
+            let use_order_f = fl.len() > 1;
+            let use_order_n = nl.len() > 1;
+            if use_order_f {
+                self.order_f.clear();
+                self.order_f.extend(0..fl.len());
+                self.order_f.sort_by_key(|&i| (fl[i].time_ms, fl[i].owner_id));
+            }
+            if use_order_n {
+                self.order_n.clear();
+                self.order_n.extend(0..nl.len());
+                let meta = self.notes_meta;
+                self.order_n.sort_by_key(|&i| {
+                    let m = meta[nl[i].0 as usize];
+                    (m.time_ms, m.note_id)
+                });
+            }
+            let (mut a, mut b) = (0usize, 0usize);
+            while a < fl.len() || b < nl.len() {
+                let fi = if use_order_f { self.order_f.get(a).copied() } else { (a < fl.len()).then_some(a) };
+                let ni = if use_order_n { self.order_n.get(b).copied() } else { (b < nl.len()).then_some(b) };
+                if let Some(fi) = fi
+                    && ni.is_none_or(|ni| self.notes_meta[nl[ni].0 as usize].time_ms >= fl[fi].time_ms)
+                {
+                    let c = &fl[fi];
+                    crate::live::skill::apply_factor(&mut self.calc.state, c);
+                    diff.add(c);
+                    a += 1;
+                } else {
+                    let ni = ni.expect("note index remaining");
+                    let (idx, added_slot) = &mut nl[ni];
+                    let m = self.notes_meta[*idx as usize];
+                    let (ordinary, gk) = self.combo[*idx as usize];
+                    let combo_factor = gk * (self.calc.state.combo_score_up + ordinary);
+                    let (score_up, luck) = self.calc.score_up_and_luck(m.score_type, m.time_ms);
+                    let s = self.calc.note_score_from_pcts(
+                        m.life,
+                        m.note_pct,
+                        m.judge_pct,
+                        combo_factor,
+                        score_up,
+                        luck,
+                    );
+                    *added_slot = s;
+                    self.score = self.score.wrapping_add(s);
+                    b += 1;
+                }
+            }
+        }
+        if let Some(v) = self.fixed_at(f as i32) {
+            self.score = self.score.wrapping_add(v);
+        }
+    }
+
+    #[inline]
+    fn calculate(&mut self, to: i32) -> Result<i32, Error> {
+        let u = if self.added < 0 { to } else { to.min(self.added - 1) };
+        let start = if u < self.prev {
+            for f in (u + 1..=self.prev).rev() {
+                self.undo(f as usize);
+            }
+            u + 1
+        } else {
+            self.prev + 1
+        };
+        for f in start..=to {
+            self.execute(f as usize);
+        }
+        if let Some((ft, fs)) = self.pending_fixed.take() {
+            let ff = crate::live::score::get_frame(ft);
+            if self.fixed_at(ff).is_some() {
+                return Err(Error::Game("two fixed scores in one frame".into()));
+            }
+            self.fixed.push((ff, fs));
+            self.score = self.score.wrapping_add(fs);
+        }
+        self.prev = to;
+        self.added = -1;
+        Ok(self.score)
+    }
+}
+
+fn lottery_free_block(
+    live: &LotteryLive,
+    base_model: &mut LiveModel,
+    assign: &mut Vec<usize>,
+    pinned: &[usize],
+    at: &[usize],
+    orders: &[[usize; MEMBERS]],
+    life: &mut Option<IntegerBounds>,
+) -> Result<Vec<i32>, Error> {
+    let open: Vec<usize> = (0..MEMBERS).filter(|position| !at.contains(position)).collect();
+    let free: Vec<usize> = (0..MEMBERS).filter(|member| !pinned.contains(member)).collect();
+    let k = open.len();
+    let mut rotations = Vec::with_capacity(k);
+    for rotation in 0..k {
+        let mut order = [0; MEMBERS];
+        for (&member, &position) in pinned.iter().zip(at) {
+            order[position] = member;
+        }
+        for (i, &position) in open.iter().enumerate() {
+            order[position] = free[(rotation + i) % k];
+        }
+        base_model.move_to(assign, &order)?;
+        let mut model = base_model.clone();
+        check_recorder(&model, live.skills)?;
+        if life.is_none() {
+            *life = Some(certify(&model)?);
+            let breaks = live
+                .play
+                .frames
+                .iter()
+                .flat_map(|frame| &frame.judged)
+                .any(|note| !matches!(note.judgement, 0 | 3..=7));
+            if breaks && model.rows.iter().any(|row| row.effect_type == 12004) {
+                return Err(refuse("a judgement breaks a protected combo"));
+            }
+        }
+        let calc = model.score.calc.clone();
+        model.set_luck_weights(live.skills, Vec::new())?;
+        let trace = record_exact_det(&mut model, live.play, live.delta_times)?;
+        if pinned.is_empty() && model.converted_judgements() != 0 {
+            return Err(refuse("a judgement is converted"));
+        }
+        if model.life.has_note_damage() {
+            return Err(refuse("a note deals damage"));
+        }
+        if model.gk.as_ref().is_some_and(|gk| !gk.ctrl.bonus_changes_fold_alike()) {
+            return Err(refuse("a judgement falls between the times of Gekisou bonus changes filed together"));
+        }
+        rotations.push((model, calc, trace));
+    }
+    let splits = rotations.iter().map(|(_, _, trace)| split(trace)).collect::<Result<Vec<_>, _>>()?;
+    let (first, calc, trace) = &rotations[0];
+    for ((model, other_calc, other), split) in rotations.iter().zip(&splits).skip(1) {
+        if !same_calc(calc, other_calc)
+            || (other.frames, other.queries, model.music_length_ms)
+                != (trace.frames, trace.queries, first.music_length_ms)
+            || split.common.len() != splits[0].common.len()
+            || !split.common.iter().zip(&splits[0].common).all(|(a, b)| same_common(a, b))
+        {
+            return Err(refuse("the rotations differ in an event that is not a member command"));
+        }
+    }
+    let common = &splits[0].common;
+    let mut query_slots: FxHashMap<usize, u8> = FxHashMap::default();
+    let mut next_slot = 0u8;
+    for event in common {
+        if let BoundsEvent::Rank { start, end, .. } = event {
+            let Some(end_q) = *end else {
+                return Err(refuse("rank end query was not recorded"));
+            };
+            for q in (*start).into_iter().chain(std::iter::once(end_q)) {
+                if let std::collections::hash_map::Entry::Vacant(e) = query_slots.entry(q) {
+                    if next_slot == u8::MAX {
+                        return Err(refuse("too many rank snapshot queries"));
+                    }
+                    e.insert(next_slot);
+                    next_slot += 1;
+                }
+            }
+        }
+    }
+    let mut notes_meta = Vec::<DetNoteMeta>::new();
+    let mut note_index: FxHashMap<(usize, usize), u32> = FxHashMap::default();
+    // Each entry is `(gap, event)` only for meaningful common events.
+    let mut det_events = Vec::<(usize, DetEvent)>::with_capacity(common.len());
+    let mut seen_queries = 0usize;
+    for (gap, event) in common.iter().enumerate() {
+        match event {
+            BoundsEvent::Note { frame, index, note } => {
+                let note_pct = *calc
+                    .note_factor_percent
+                    .get(&note.note_type)
+                    .ok_or_else(|| Error::Game(format!("note type {} has no score percent", note.note_type)))?;
+                let judge_pct = *calc
+                    .judgement_score_factor_percent
+                    .get(&note.score_type)
+                    .ok_or_else(|| Error::Game(format!("score type {} has no score percent", note.score_type)))?;
+                let idx = u32::try_from(notes_meta.len()).map_err(|_| refuse("too many notes"))?;
+                notes_meta.push(DetNoteMeta {
+                    time_ms: note.time_ms,
+                    note_id: note.note_id,
+                    life: note.life,
+                    note_pct,
+                    judge_pct,
+                    score_type: note.score_type,
+                });
+                note_index.insert((*frame, *index), idx);
+                det_events.push((gap, DetEvent::Note { frame: *frame, idx }));
+            }
+            BoundsEvent::Combo { frame, index, ordinary, gekisou } => {
+                if let Some(&idx) = note_index.get(&(*frame, *index)) {
+                    det_events.push((gap, DetEvent::Combo { idx, ordinary: *ordinary, gekisou: *gekisou }));
+                } else {
+                    return Err(refuse("a combo event precedes its note"));
+                }
+            }
+            BoundsEvent::Factor { frame, command } => {
+                if command.band_total_power != 0 {
+                    return Err(refuse("recorder produced an unproved power command"));
+                }
+                det_events.push((gap, DetEvent::Factor { frame: *frame, cmd: *command }));
+            }
+            BoundsEvent::Query { to, .. } => {
+                let slot = query_slots.get(&seen_queries).copied();
+                seen_queries += 1;
+                det_events.push((gap, DetEvent::Query { to: *to, slot }));
+            }
+            BoundsEvent::Rank { time_ms, percent, start, end, .. } => {
+                let end_q = end.ok_or_else(|| refuse("rank end query was not recorded"))?;
+                let start_slot = start.map(|q| query_slots[&q]);
+                let end_slot = query_slots[&end_q];
+                det_events.push((
+                    gap,
+                    DetEvent::Rank { time_ms: *time_ms, percent: *percent, start: start_slot, end: end_slot },
+                ));
+            }
+            BoundsEvent::Potential { .. } | BoundsEvent::ProbabilityReady(_) => {}
+            BoundsEvent::Probe { .. } => {
+                return Err(refuse("unexpected probe event in lottery-free live"));
+            }
+        }
+    }
+    // Extract member commands grouped by `[rotation][position]` as sorted `(gap, frame, cmd)` slices.
+    let mut by_rp: [[Vec<(usize, usize, crate::live::skill::FactorCommand)>; MEMBERS]; MEMBERS] =
+        Default::default();
+    for (rot, s) in splits.iter().enumerate() {
+        for (gap, cmds) in s.members.iter().enumerate() {
+            for &(pos, event) in cmds {
+                if let BoundsEvent::Factor { frame, command } = event {
+                    if command.band_total_power != 0 {
+                        return Err(refuse("recorder produced an unproved power command"));
+                    }
+                    by_rp[rot][pos].push((gap, *frame, *command));
+                }
+            }
+        }
+    }
+    let mut det_calc = calc.clone();
+    let mut det = DetCalc::new(&mut det_calc, trace.frames, &notes_meta);
+    let mut slot_scores = vec![0i32; next_slot as usize];
+    let mut out = Vec::with_capacity(orders.len());
+    let mut order_cmds = Vec::<(usize, usize, usize, crate::live::skill::FactorCommand)>::new();
+    for order in orders {
+        det.reset();
+        order_cmds.clear();
+        for (pos, &member) in order.iter().enumerate() {
+            let rot = match open.iter().position(|&other| other == pos) {
+                Some(i) => (free.iter().position(|&other| other == member).expect("a free performer") + k - i) % k,
+                None => 0,
+            };
+            for &(gap, frame, cmd) in &by_rp[rot][pos] {
+                order_cmds.push((gap, rot, frame, cmd));
+            }
+        }
+        // Preserve the exact filing order of `exact_orders.rs`: ascending gap, then rotation index, then intra-gap order.
+        order_cmds.sort_by_key(|&(gap, rot, _, _)| (gap, rot));
+        let mut ci = 0usize;
+        for &(gap, ref ev) in &det_events {
+            while ci < order_cmds.len() && order_cmds[ci].0 <= gap {
+                let (_, _, frame, cmd) = order_cmds[ci];
+                det.add_factor(frame, cmd);
+                ci += 1;
+            }
+            match *ev {
+                DetEvent::Note { frame, idx } => det.add_note(frame, idx),
+                DetEvent::Combo { idx, ordinary, gekisou } => det.combo[idx as usize] = (ordinary, gekisou),
+                DetEvent::Factor { frame, cmd } => det.add_factor(frame, cmd),
+                DetEvent::Query { to, slot } => {
+                    let s = det.calculate(to)?;
+                    if let Some(slot) = slot {
+                        slot_scores[slot as usize] = s;
+                    }
+                }
+                DetEvent::Rank { time_ms, percent, start, end } => {
+                    let s0 = start.map_or(0, |s| slot_scores[s as usize]);
+                    let s1 = slot_scores[end as usize];
+                    let bonus = ((i128::from(s1.wrapping_sub(s0)) * i128::from(percent)) / 100) as i32;
+                    det.pending_fixed = Some((time_ms, bonus));
+                }
+            }
+        }
+        while ci < order_cmds.len() {
+            let (_, _, frame, cmd) = order_cmds[ci];
+            det.add_factor(frame, cmd);
+            ci += 1;
+        }
+        out.push(det.score);
+    }
+    Ok(out)
 }
 
 /// [`luck_exact_orders`] with the lottery law of each order given: `laws[i]` is the law [`luck_order_laws`] gives

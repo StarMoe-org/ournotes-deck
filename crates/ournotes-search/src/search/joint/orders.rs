@@ -265,7 +265,7 @@ impl JointBounds {
     /// Whether a score and life target pays nothing for a complete team in the order with these positions because
     /// its final life cap is below the target's least final life.
     fn short_of_final_life(&self, p: &PhysicalDeck, choices: &[usize; 5], positions: &[usize; 5]) -> bool {
-        let (Some(least), Some(fine)) = (self.min_final_life, &self.fine) else { return false };
+        let (Some(least), Some(fine)) = (self.min_final_life, self.fine.as_deref()) else { return false };
         fine.final_life_cap(p.members, *choices, positions).is_some_and(|cap| cap < least)
     }
 

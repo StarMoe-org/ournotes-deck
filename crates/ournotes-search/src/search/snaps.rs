@@ -144,6 +144,7 @@ use score_windows::*;
 use setup::*;
 pub(crate) use setup::{FullSetup, deck_performers, performer};
 pub(crate) use snap_live::SnapLive;
+pub(crate) use snap_live_build::SnapRowCache;
 use snap_live::*;
 
 type GkWindowKey = (i64, i64, i64, u32, i64);
