@@ -624,22 +624,25 @@ impl Engine<'_, '_> {
                     self.rec.clock.lap(resume);
                     Ok(ControlFlow::Continue(sum))
                 };
-                live.simulate_orders_bounded_recorded_partial(
-                    master,
-                    &orders,
-                    LiveRandom::new(0),
-                    capture_budget,
-                    stop_below,
-                    CUTOFF_EVERY,
-                    upper,
-                    &mut visit,
-                )?
+                ournotes_sim::live::full::without_trace(|| {
+                    live.simulate_orders_bounded_recorded_partial(
+                        master,
+                        &orders,
+                        LiveRandom::new(0),
+                        capture_budget,
+                        stop_below,
+                        CUTOFF_EVERY,
+                        upper,
+                        &mut visit,
+                    )
+                })?
             }
             _ => {
-                let (shared, programs) =
+                let (shared, programs) = ournotes_sim::live::full::without_trace(|| {
                     live.simulate_orders_recorded(master, &orders, LiveRandom::new(0), capture_budget, |i, m| {
                         visit(i, m).map(|_| ())
-                    })?;
+                    })
+                })?;
                 (OrdersOutcome::Complete(shared), programs)
             }
         };

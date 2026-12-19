@@ -91,7 +91,7 @@ impl PrefixResourceTables {
         let mut chosen = [0usize; 5];
         for &slot in &SLOTS[..depth] {
             if let Some(snap) = p.snaps[slot] {
-                let j = domain.snaps().iter().position(|&s| s == snap).expect("compiled Snap");
+                let j = b.snap_pos(domain, snap);
                 used[j] = true;
                 chosen[slot] = j + 1;
             }

@@ -364,13 +364,41 @@ impl LiveScoreCalculator {
         score_type: i32,
         gekisou: Option<&dyn GekisouComboInfo>,
     ) -> Result<(i32, f32), Error> {
+        let (score, score_up, _, _, _, _) = self.note_score_with_factors(
+            current_combo,
+            current_life,
+            time_ms,
+            note_operate_type,
+            score_type,
+            gekisou,
+        )?;
+        Ok((score, score_up))
+    }
+
+    pub(crate) fn note_score_with_factors(
+        &self,
+        current_combo: i32,
+        current_life: i32,
+        time_ms: i32,
+        note_operate_type: i32,
+        score_type: i32,
+        gekisou: Option<&dyn GekisouComboInfo>,
+    ) -> Result<(i32, f32, i32, i32, f32, f32), Error> {
         let cum = self.table(COMBO, current_combo)?;
         let combo_up = self.state.combo_score_up;
         let gk = self.gekisou_combo_bonus_factor(gekisou, time_ms)?;
         let (score_up, luck) = self.score_up_and_luck(score_type, time_ms);
         let combo_factor = gk * (combo_up + (min_ignoring_nan(cum, 1f32) + 1f32));
-        let score = self.note_score_core(current_life, note_operate_type, score_type, combo_factor, score_up, luck)?;
-        Ok((score, score_up))
+        let note_pct = *self
+            .note_factor_percent
+            .get(&note_operate_type)
+            .ok_or_else(|| Error::Game(format!("note type {note_operate_type} has no score percent")))?;
+        let judge_pct = *self
+            .judgement_score_factor_percent
+            .get(&score_type)
+            .ok_or_else(|| Error::Game(format!("score type {score_type} has no score percent")))?;
+        let score = self.note_score_from_pcts(current_life, note_pct, judge_pct, combo_factor, score_up, luck);
+        Ok((score, score_up, note_pct, judge_pct, combo_factor, luck))
     }
 
     /// The note score from explicit combo, score-up and luck factors ([`LiveScoreCalculator::score_up_and_luck`]).
@@ -391,6 +419,19 @@ impl LiveScoreCalculator {
             .judgement_score_factor_percent
             .get(&score_type)
             .ok_or_else(|| Error::Game(format!("score type {score_type} has no score percent")))?;
+        Ok(self.note_score_from_pcts(current_life, note_pct, judge_pct, combo_bonus_factor, score_up_factor, luck_factor))
+    }
+
+    #[inline]
+    pub(crate) fn note_score_from_pcts(
+        &self,
+        current_life: i32,
+        note_pct: i32,
+        judge_pct: i32,
+        combo_bonus_factor: f32,
+        score_up_factor: f32,
+        luck_factor: f32,
+    ) -> i32 {
         let life = if current_life > 0 { 1f32 } else { self.life_onus_factor };
         let t = (self.score_adjustment_factor * self.state.band_total_power as f32) * self.music_difficulty_factor;
         let a = (note_pct as f32 / 100f32) * t;
@@ -400,7 +441,7 @@ impl LiveScoreCalculator {
         let x = d / self.converted_note_count as f32;
         let y = floor_as_float(x);
         let z = self.assist_factor * (life * (y * self.event_bonus_factor));
-        Ok(floor_to_i32(z))
+        floor_to_i32(z)
     }
 }
 

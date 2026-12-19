@@ -100,7 +100,7 @@ pub use luck_shapes::{
     FORMATION, LOTTERY_CONDITIONS, LUCK_REPLAY_CONDITIONS, LuckCondition, LuckScoreShape, LuckShapeProbe, LuckSkillKey,
     LuckSkills, LuckSource, formation_targets, is_luck_chain, luck_holder, luck_skill_key, luck_skills,
 };
-pub use orders::{MaximumOrdersOutcome, OrderSharing, OrderedLive, OrdersOutcome, RecordedOrder};
+pub use orders::{MaximumOrdersOutcome, OrderSharing, OrderedLive, OrdersOutcome, RecordedOrder, without_trace};
 mod raw_runtime;
 mod replay_rank;
 mod score_program;
@@ -324,9 +324,10 @@ pub struct LiveModel {
     /// LUCK weighted lives: by effect row, whether its note score-up reads the lottery and is taken from the weights.
     luck_suppressed: Vec<bool>,
     program_has_started: bool,
-    notes: FxHashMap<i32, LiveNote>,
-    events: Vec<(i32, i32)>,
+    notes: std::sync::Arc<FxHashMap<i32, LiveNote>>,
+    events: std::sync::Arc<[(i32, i32)]>,
     fired: Vec<bool>,
+    events_left: usize,
     music_length_ms: i32,
     is_live_finished: bool,
     random: LiveRandom,
@@ -336,7 +337,8 @@ pub struct LiveModel {
     combo: combo::ComboCounter,
     score: IncrementalCalculator,
     conversion: Conversion,
-    rows: Vec<EffectRow>,
+    rows: std::sync::Arc<[EffectRow]>,
+    has_negative_duration_adjust: bool,
     live: Vec<LiveSkill>,
     live_pools: Vec<LivePool>,
     enabled_live: Vec<usize>,
@@ -348,6 +350,10 @@ pub struct LiveModel {
     frame_events: Vec<(i32, i32)>,
     judged: Vec<(i32, i32, i32)>,
     trace: Vec<(i32, i32)>,
+    frames_played: usize,
+    record_trace: bool,
+    scored_note_mask: u64,
+    scored_note_overflow: bool,
     frame_time: i32,
     frame_score: i32,
     prev_confirmed_rank: Option<i32>,
@@ -363,7 +369,7 @@ pub struct LiveModel {
     raw_pending: Option<Vec<RawJudgedNote>>,
     /// The Gekisou rank confirmation taken when the current frame began.
     frame_rank_confirmation: Option<i32>,
-    rank_timeline: Vec<crate::replay::RankConfirmation>,
+    rank_timeline: std::sync::Arc<[crate::replay::RankConfirmation]>,
     next_rank_confirmation: usize,
     scratch: FrameScratch,
     /// Positions (bit k: performer k) whose chart skill events have fired.

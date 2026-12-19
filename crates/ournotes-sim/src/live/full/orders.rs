@@ -16,6 +16,24 @@ use std::ops::ControlFlow;
 
 use super::*;
 
+thread_local! {
+    static SKIP_TRACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with per-frame `LiveModel::trace` recording disabled inside `OrderedLive::play_orders`.
+/// `frames_played()` remains exact, and existing trace-inspecting callers are unaffected.
+pub fn without_trace<R>(f: impl FnOnce() -> R) -> R {
+    struct Guard(bool);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            SKIP_TRACE.with(|c| c.set(self.0));
+        }
+    }
+    let prev = SKIP_TRACE.with(|c| c.replace(true));
+    let _guard = Guard(prev);
+    f()
+}
+
 /// The inputs of a live whose members can perform in any order.
 #[derive(Clone, Debug)]
 pub struct OrderedLive {
@@ -189,10 +207,20 @@ struct Driver<'a, 'u, 'v> {
 
 impl OrderedLive {
     fn check_order(&self, order: &[usize]) -> Result<(), Error> {
-        let mut seen = vec![false; self.performers.len()];
-        if order.len() != seen.len() || order.iter().any(|&s| s >= seen.len() || std::mem::replace(&mut seen[s], true))
-        {
-            return Err(Error::Input(format!("{order:?} is not an order of {} members", seen.len())));
+        let n = self.performers.len();
+        if order.len() != n {
+            return Err(Error::Input(format!("{order:?} is not an order of {n} members")));
+        }
+        if n <= 32 {
+            let mut seen = [false; 32];
+            if order.iter().any(|&s| s >= n || std::mem::replace(&mut seen[s], true)) {
+                return Err(Error::Input(format!("{order:?} is not an order of {n} members")));
+            }
+        } else {
+            let mut seen = vec![false; n];
+            if order.iter().any(|&s| s >= n || std::mem::replace(&mut seen[s], true)) {
+                return Err(Error::Input(format!("{order:?} is not an order of {n} members")));
+            }
         }
         Ok(())
     }
@@ -454,6 +482,7 @@ impl OrderedLive {
             self.check_order(o)?;
         }
         let mut model = self.model(master, first)?;
+        model.set_record_trace(!SKIP_TRACE.with(std::cell::Cell::get));
         model.set_random(random);
         if record {
             model.begin_score_program_recording()?;
@@ -698,15 +727,17 @@ impl Driver<'_, '_, '_> {
         // only after its frame, and the frames since the node's start are played again on the original.
         let mut probe = model.clone();
         self.stats.clones += 1;
+        let next_open_ms = live
+            .events
+            .iter()
+            .zip(&probe.fired)
+            .filter(|&(&(position, _), &fired)| !fired && position_bit(position) & open != 0)
+            .map(|(&(_, at), _)| at)
+            .min();
         let mut acted = None;
         for i in start..end {
             let t = live.play.frames[i].time_ms;
-            let announced = live
-                .events
-                .iter()
-                .zip(&probe.fired)
-                .any(|(&(position, at), &fired)| !fired && at <= t && position_bit(position) & open != 0);
-            if announced {
+            if next_open_ms.is_some_and(|at| at <= t) {
                 acted = Some((i, true));
                 break;
             }
@@ -822,16 +853,27 @@ fn position_mask(n: usize) -> u32 {
 impl LiveModel {
     /// Rearranges the members from `assign` (position -> member) to `order`, updating `assign`.
     pub(crate) fn move_to(&mut self, assign: &mut [usize], order: &[usize]) -> Result<(), Error> {
-        let mut map = Vec::with_capacity(assign.len());
-        for member in assign.iter() {
-            map.push(
-                order
+        if assign.len() <= 32 {
+            let mut map = [0usize; 32];
+            for (k, member) in assign.iter().enumerate() {
+                map[k] = order
                     .iter()
                     .position(|s| s == member)
-                    .ok_or_else(|| Error::Input("orders of different members".into()))?,
-            );
+                    .ok_or_else(|| Error::Input("orders of different members".into()))?;
+            }
+            self.move_members(&map[..assign.len()])?;
+        } else {
+            let mut map = Vec::with_capacity(assign.len());
+            for member in assign.iter() {
+                map.push(
+                    order
+                        .iter()
+                        .position(|s| s == member)
+                        .ok_or_else(|| Error::Input("orders of different members".into()))?,
+                );
+            }
+            self.move_members(&map)?;
         }
-        self.move_members(&map)?;
         assign.copy_from_slice(order);
         Ok(())
     }
@@ -839,9 +881,15 @@ impl LiveModel {
     /// Moves the member at performance position `k` to position `map[k]`. A member that has acted (see
     /// [`OrderedLive`]) keeps its position.
     pub(crate) fn move_members(&mut self, map: &[usize]) -> Result<(), Error> {
-        let mut sorted = map.to_vec();
-        sorted.sort_unstable();
-        if sorted.iter().enumerate().any(|(i, &k)| i != k) {
+        let valid = if map.len() <= 32 {
+            let mut seen = [false; 32];
+            map.iter().all(|&k| k < map.len() && !std::mem::replace(&mut seen[k], true))
+        } else {
+            let mut sorted = map.to_vec();
+            sorted.sort_unstable();
+            !sorted.iter().enumerate().any(|(i, &k)| i != k)
+        };
+        if !valid {
             return Err(Error::Input(format!("{map:?} is not a permutation")));
         }
         let moved = map.iter().enumerate().filter(|&(k, &to)| k != to).fold(0, |m, (k, _)| m | position_bit(k as i32));

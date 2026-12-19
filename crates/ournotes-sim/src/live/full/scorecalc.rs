@@ -115,6 +115,27 @@ impl NoteCommand {
     }
 }
 
+const SCORE_PAGE_SHIFT: usize = 6;
+const SCORE_PAGE_SIZE: usize = 1 << SCORE_PAGE_SHIFT;
+const SCORE_PAGE_MASK: usize = SCORE_PAGE_SIZE - 1;
+
+#[derive(Clone, Debug)]
+struct ScorePage {
+    notes: Box<[Vec<NoteCommand>; SCORE_PAGE_SIZE]>,
+    factors: Box<[Vec<FactorCommand>; SCORE_PAGE_SIZE]>,
+    diffs: [FrameDiff; SCORE_PAGE_SIZE],
+}
+
+impl Default for ScorePage {
+    fn default() -> Self {
+        Self {
+            notes: Box::new(std::array::from_fn(|_| Vec::new())),
+            factors: Box::new(std::array::from_fn(|_| Vec::new())),
+            diffs: [FrameDiff::default(); SCORE_PAGE_SIZE],
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct IncrementalCalculator {
     pub(super) minimum_score_up: Option<f32>,
@@ -122,9 +143,8 @@ pub(crate) struct IncrementalCalculator {
     program: Option<Recorder>,
     pub calc: LiveScoreCalculator,
     max_frame: i32,
-    notes: Vec<Vec<NoteCommand>>,
-    factors: Vec<Vec<FactorCommand>>,
-    diffs: Vec<FrameDiff>,
+    frame_count: usize,
+    pages: Vec<Option<std::sync::Arc<ScorePage>>>,
     prev: i32,
     added: i32,
     pub score: i32,
@@ -152,16 +172,17 @@ impl IncrementalCalculator {
     pub(super) fn compact_cache_snapshot(&mut self) -> Option<[usize; 3]> {
         if self.program.is_some()
             || self.bounds_trace.is_some()
-            || self.notes.iter().any(|frame| !frame.is_empty())
-            || self.factors.iter().any(|frame| !frame.is_empty())
-            || self.diffs.iter().any(|diff| !diff.is_cache_zero())
+            || self.pages.iter().flatten().any(|page| {
+                page.notes.iter().any(|frame| !frame.is_empty())
+                    || page.factors.iter().any(|frame| !frame.is_empty())
+                    || page.diffs.iter().any(|diff| !diff.is_cache_zero())
+            })
         {
             return None;
         }
-        let lengths = [self.notes.len(), self.factors.len(), self.diffs.len()];
-        self.notes.clear();
-        self.factors.clear();
-        self.diffs.clear();
+        let lengths = [self.frame_count; 3];
+        self.pages.clear();
+        self.frame_count = 0;
         Some(lengths)
     }
 
@@ -174,9 +195,8 @@ impl IncrementalCalculator {
             program: None,
             calc,
             max_frame,
-            notes: vec![Vec::new(); n],
-            factors: vec![Vec::new(); n],
-            diffs: vec![FrameDiff::default(); n],
+            frame_count: n,
+            pages: vec![None; n.div_ceil(SCORE_PAGE_SIZE)],
             prev: -1,
             added: -1,
             score: 0,
@@ -193,20 +213,34 @@ impl IncrementalCalculator {
         }
     }
 
+    #[inline]
+    fn page_mut(&mut self, frame: usize) -> &mut ScorePage {
+        let slot = &mut self.pages[frame >> SCORE_PAGE_SHIFT];
+        std::sync::Arc::make_mut(slot.get_or_insert_with(|| std::sync::Arc::new(ScorePage::default())))
+    }
+
+    #[inline]
+    fn notes_at(&self, frame: usize) -> &[NoteCommand] {
+        match self.pages[frame >> SCORE_PAGE_SHIFT].as_deref() {
+            Some(page) => &page.notes[frame & SCORE_PAGE_MASK],
+            None => &[],
+        }
+    }
+
     /// Search cutoff: declares the frames below `frame` final, as far as they were executed, and returns the score they
     /// hold `(note and fixed scores, fixed scores)`. The caller guarantees that no later command lands in or rewinds
     /// to such a frame; frames only ever join the settled prefix.
     pub(crate) fn settle(&mut self, frame: usize) -> (i64, i64) {
         let executed = if self.prev < 0 { 0 } else { self.prev as usize + 1 };
         // Later commands clamp to the last addressable frame, so that frame remains open.
-        let mut to = frame.min(executed).min(self.notes.len().saturating_sub(1));
+        let mut to = frame.min(executed).min(self.frame_count.saturating_sub(1));
         // A pending fixed score files at its frame with the next calculation.
         if let Some((t, _)) = self.pending_fixed {
             to = to.min(get_frame(t).max(0) as usize);
         }
         while self.settled_frame < to {
             let f = self.settled_frame;
-            let notes: i64 = self.notes[f].iter().map(|n| i64::from(n.added)).sum();
+            let notes: i64 = self.notes_at(f).iter().map(|n| i64::from(n.added)).sum();
             let fixed = self.fixed_at(f as i32).map_or(0, i64::from);
             self.settled_total += notes + fixed;
             self.settled_fixed += fixed;
@@ -231,11 +265,18 @@ impl IncrementalCalculator {
 
     pub(crate) fn add_note(&mut self, cmd: NoteCommand) {
         let f = self.file(cmd.time_ms);
+        let len = {
+            let page = self.page_mut(f);
+            let list = &mut page.notes[f & SCORE_PAGE_MASK];
+            let len = list.len();
+            list.push(cmd);
+            len
+        };
         if let Some(trace) = &mut self.bounds_trace {
-            trace.events.push(BoundsEvent::Note { frame: f, index: self.notes[f].len(), note: cmd });
+            trace.events.push(BoundsEvent::Note { frame: f, index: len, note: cmd });
             trace.combo.filed(f);
+            trace.note_added = true;
         }
-        self.notes[f].push(cmd);
         if let Some(program) = &mut self.program {
             program.add_note(f);
         }
@@ -246,18 +287,44 @@ impl IncrementalCalculator {
         if let Some(trace) = &mut self.bounds_trace {
             trace.events.push(BoundsEvent::Factor { frame: f, command: cmd });
         }
-        self.factors[f].push(cmd);
+        self.page_mut(f).factors[f & SCORE_PAGE_MASK].push(cmd);
     }
 
     pub(super) fn begin_bounds(&mut self, probes: Vec<ProbeRow>, has_luck: bool) {
         self.bounds_trace = Some(BoundsTrace {
             events: Vec::new(),
             queries: 0,
-            frames: self.notes.len(),
+            frames: self.frame_count,
             probes,
             combo: Default::default(),
             has_luck,
+            det_fast: false,
+            force_query: false,
+            note_added: false,
         });
+    }
+
+    pub(super) fn begin_bounds_det(&mut self) {
+        self.bounds_trace = Some(BoundsTrace {
+            events: Vec::new(),
+            queries: 0,
+            frames: self.frame_count,
+            probes: Vec::new(),
+            combo: Default::default(),
+            has_luck: false,
+            det_fast: true,
+            force_query: false,
+            note_added: false,
+        });
+    }
+
+    #[inline]
+    pub(super) fn force_det_query(&mut self) {
+        if let Some(trace) = &mut self.bounds_trace
+            && trace.det_fast
+        {
+            trace.force_query = true;
+        }
     }
 
     /// A possible Rush filing at `time_ms`: at a play frame's `start`, or by the play frame's lotteries.
@@ -320,12 +387,15 @@ impl IncrementalCalculator {
             || self.added != -1
             || self.pending_fixed.is_some()
             || !self.fixed.is_empty()
-            || self.notes.iter().any(|v| !v.is_empty())
-            || self.factors.iter().any(|v| !v.is_empty())
+            || self
+                .pages
+                .iter()
+                .flatten()
+                .any(|p| p.notes.iter().any(|v| !v.is_empty()) || p.factors.iter().any(|v| !v.is_empty()))
         {
             return Err(Error::Input("score program requires a fresh score calculator".into()));
         }
-        self.program = Some(Recorder::new(self.calc.state.band_total_power, self.notes.len()));
+        self.program = Some(Recorder::new(self.calc.state.band_total_power, self.frame_count));
         Ok(())
     }
 
@@ -356,7 +426,10 @@ impl IncrementalCalculator {
     /// Diagnostics only: every filed note's last executed score and factors, and the filed fixed scores.
     #[cfg(feature = "search-diagnostics")]
     pub(crate) fn filed_scores(&self) -> (Vec<FiledNote>, Vec<(i32, i32)>) {
-        let notes = self.notes.iter().flatten().map(|n| (n.time_ms, n.note_id, n.added, n.factors)).collect();
+        let notes = (0..self.frame_count)
+            .flat_map(|f| self.notes_at(f).iter())
+            .map(|n| (n.time_ms, n.note_id, n.added, n.factors))
+            .collect();
         (notes, self.fixed.clone())
     }
 
@@ -364,13 +437,25 @@ impl IncrementalCalculator {
     /// factor state.
     #[cfg(test)]
     pub(crate) fn executed_states(&self) -> (usize, Vec<(i32, [f32; 6])>) {
-        let executed = (self.prev + 1).max(0) as usize;
-        let notes = self.notes.iter().take(executed).flatten().map(|n| (n.note_id, n.state)).collect();
-        (self.notes.len(), notes)
+        let executed = ((self.prev + 1).max(0) as usize).min(self.frame_count);
+        let notes = (0..executed).flat_map(|f| self.notes_at(f).iter()).map(|n| (n.note_id, n.state)).collect();
+        (self.frame_count, notes)
     }
 
     fn fixed_at(&self, f: i32) -> Option<i32> {
         self.fixed.iter().find(|x| x.0 == f).map(|x| x.1)
+    }
+
+    /// Whether calling [`Self::calculate`] at `t` would be a complete no-op (no dirty frames, no pending fixed score,
+    /// no bounds trace, and same clamped frame index).
+    #[inline]
+    pub(crate) fn is_clean_at(&self, t: i32) -> bool {
+        if self.added >= 0 || self.pending_fixed.is_some() || self.bounds_trace.is_some() {
+            return false;
+        }
+        let g = get_frame(t);
+        let to = if g < 0 { 0 } else if self.max_frame <= g { self.max_frame - 1 } else { g };
+        to == self.prev
     }
 
     /// Brings the score to the frame of `t`, undoing first down to the earliest frame that received a command.
@@ -385,6 +470,7 @@ impl IncrementalCalculator {
         if self.max_frame <= g {
             to = self.max_frame - 1;
         }
+        let old_prev = self.prev;
         let u = if self.added < 0 { to } else { to.min(self.added - 1) };
         let start = if u < self.prev {
             for f in (u + 1..=self.prev).rev() {
@@ -397,6 +483,7 @@ impl IncrementalCalculator {
         for f in start..=to {
             self.execute(f as usize, combo, gekisou)?;
         }
+        let had_pending = self.pending_fixed.is_some();
         if let Some((ft, fs)) = self.pending_fixed.take() {
             let ff = get_frame(ft);
             if self.fixed_at(ff).is_some() {
@@ -414,27 +501,42 @@ impl IncrementalCalculator {
             // Observe every currently addressable note, including notes this recorder did not reexecute.
             // The support evaluator uses these values on every possible native rewind path. Notes outside the
             // stale frames have unchanged combo inputs, so observing them again would emit nothing.
-            let frames = ((to + 1).max(0) as usize).min(self.notes.len());
+            let frames = ((to + 1).max(0) as usize).min(self.frame_count);
             let last = self.max_frame - 1;
             let stale = trace.combo.begin(frames, combo, gekisou, |t| get_frame(t).min(last).max(0) as usize);
+            let mut combo_changed = false;
             for frame in stale.iter().flat_map(|&(from, until)| from..until) {
-                for (index, note) in self.notes[frame].iter().enumerate() {
+                let notes = match self.pages[frame >> SCORE_PAGE_SHIFT].as_deref() {
+                    Some(page) => &page.notes[frame & SCORE_PAGE_MASK],
+                    None => continue,
+                };
+                for (index, note) in notes.iter().enumerate() {
                     let (ordinary, gk) = combo_inputs(&self.calc, combo, gekisou, note.time_ms)?;
                     if trace.combo.changed(frame, index, (ordinary.to_bits(), gk.to_bits())) {
+                        combo_changed = true;
                         trace.events.push(BoundsEvent::Combo { frame, index, ordinary, gekisou: gk });
                     }
                 }
             }
             trace.combo.end(stale);
             #[cfg(test)]
-            for (frame, notes) in self.notes.iter().enumerate().take(frames) {
+            for frame in 0..frames {
+                let notes = match self.pages[frame >> SCORE_PAGE_SHIFT].as_deref() {
+                    Some(page) => &page.notes[frame & SCORE_PAGE_MASK],
+                    None => continue,
+                };
                 for (index, note) in notes.iter().enumerate() {
                     let (ordinary, gk) = combo_inputs(&self.calc, combo, gekisou, note.time_ms)?;
                     assert_eq!(trace.combo.seen(frame, index), Some((ordinary.to_bits(), gk.to_bits())));
                 }
             }
-            trace.events.push(BoundsEvent::Query { time_ms: t, to });
-            trace.queries += 1;
+            let force = std::mem::take(&mut trace.force_query);
+            let note_added = std::mem::take(&mut trace.note_added);
+            let common_dirty = note_added || had_pending || combo_changed || force || to != old_prev || trace.queries == 0;
+            if !trace.det_fast || common_dirty {
+                trace.events.push(BoundsEvent::Query { time_ms: t, to });
+                trace.queries += 1;
+            }
         }
         Ok(self.score)
     }
@@ -447,71 +549,98 @@ impl IncrementalCalculator {
         if let Some(program) = &mut self.program {
             program.undo(f);
         }
-        for n in &self.notes[f] {
-            self.score = self.score.wrapping_sub(n.added);
+        let mut score = self.score;
+        let fixed = self.fixed_at(f as i32);
+        if self.pages[f >> SCORE_PAGE_SHIFT].is_some() {
+            let page = std::sync::Arc::make_mut(self.pages[f >> SCORE_PAGE_SHIFT].as_mut().expect("present"));
+            let off = f & SCORE_PAGE_MASK;
+            for n in &page.notes[off] {
+                score = score.wrapping_sub(n.added);
+            }
+            page.diffs[off].undo(&mut self.calc.state);
         }
-        if let Some(v) = self.fixed_at(f as i32) {
-            self.score = self.score.wrapping_sub(v);
+        if let Some(v) = fixed {
+            score = score.wrapping_sub(v);
         }
-        self.diffs[f].undo(&mut self.calc.state);
+        self.score = score;
     }
 
     fn execute(&mut self, f: usize, combo: &ComboCounter, gekisou: Option<&dyn GekisouComboInfo>) -> Result<(), Error> {
-        let (fl, nl) = (&self.factors[f], &mut self.notes[f]);
-        self.order_f.clear();
-        self.order_f.extend(0..fl.len());
-        self.order_f.sort_by_key(|&i| (fl[i].time_ms, fl[i].owner_id));
-        self.order_n.clear();
-        self.order_n.extend(0..nl.len());
-        self.order_n.sort_by_key(|&i| (nl[i].time_ms, nl[i].note_id));
-        let (mut a, mut b) = (0usize, 0usize);
-        while a < self.order_f.len() || b < self.order_n.len() {
-            if a < self.order_f.len()
-                && (b >= self.order_n.len() || nl[self.order_n[b]].time_ms >= fl[self.order_f[a]].time_ms)
-            {
-                let c = &fl[self.order_f[a]];
-                apply_factor(&mut self.calc.state, c);
-                self.diffs[f].add(c);
-                a += 1;
-            } else {
-                let n = &mut nl[self.order_n[b]];
-                let c = combo.timing_combo(n.time_ms)?;
-                let (s, score_up) =
-                    self.calc.note_score_and_score_up(c, n.life, n.time_ms, n.note_type, n.score_type, gekisou)?;
-                observe_score_up(&mut self.minimum_score_up, score_up);
-                if let Some(program) = &mut self.program {
-                    let kernel = Kernel::capture(
-                        &self.calc,
-                        c,
-                        n.life,
-                        n.time_ms,
-                        n.note_type,
-                        n.score_type,
-                        gekisou,
-                        program.origin_power(),
-                    )?;
-                    program.execute_note(f, self.order_n[b], kernel);
-                }
-                #[cfg(feature = "search-diagnostics")]
+        let has_work = self.pages[f >> SCORE_PAGE_SHIFT].as_deref().is_some_and(|page| {
+            let off = f & SCORE_PAGE_MASK;
+            !page.factors[off].is_empty() || !page.notes[off].is_empty()
+        });
+        if has_work {
+            let off = f & SCORE_PAGE_MASK;
+            let page = std::sync::Arc::make_mut(self.pages[f >> SCORE_PAGE_SHIFT].as_mut().expect("present"));
+            let (fl, nl, diff) = (&page.factors[off], &mut page.notes[off], &mut page.diffs[off]);
+            let (mut a, mut b) = (0usize, 0usize);
+            let use_order_f = fl.len() > 1;
+            let use_order_n = nl.len() > 1;
+            if use_order_f {
+                self.order_f.clear();
+                self.order_f.extend(0..fl.len());
+                self.order_f.sort_by_key(|&i| (fl[i].time_ms, fl[i].owner_id));
+            }
+            if use_order_n {
+                self.order_n.clear();
+                self.order_n.extend(0..nl.len());
+                self.order_n.sort_by_key(|&i| (nl[i].time_ms, nl[i].note_id));
+            }
+            while a < fl.len() || b < nl.len() {
+                let fi = if use_order_f { self.order_f.get(a).copied() } else { (a < fl.len()).then_some(a) };
+                let ni = if use_order_n { self.order_n.get(b).copied() } else { (b < nl.len()).then_some(b) };
+                if let Some(fi) = fi
+                    && ni.is_none_or(|ni| nl[ni].time_ms >= fl[fi].time_ms)
                 {
-                    let cum = match &self.calc.combo_table {
-                        Some(table) => table.get_cumulative_factor(crate::live::score::COMBO, c)?,
-                        None => 0.0,
+                    let c = &fl[fi];
+                    apply_factor(&mut self.calc.state, c);
+                    diff.add(c);
+                    a += 1;
+                } else {
+                    let ni = ni.expect("note index remaining");
+                    let n = &mut nl[ni];
+                    let c = combo.timing_combo(n.time_ms)?;
+                    let (s, score_up) = if let Some(program) = &mut self.program {
+                        let (s, score_up, note_pct, judge_pct, combo_factor, luck) =
+                            self.calc.note_score_with_factors(c, n.life, n.time_ms, n.note_type, n.score_type, gekisou)?;
+                        let kernel = Kernel::from_terms(
+                            &self.calc,
+                            n.life,
+                            note_pct,
+                            judge_pct,
+                            combo_factor,
+                            score_up,
+                            luck,
+                            program.origin_power(),
+                        );
+                        program.execute_note(f, ni, kernel);
+                        (s, score_up)
+                    } else {
+                        self.calc.note_score_and_score_up(c, n.life, n.time_ms, n.note_type, n.score_type, gekisou)?
                     };
-                    n.factors = [
-                        self.calc.gekisou_combo_bonus_factor(gekisou, n.time_ms)?,
-                        self.calc.state.combo_score_up + (crate::num::min_ignoring_nan(cum, 1f32) + 1f32),
-                        self.calc.state.note_score_up + self.calc.state.judgement_factor(n.score_type),
-                    ];
+                    observe_score_up(&mut self.minimum_score_up, score_up);
+                    #[cfg(feature = "search-diagnostics")]
+                    {
+                        let cum = match &self.calc.combo_table {
+                            Some(table) => table.get_cumulative_factor(crate::live::score::COMBO, c)?,
+                            None => 0.0,
+                        };
+                        n.factors = [
+                            self.calc.gekisou_combo_bonus_factor(gekisou, n.time_ms)?,
+                            self.calc.state.combo_score_up + (crate::num::min_ignoring_nan(cum, 1f32) + 1f32),
+                            self.calc.state.note_score_up + self.calc.state.judgement_factor(n.score_type),
+                        ];
+                    }
+                    #[cfg(test)]
+                    {
+                        let st = &self.calc.state;
+                        n.state = [st.combo_score_up, st.note_score_up, st.just, st.perfect, st.great, st.good];
+                    }
+                    n.added = s;
+                    self.score = self.score.wrapping_add(s);
+                    b += 1;
                 }
-                #[cfg(test)]
-                {
-                    let st = &self.calc.state;
-                    n.state = [st.combo_score_up, st.note_score_up, st.just, st.perfect, st.great, st.good];
-                }
-                n.added = s;
-                self.score = self.score.wrapping_add(s);
-                b += 1;
             }
         }
         if let Some(v) = self.fixed_at(f as i32) {

@@ -57,8 +57,9 @@ impl LiveModel {
         {
             return Err(Error::Input("rank timeline requires unique known ranges and group ranks 1..5".into()));
         }
-        self.rank_timeline = confirmations.to_vec();
-        self.rank_timeline.sort_by_key(|c| (c.frame, c.range));
+        let mut timeline = confirmations.to_vec();
+        timeline.sort_by_key(|c| (c.frame, c.range));
+        self.rank_timeline = std::sync::Arc::from(timeline);
         self.next_rank_confirmation = 0;
         Ok(())
     }
@@ -193,7 +194,13 @@ impl LiveModel {
 
     /// The number of frames played so far.
     pub fn frames_played(&self) -> usize {
-        self.trace.len()
+        self.frames_played
+    }
+
+    /// Enables or disables recording per-frame `(time_ms, score)` entries into [`LiveModel::trace`].
+    /// `frames_played()` remains exact either way.
+    pub fn set_record_trace(&mut self, record: bool) {
+        self.record_trace = record;
     }
 
     /// The performance positions that have acted so far (bit k: position k): those whose chart skill events have

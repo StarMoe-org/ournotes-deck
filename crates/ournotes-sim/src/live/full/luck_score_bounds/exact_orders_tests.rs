@@ -307,8 +307,8 @@ fn lottery_free_orders_match_the_native_play_of_each_order() {
         ),
         // A live skill that writes the Gekisou state is outside the certificate.
         ("live-skill Gekisou bonus", formation(&[(12, 12000, 500, 0)], &[], &[]), false),
-        // Live skill 16 converts Perfect into Just; its holder plays faster in a simulation.
-        ("converter", formation(&[(16, 13005, 0, 0)], &[], &[]), false),
+        // Live skill 16 converts Perfect into Just; with one converter, block splicing handles it in 5x4 rotations.
+        ("converter", formation(&[(16, 13005, 0, 0)], &[], &[]), true),
     ];
     let orders = permutations();
     for (name, mut formation, covered) in cases {
@@ -359,6 +359,79 @@ fn lottery_free_orders_match_the_native_play_of_each_order() {
             assert!(scores.len() > 1, "{name}: the order must change the score");
         }
     }
+}
+
+#[test]
+fn lottery_free_orders_external_ranking_same_frame_factor_matches_native() {
+    // Regression: in external_ranking mode, apply_gekisou must force a query in det_fast mode before snapshotting
+    // (start_ms, end_ms). Otherwise a factor filed in the same 40 ms frame as a completing range (with no note added
+    // on that tick) leaves bounds_last_query() pointing before the factor.
+    let mut form = formation(&[], &[], &[]);
+    form.5.missions = vec![1, 1, 1];
+    form.5.fevers = vec![(120, 140)];
+    let music_length_ms = 1200;
+    form.4.music_length_ms = music_length_ms;
+    let notes = vec![
+        LiveNote { note_id: 1, note_operate_type: 1, judgement_type: 1, time_ms: 140 },
+        LiveNote { note_id: 2, note_operate_type: 1, judgement_type: 1, time_ms: 220 },
+    ];
+    form.4.converted_note_count = notes.len() as i32;
+    form.2 = notes;
+    // Triggers at 130/135 ms land inside frame 3 (120..160 ms) after note 1 is already judged at t=120 ms,
+    // while 145/150/155 ms fire after note 1 so orders change the frame-3 range score.
+    form.3 = vec![(0, 130), (1, 135), (2, 145), (3, 150), (4, 155)];
+    let step = 10;
+    let frames: Vec<_> = (0..=music_length_ms / step)
+        .map(|i| {
+            let t = i * step;
+            let judged = match t {
+                120 => vec![JudgedNote { note_id: 1, judgement: 5, judgement_time_ms: 140 }],
+                220 => vec![JudgedNote { note_id: 2, judgement: 5, judgement_time_ms: 220 }],
+                _ => Vec::new(),
+            };
+            PlayFrame { time_ms: t, judged }
+        })
+        .collect();
+    form.7 = vec![step as f32 / 1000.0; frames.len()];
+    form.6 = LivePlay { frames, base_seed: 0 };
+
+    let (master, deck, notes, events, params, setup, play, delta) = &form;
+    let skills = std::sync::Arc::new(luck_skills(master).unwrap());
+    let orders = permutations();
+    let ranking = vec![crate::replay::RankConfirmation { frame: 0, range: 0, rank: 1, percent: 250 }];
+
+    let spliced = lottery_free_orders(
+        master,
+        &skills,
+        deck,
+        notes,
+        events,
+        *params,
+        setup,
+        play,
+        delta,
+        Some(ranking.as_slice()),
+        &orders,
+    )
+    .expect("same-frame external ranking should splice cleanly");
+    let live = crate::live::full::OrderedLive {
+        performers: deck.clone(),
+        notes: notes.clone(),
+        events: events.clone(),
+        params: *params,
+        gekisou: Some(setup.clone()),
+        rank_confirmations: Some(ranking),
+        play: play.clone(),
+        delta_times: delta.clone(),
+        lottery_free: Some(skills),
+    };
+    let native: Vec<i32> = orders
+        .iter()
+        .map(|order| live.simulate(master, order, crate::live::random::LiveRandom::new(0)).unwrap().score())
+        .collect();
+    assert_eq!(spliced, native);
+    let distinct: std::collections::BTreeSet<_> = native.iter().collect();
+    assert!(distinct.len() > 1, "orders must produce distinct scores in frame 3");
 }
 
 #[test]

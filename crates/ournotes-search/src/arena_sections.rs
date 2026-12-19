@@ -96,6 +96,45 @@ fn eval_song_section(
     let n_seeds = seeds.len() as f64;
 
     let all_orders = uniform::all_orders();
+    let orders_vec: Vec<Vec<usize>> = all_orders.iter().map(|o| o.to_vec()).collect();
+    let ordered = ctx.into_ordered();
+    let mut ord_base = [0.0f64; ORDERS];
+    let mut ord_total = [0.0f64; ORDERS];
+    let mut ord_m = [[0.0f64; ORDERS]; 3];
+    let mut ord_r1 = [[0.0f64; ORDERS]; 3];
+    let mut ord_r2 = [[0.0f64; ORDERS]; 3];
+
+    for &seed in seeds {
+        if deadline_reached(start, limit_ms) {
+            return Ok(None);
+        }
+        ordered.simulate_orders(built.pool.master, &orders_vec, LiveRandom::new(seed as i32), |idx, model| {
+            let ord_idx = uniform::order_index(&all_orders[idx]);
+            let total_score = model.score();
+            // `rank_bonus_score()` only counts fixed scores replayed after a rewind, not the bonuses actually
+            // added to the score; subtract the confirmed bonuses instead to recover the base score.
+            let applied_bonus: i64 = model.gekisou_rank_bonuses().iter().map(|b| i64::from(b.2)).sum();
+            let base_score = i64::from(total_score) - applied_bonus;
+            ord_base[ord_idx] += base_score as f64;
+            ord_total[ord_idx] += f64::from(total_score);
+            let ranges = model.gekisou_ranges();
+            for r in 0..3 {
+                if let Some(rg) = ranges.get(r) {
+                    let mv = match rg.mission {
+                        1 => rg.combo,
+                        2 => rg.luck_points,
+                        _ => rg.just_count,
+                    };
+                    ord_m[r][ord_idx] += f64::from(mv);
+                    let rscore = i64::from(rg.end_score.wrapping_sub(rg.start_score));
+                    ord_r1[r][ord_idx] += (rscore * rank_factors[r][0] / 100) as f64;
+                    ord_r2[r][ord_idx] += (rscore * rank_factors[r][1] / 100) as f64;
+                }
+            }
+            Ok(())
+        })?;
+    }
+
     let mut base_sum = 0.0f64;
     let mut total_scores = Vec::with_capacity(ORDERS);
     let mut order_metrics: [Vec<f64>; 3] = [
@@ -105,50 +144,13 @@ fn eval_song_section(
     ];
     let mut r1_sum = [0.0f64; 3];
     let mut r2_sum = [0.0f64; 3];
-
-    for &order in &all_orders {
-        if deadline_reached(start, limit_ms) {
-            return Ok(None);
-        }
-        let performers = order.map(|slot| ctx.performers[slot].clone());
-        let mut ord_base = 0.0f64;
-        let mut ord_total = 0.0f64;
-        let mut ord_m = [0.0f64; 3];
-        let mut ord_r1 = [0.0f64; 3];
-        let mut ord_r2 = [0.0f64; 3];
-        for &seed in seeds {
-            if deadline_reached(start, limit_ms) {
-                return Ok(None);
-            }
-            let mut model = ctx.model(built.pool.master, &performers)?;
-            let total_score = model.run_with_random(&ctx.play, &ctx.delta_times, LiveRandom::new(seed as i32))?;
-            // `rank_bonus_score()` only counts fixed scores replayed after a rewind, not the bonuses actually
-            // added to the score; subtract the confirmed bonuses instead to recover the base score.
-            let applied_bonus: i64 = model.gekisou_rank_bonuses().iter().map(|b| i64::from(b.2)).sum();
-            let base_score = i64::from(total_score) - applied_bonus;
-            ord_base += base_score as f64;
-            ord_total += f64::from(total_score);
-            let ranges = model.gekisou_ranges();
-            for r in 0..3 {
-                if let Some(rg) = ranges.get(r) {
-                    let mv = match rg.mission {
-                        1 => rg.combo,
-                        2 => rg.luck_points,
-                        _ => rg.just_count,
-                    };
-                    ord_m[r] += f64::from(mv);
-                    let rscore = i64::from(rg.end_score.wrapping_sub(rg.start_score));
-                    ord_r1[r] += (rscore * rank_factors[r][0] / 100) as f64;
-                    ord_r2[r] += (rscore * rank_factors[r][1] / 100) as f64;
-                }
-            }
-        }
-        base_sum += ord_base / n_seeds;
-        total_scores.push(ord_total / n_seeds);
+    for ord_idx in 0..ORDERS {
+        base_sum += ord_base[ord_idx] / n_seeds;
+        total_scores.push(ord_total[ord_idx] / n_seeds);
         for r in 0..3 {
-            order_metrics[r].push(ord_m[r] / n_seeds);
-            r1_sum[r] += ord_r1[r] / n_seeds;
-            r2_sum[r] += ord_r2[r] / n_seeds;
+            order_metrics[r].push(ord_m[r][ord_idx] / n_seeds);
+            r1_sum[r] += ord_r1[r][ord_idx] / n_seeds;
+            r2_sum[r] += ord_r2[r][ord_idx] / n_seeds;
         }
     }
 
@@ -683,7 +685,7 @@ pub(crate) fn run_arena_sections(
 
     let mut visited: HashSet<CanonicalKey> = HashSet::new();
     let mut ranked: Vec<RankedSectionCandidate> = Vec::new();
-    let mut evaluated = 0usize;
+    let mut evaluated;
     let mut last_report = Instant::now();
 
     let consider = |members: [i64; 5],
@@ -744,10 +746,13 @@ pub(crate) fn run_arena_sections(
         );
     };
 
-    // Always evaluate the reference team itself first so ranked is never empty.
-    if consider(ref_profile.layout.members, ref_profile.layout.snaps, &mut visited, &mut ranked, &mut evaluated)? {
-        emit_progress(&mut progress, &mut last_report, &ranked, evaluated);
-    }
+    // Always seed ranked with the already-evaluated reference team so we never simulate it twice.
+    visited.insert(ref_profile.key);
+    evaluated = 1;
+    let ref_perf = evaluate_against_reference(&ref_profile, &ref_profile, cfg.max_base_loss, sampled);
+    let ref_win_avg = (ref_perf.ranges[0] + ref_perf.ranges[1] + ref_perf.ranges[2]) / 3.0;
+    ranked.push(RankedSectionCandidate { profile: ref_profile.clone(), perf: ref_perf, win_avg: ref_win_avg });
+    emit_progress(&mut progress, &mut last_report, &ranked, evaluated);
 
     let mut proven = false;
     if let Some(all_decks) = enumerate_small_domain(pool, domain, 96) {
@@ -824,8 +829,27 @@ pub(crate) fn run_arena_sections(
             }
         }
         // Local-search polish maximizing section win rates within the base_loss budget.
-        let member_ids: Vec<i64> = domain.members().iter().map(|&i| pool.members[i].id).collect();
-        let snap_ids: Vec<i64> = domain.snaps().iter().map(|&i| pool.snaps[i].id).collect();
+        let mut sorted_members: Vec<usize> = domain.members().to_vec();
+        sorted_members.sort_by_key(|&i| {
+            let m = &pool.members[i];
+            let has_mission = m
+                .gekisou_mission_type
+                .is_some_and(|mt| active_missions.iter().any(|&idx| idx as i64 + 1 == mt));
+            let total_p = m.power.performance.wrapping_add(m.power.technique).wrapping_add(m.power.visual);
+            std::cmp::Reverse((has_mission, m.rarity, total_p))
+        });
+        let member_ids: Vec<i64> = sorted_members.into_iter().map(|i| pool.members[i].id).collect();
+        let mut sorted_snaps: Vec<usize> = domain.snaps().to_vec();
+        sorted_snaps.sort_by_key(|&i| {
+            let s = &pool.snaps[i];
+            let bonus = s
+                .power_bonus_percent
+                .performance
+                .wrapping_add(s.power_bonus_percent.technique)
+                .wrapping_add(s.power_bonus_percent.visual);
+            std::cmp::Reverse((s.rarity, bonus))
+        });
+        let snap_ids: Vec<i64> = sorted_snaps.into_iter().map(|i| pool.snaps[i].id).collect();
         let mut improved = true;
         let mut rounds = 0usize;
         'polish: while improved && rounds < 3 && !expired() {

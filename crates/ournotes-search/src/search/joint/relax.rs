@@ -263,8 +263,7 @@ impl JointBounds {
                     if self.is_order_maximum() { 0.0 } else { row_spread(&k.order_placed[slot], &k.placed[slot]) }
                 }
                 None => {
-                    let choice = p.snaps[slot]
-                        .map_or(0, |s| domain.snaps().iter().position(|&v| v == s).expect("compiled Snap") + 1);
+                    let choice = p.snaps[slot].map_or(0, |s| self.snap_pos(domain, s) + 1);
                     *row = self.order_gains[p.members[slot]][choice];
                     self.spread[p.members[slot]][choice]
                 }
@@ -304,22 +303,43 @@ impl JointBounds {
         keyed: Option<&Keyed>,
     ) -> (i64, f64, i64) {
         let profile = self.profile[p.members[2]];
-        let forced: Vec<(usize, &[bool])> = remaining_slots
-            .iter()
-            .filter_map(|&slot| Some((slot, self.rules.as_ref()?.forced[slot].as_deref()?)))
-            .collect();
-        let free: Vec<usize> =
-            remaining_slots.iter().copied().filter(|&s| !forced.iter().any(|&(slot, _)| slot == s)).collect();
-        let remaining_slots = &free[..];
+        let mut forced_buf: [(usize, &[bool]); 5] = [(0, &[]); 5];
+        let mut forced_len = 0usize;
+        let mut free_buf = [0usize; 5];
+        let mut free_len = 0usize;
+        if let Some(rules) = &self.rules {
+            for &slot in remaining_slots {
+                if let Some(mask) = rules.forced[slot].as_deref() {
+                    forced_buf[forced_len] = (slot, mask);
+                    forced_len += 1;
+                } else {
+                    free_buf[free_len] = slot;
+                    free_len += 1;
+                }
+            }
+        } else {
+            for &slot in remaining_slots {
+                free_buf[free_len] = slot;
+                free_len += 1;
+            }
+        }
+        let forced = &forced_buf[..forced_len];
+        let remaining_slots = &free_buf[..free_len];
+        let need_sets = self.relax_tables.is_none()
+            || forced.iter().any(|&(slot, _)| self.forced_tables[slot].is_none());
         let mut characters = HashSet::new();
         let mut used = HashSet::new();
         let (mut power, mut gain, mut bonus) = (0i64, 0.0, 0i64);
         for &slot in &SLOTS[..depth] {
             let m = p.members[slot];
-            characters.insert(pool.members[m].character_id);
+            if need_sets {
+                characters.insert(pool.members[m].character_id);
+            }
             let j = p.snaps[slot].map(|s| {
-                used.insert(s);
-                domain.snaps().iter().position(|&v| v == s).expect("compiled snap")
+                if need_sets {
+                    used.insert(s);
+                }
+                self.snap_pos(domain, s)
             });
             power += self.a[m] + self.lead[profile][m] + j.map_or(0, |j| self.w[m][j]);
             let placed = keyed
@@ -330,10 +350,8 @@ impl JointBounds {
             }
         }
         let taken = self.relax_tables.as_ref().map(|t| t.taken(pool, domain, p, depth));
-        let (free_power, free_gain, free_bonus) = match (&self.relax_tables, &taken) {
-            (Some(t), Some((taken_characters, taken_snaps))) => {
-                t.free_part(self, profile, remaining_slots, positions, taken_characters, taken_snaps)
-            }
+        let (free_power, free_gain, free_bonus) = match (self.relax_tables.as_deref(), &taken) {
+            (Some(t), Some(taken)) => t.free_part(self, profile, remaining_slots, positions, taken),
             _ => self.scan_free(pool, domain, profile, &characters, &used, remaining_slots, positions),
         };
         power += free_power;
@@ -342,10 +360,9 @@ impl JointBounds {
         // Each forced slot takes an allowed, still unused choice with some unused-character member. Its maxima may
         // use different members and choices, and may share a character or Snap with the other remaining slots;
         // this only enlarges the completion set. Free slots stay relaxed to every choice.
-        for (slot, mask) in forced {
-            if let (Some(table), Some((taken_characters, taken_snaps))) = (&self.forced_tables[slot], &taken) {
-                let (fp, fg, fb) =
-                    table.best(profile, positions[slot], self.points.is_some(), taken_characters, taken_snaps);
+        for &(slot, mask) in forced {
+            if let (Some(table), Some(taken)) = (&self.forced_tables[slot], &taken) {
+                let (fp, fg, fb) = table.best(profile, positions[slot], self.points.is_some(), taken);
                 power += fp;
                 gain = add_up(gain, fg);
                 bonus += fb;
@@ -391,8 +408,8 @@ impl JointBounds {
         let characters: HashSet<i64> =
             SLOTS[..depth].iter().map(|&s| pool.members[p.members[s]].character_id).collect();
         let used: HashSet<usize> = SLOTS[..depth].iter().filter_map(|&s| p.snaps[s]).collect();
-        let (taken_characters, taken_snaps) = t.taken(pool, domain, p, depth);
-        let table = t.free_part(self, profile, remaining_slots, positions, &taken_characters, &taken_snaps);
+        let taken = t.taken(pool, domain, p, depth);
+        let table = t.free_part(self, profile, remaining_slots, positions, &taken);
         let scan = self.scan_free(pool, domain, profile, &characters, &used, remaining_slots, positions);
         if table.0 != scan.0 || table.1.to_bits() != scan.1.to_bits() || table.2 != scan.2 {
             return Err(Error::Game(format!("relax table {table:?} differs from scan {scan:?}")));

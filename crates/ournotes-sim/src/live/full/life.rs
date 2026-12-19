@@ -64,13 +64,17 @@ pub(crate) fn harmless_judgement(damage: &FxHashMap<i64, i64>, judgement: i32) -
         || damage.get(&i64::from(judgement)).is_some_and(|&damage| damage as i32 <= 0)
 }
 
+const LIFE_PAGE_SHIFT: usize = 6;
+const LIFE_PAGE_MASK: usize = (1 << LIFE_PAGE_SHIFT) - 1;
+type LifePage = Vec<(u8, LifeCommand)>;
+
 /// The life controller.
 #[derive(Clone, Debug)]
 pub(crate) struct LifeController {
     initial_life: i32,
     internal_max_life: i32,
     pub current_life: i32,
-    damage: FxHashMap<i64, i64>,
+    damage: std::sync::Arc<FxHashMap<i64, i64>>,
     guard_ids: Vec<i32>,
     guard_id_counter: i32,
     reduction_ids: FxHashMap<i32, i32>,
@@ -78,7 +82,7 @@ pub(crate) struct LifeController {
     max_life_limits: FxHashMap<i32, i32>,
     max_life_id_counter: i32,
     max_frame: i32,
-    commands: Vec<Vec<LifeCommand>>,
+    commands: Vec<Option<std::sync::Arc<LifePage>>>,
     cached_complete_frame: i32,
     cached_life: i32,
     cached_guard: i32,
@@ -91,11 +95,12 @@ impl LifeController {
         if max_frame < 0 {
             return Err(Error::Game("life command log: negative frame count".into()));
         }
+        let pages = (max_frame as usize).div_ceil(1 << LIFE_PAGE_SHIFT);
         Ok(LifeController {
             initial_life: life,
             internal_max_life: life,
             current_life: life,
-            damage,
+            damage: std::sync::Arc::new(damage),
             guard_ids: Vec::new(),
             guard_id_counter: 0,
             reduction_ids: FxHashMap::default(),
@@ -103,7 +108,7 @@ impl LifeController {
             max_life_limits: FxHashMap::default(),
             max_life_id_counter: 0,
             max_frame,
-            commands: vec![Vec::new(); max_frame as usize],
+            commands: vec![None; pages],
             cached_complete_frame: -1,
             cached_life: 0,
             cached_guard: 0,
@@ -122,7 +127,7 @@ impl LifeController {
 
     /// Whether a note judgement has dealt damage.
     pub(crate) fn has_note_damage(&self) -> bool {
-        self.commands.iter().flatten().any(|command| command.kind == NOTE_DAMAGE)
+        self.commands.iter().flatten().flat_map(|page| page.iter()).any(|(_, command)| command.kind == NOTE_DAMAGE)
     }
 
     fn frame_of(&self, ms: i32) -> i32 {
@@ -132,15 +137,21 @@ impl LifeController {
 
     fn add_command(&mut self, cmd: LifeCommand) -> Result<(), Error> {
         let f = self.frame_of(cmd.time_ms);
-        if f < 0 || f as usize >= self.commands.len() {
+        if f < 0 || f >= self.max_frame {
             return Err(Error::Game("life command frame out of range".into()));
         }
-        let list = &mut self.commands[f as usize];
+        let page_idx = (f as usize) >> LIFE_PAGE_SHIFT;
+        let off = ((f as usize) & LIFE_PAGE_MASK) as u8;
+        let page = self
+            .commands
+            .get_mut(page_idx)
+            .ok_or_else(|| Error::Game("life command frame out of range".into()))?;
+        let list = std::sync::Arc::make_mut(page.get_or_insert_with(|| std::sync::Arc::new(Vec::new())));
         let mut i = list.len();
-        while i >= 1 && cmd.time_ms < list[i - 1].time_ms {
+        while i >= 1 && (off, cmd.time_ms) < (list[i - 1].0, list[i - 1].1.time_ms) {
             i -= 1;
         }
-        list.insert(i, cmd);
+        list.insert(i, (off, cmd));
         if f <= self.cached_complete_frame {
             // Native AddCommand and InvalidateCache reset the entire 16-byte cache
             // at offsets 0x64..0x73: complete frame, life, guard, and reduction.
@@ -299,10 +310,29 @@ impl LifeController {
         } else {
             (false, self.cached_life, self.cached_guard, self.cached_reduction, c + 1)
         };
-        for k in start..f.max(start) {
-            let cmds = self.commands.get(k as usize).ok_or_else(|| Error::Game("life frame out of range".into()))?;
-            for cmd in cmds {
-                (life, guard, reduction) = self.apply_command(life, cmd, guard, reduction);
+        let end_k = f.max(start);
+        if start < end_k {
+            let max_page = self.commands.len();
+            if start >= self.max_frame || end_k - 1 >= self.max_frame {
+                return Err(Error::Game("life frame out of range".into()));
+            }
+            let first_page = (start as usize) >> LIFE_PAGE_SHIFT;
+            let last_page = ((end_k - 1) as usize) >> LIFE_PAGE_SHIFT;
+            if first_page >= max_page || last_page >= max_page {
+                return Err(Error::Game("life frame out of range".into()));
+            }
+            for page_idx in first_page..=last_page {
+                if let Some(page) = self.commands[page_idx].as_deref() {
+                    let lo = if page_idx == first_page { ((start as usize) & LIFE_PAGE_MASK) as u8 } else { 0 };
+                    let hi = if page_idx == last_page { (((end_k - 1) as usize) & LIFE_PAGE_MASK) as u8 } else { 63 };
+                    let pos = page.partition_point(|&(off, _)| off < lo);
+                    for &(off, ref cmd) in &page[pos..] {
+                        if off > hi {
+                            break;
+                        }
+                        (life, guard, reduction) = self.apply_command(life, cmd, guard, reduction);
+                    }
+                }
             }
         }
         if f < 0 {
@@ -317,12 +347,17 @@ impl LifeController {
         if f >= self.max_frame {
             return Ok(life);
         }
-        let cmds = self.commands.get(f as usize).ok_or_else(|| Error::Game("life frame out of range".into()))?;
-        for cmd in cmds {
-            if cmd.time_ms > ms {
-                break;
+        let page_idx = (f as usize) >> LIFE_PAGE_SHIFT;
+        let off = ((f as usize) & LIFE_PAGE_MASK) as u8;
+        let slot = self.commands.get(page_idx).ok_or_else(|| Error::Game("life frame out of range".into()))?;
+        if let Some(page) = slot.as_deref() {
+            let pos = page.partition_point(|&(o, _)| o < off);
+            for &(o, ref cmd) in &page[pos..] {
+                if o != off || cmd.time_ms > ms {
+                    break;
+                }
+                (life, guard, reduction) = self.apply_command(life, cmd, guard, reduction);
             }
-            (life, guard, reduction) = self.apply_command(life, cmd, guard, reduction);
         }
         Ok(life)
     }

@@ -9,7 +9,8 @@
 use super::expectation::{FiniteEvaluation, PhysicalDeck};
 use super::telemetry::CacheUse;
 use super::uniform::{ORDERS, all_orders, order_index};
-use std::collections::{HashMap, VecDeque};
+use ournotes_sim::num::FxHashMap;
+use std::collections::VecDeque;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Key {
@@ -34,14 +35,14 @@ impl Key {
 
 /// At most 64 fixed arrays (60 KiB of score/life payload). Eviction changes work, never the search domain.
 pub(super) struct TeamScores {
-    rows: HashMap<Key, [(i32, i32); ORDERS]>,
+    rows: FxHashMap<Key, [(i32, i32); ORDERS]>,
     fifo: VecDeque<Key>,
     capacity: usize,
 }
 
 impl TeamScores {
     pub(super) fn new(cache_entries: usize) -> Self {
-        Self { rows: HashMap::new(), fifo: VecDeque::new(), capacity: cache_entries.min(64) }
+        Self { rows: FxHashMap::default(), fifo: VecDeque::new(), capacity: cache_entries.min(64) }
     }
 
     pub(super) fn get(&self, deck: &PhysicalDeck, power: i32, telemetry: &mut CacheUse) -> Option<Vec<(i32, i32)>> {

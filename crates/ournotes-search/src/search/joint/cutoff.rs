@@ -150,8 +150,38 @@ impl CutoffTable {
             return None;
         }
         let n = entries.len();
+        let is_sorted = entries.windows(2).all(|w| get_frame(w[0].0) <= get_frame(w[1].0));
+        if is_sorted && ranges.is_empty() && rows.is_empty() {
+            let mut frames = Vec::with_capacity(n);
+            let mut z = Vec::with_capacity(n);
+            let mut rk = Vec::with_capacity(n);
+            for &(t, zv, rkv) in entries {
+                frames.push(get_frame(t));
+                z.push(zv);
+                rk.push(rkv);
+            }
+            let mut suffix = vec![0.0; n + 1];
+            for k in (0..n).rev() {
+                suffix[k] = add_up(suffix[k + 1], mul_up(z[k], rk[k]));
+            }
+            if !suffix[0].is_finite() {
+                return None;
+            }
+            return Some(CutoffTable {
+                constant: None,
+                frames,
+                z,
+                rk,
+                suffix,
+                ranges: Vec::new(),
+                rows: Vec::new(),
+                points_bonus,
+            });
+        }
         let mut order: Vec<usize> = (0..n).collect();
-        order.sort_by_key(|&e| get_frame(entries[e].0));
+        if !is_sorted {
+            order.sort_by_key(|&e| get_frame(entries[e].0));
+        }
         let mut at = vec![0u32; n];
         for (k, &e) in order.iter().enumerate() {
             at[e] = k as u32;

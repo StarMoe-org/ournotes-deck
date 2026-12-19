@@ -9,7 +9,8 @@
 use crate::search::telemetry::CacheUse;
 use crate::search::uniform::{ORDERS, all_orders, order_index};
 use ournotes_sim::live::full::{Performer, RecordedOrder, ScoreProgram};
-use std::collections::{HashMap, HashSet, VecDeque, hash_map::DefaultHasher};
+use ournotes_sim::num::{FxHashMap, FxHashSet};
+use std::collections::{VecDeque, hash_map::DefaultHasher};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -119,13 +120,13 @@ struct Seen {
 pub(crate) struct ProgramCache {
     // Entry contains five complete Performers; boxing avoids Vec's spare capacity replicating that large key.
     #[allow(clippy::vec_box)]
-    rows: HashMap<u64, Vec<Box<Entry>>>,
+    rows: FxHashMap<u64, Vec<Box<Entry>>>,
     fifo: VecDeque<(u64, u64)>,
     used: usize,
     budget: usize,
     next_id: u64,
     #[allow(clippy::vec_box)]
-    seen: HashMap<u64, Vec<Box<Seen>>>,
+    seen: FxHashMap<u64, Vec<Box<Seen>>>,
     seen_fifo: VecDeque<(u64, u64)>,
     seen_bytes: usize,
     recorded_nodes: u64,
@@ -136,12 +137,12 @@ pub(crate) struct ProgramCache {
 impl ProgramCache {
     pub(crate) fn new(bytes: usize) -> Self {
         Self {
-            rows: HashMap::new(),
+            rows: FxHashMap::default(),
             fifo: VecDeque::new(),
             used: 0,
             budget: bytes,
             next_id: 0,
-            seen: HashMap::new(),
+            seen: FxHashMap::default(),
             seen_fifo: VecDeque::new(),
             seen_bytes: 0,
             recorded_nodes: 0,
@@ -318,8 +319,8 @@ impl ProgramCache {
             old.map_or_else(|| (0..ORDERS).map(|_| None).collect(), |row| row.orders.clone());
         let mut seen = [false; ORDERS];
         let mut added = 0;
-        let mut unique = HashSet::new();
-        let mut exported = HashSet::new();
+        let mut unique = FxHashSet::default();
+        let mut exported = FxHashSet::default();
         let mut bytes = ENTRY_OVERHEAD
             + std::mem::size_of::<Entry>()
             + key.heap_bytes()

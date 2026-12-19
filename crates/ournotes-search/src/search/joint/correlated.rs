@@ -92,7 +92,7 @@ impl JointBounds {
             characters.insert(pool.members[m].character_id);
             let j = p.snaps[slot].map(|s| {
                 used.insert(s);
-                domain.snaps().iter().position(|&v| v == s).expect("compiled Snap")
+                self.snap_pos(domain, s)
             });
             let power = self.a[m] + self.lead[profile][m] + j.map_or(0, |j| self.w[m][j]);
             let gain = keyed

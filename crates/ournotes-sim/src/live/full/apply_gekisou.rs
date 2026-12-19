@@ -43,9 +43,11 @@ impl LiveModel {
                 }
                 let r = &gk.ctrl.ranges[idx];
                 let info = Some(&gk.ctrl as &dyn GekisouComboInfo);
+                self.score.force_det_query();
                 let s0 = self.score.calculate(r.start_ms, &self.combo, info)?;
                 gk.program_rank_snapshots[idx].0 = self.score.program_snapshot();
                 gk.rank_snapshot_queries[idx].0 = self.score.bounds_last_query();
+                self.score.force_det_query();
                 let s1 = self.score.calculate(r.end_ms, &self.combo, info)?;
                 gk.program_rank_snapshots[idx].1 = self.score.program_snapshot();
                 gk.rank_snapshot_queries[idx].1 = self.score.bounds_last_query();
@@ -75,7 +77,7 @@ impl LiveModel {
                 let (start, end) = gk.rank_snapshot_queries[idx];
                 self.score.bounds_rank(idx, gk.ctrl.ranges[idx].end_ms, pct, start, end);
                 gk.rank_bonus.push((idx, rank, bonus, pct));
-                gk.rank_applications.push((self.trace.len(), idx));
+                gk.rank_applications.push((self.frames_played, idx));
                 self.prev_confirmed_rank = Some(rank);
                 break;
             }
@@ -86,9 +88,11 @@ impl LiveModel {
         };
         let (start, end) = (gk.ctrl.ranges[idx].start_ms, gk.ctrl.ranges[idx].end_ms);
         let info = Some(&gk.ctrl as &dyn GekisouComboInfo);
+        self.score.force_det_query();
         let s0 = self.score.calculate(start, &self.combo, info)?;
         let program_start = self.score.program_snapshot();
         let bounds_start = self.score.bounds_last_query();
+        self.score.force_det_query();
         let s1 = self.score.calculate(end, &self.combo, info)?;
         let program_end = self.score.program_snapshot();
         let bounds_end = self.score.bounds_last_query();

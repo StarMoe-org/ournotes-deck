@@ -145,9 +145,11 @@ fn initialized_identity(
     let execution_order: Vec<_> =
         execution_keys.iter().map(|key| distinct.binary_search(key).expect("key was collected")).collect();
     let mut row_labels = BTreeMap::new();
-    for row in &mut snapshot.rows {
+    let mut rows = snapshot.rows.to_vec();
+    for row in &mut rows {
         row.id = label(&mut row_labels, row.id);
     }
+    snapshot.rows = std::sync::Arc::from(rows);
     let mut live_labels = BTreeMap::new();
     for skill in &mut snapshot.live {
         skill.key = label(&mut live_labels, skill.key);

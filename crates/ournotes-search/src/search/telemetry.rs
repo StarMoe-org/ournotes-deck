@@ -688,6 +688,36 @@ impl Checks {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct HotModules {
+    pub(crate) order_steps: Count,
+    pub(crate) order_steps_tail: Count,
+    pub(crate) order_steps_pair: Count,
+    pub(crate) carrier_split: Count,
+    pub(crate) carrier_split_tail: Count,
+    pub(crate) pair_blocks: Count,
+}
+
+impl HotModules {
+    pub(crate) fn flush_into(&mut self, modules: &mut BTreeMap<&'static str, Count>) {
+        for (name, field) in [
+            ("orderSteps", &mut self.order_steps),
+            ("orderStepsTail", &mut self.order_steps_tail),
+            ("orderStepsPair", &mut self.order_steps_pair),
+            ("carrierSplit", &mut self.carrier_split),
+            ("carrierSplitTail", &mut self.carrier_split_tail),
+            ("pairBlocks", &mut self.pair_blocks),
+        ] {
+            if field.checks != 0 || field.pruned != 0 {
+                let entry = modules.entry(name).or_default();
+                entry.checks += field.checks;
+                entry.pruned += field.pruned;
+                *field = Count::default();
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Joint {
@@ -716,6 +746,14 @@ pub struct Joint {
     pub seed_bonus_skipped: [u64; DEPTHS],
     /// Bound modules by name.
     pub modules: BTreeMap<&'static str, Count>,
+    #[serde(skip)]
+    pub(crate) hot_modules: HotModules,
+}
+
+impl Joint {
+    pub(crate) fn flush_hot_modules(&mut self) {
+        self.hot_modules.flush_into(&mut self.modules);
+    }
 }
 
 /// Gekisou score with a combo range: the cheap bounds of decks with at most `n` combo carriers (a member and Snap
@@ -761,6 +799,8 @@ pub struct Composition {
     pub composition: Count,
     /// Bound modules by name (`memberAdditive`: score of Lives without Gekisou).
     pub modules: BTreeMap<&'static str, Count>,
+    #[serde(skip)]
+    pub(crate) member_additive: Count,
     /// Bounds of a whole composition and of its partial Snap pairings.
     pub team: Count,
     pub class: Count,
@@ -770,6 +810,17 @@ pub struct Composition {
     pub class_resource_tightened: u64,
     pub seeds: Seeds,
     pub power_frontier_closed: u64,
+}
+
+impl Composition {
+    pub(crate) fn flush_hot_modules(&mut self) {
+        if self.member_additive.checks != 0 || self.member_additive.pruned != 0 {
+            let entry = self.modules.entry("memberAdditive").or_default();
+            entry.checks += self.member_additive.checks;
+            entry.pruned += self.member_additive.pruned;
+            self.member_additive = Count::default();
+        }
+    }
 }
 
 /// Seed decks evaluated before their composition's Snap search.
@@ -982,11 +1033,37 @@ pub(crate) struct Clock {
     mark: Instant,
     slot: usize,
     nanos: [u64; slot::COUNT],
+    #[cfg(all(target_arch = "wasm32", not(test)))]
+    hot_ticks: u32,
 }
 
 impl Clock {
     pub(crate) fn new(now: Instant) -> Self {
-        Self { mark: now, slot: slot::OTHER, nanos: [0; slot::COUNT] }
+        Self {
+            mark: now,
+            slot: slot::OTHER,
+            nanos: [0; slot::COUNT],
+            #[cfg(all(target_arch = "wasm32", not(test)))]
+            hot_ticks: 0,
+        }
+    }
+    /// Node-loop lap: on `wasm32`, samples `performance.now()` every 128 hot transitions to avoid
+    /// crossing the JS boundary on every search node while keeping deadline checks responsive.
+    #[inline]
+    pub(crate) fn lap_node(&mut self, next: usize) -> Instant {
+        #[cfg(all(target_arch = "wasm32", not(test)))]
+        {
+            if self.slot < DEPTHS && next < DEPTHS {
+                self.hot_ticks = self.hot_ticks.wrapping_add(1);
+                if (self.hot_ticks & 127) != 0 {
+                    self.slot = next;
+                    return self.mark;
+                }
+            } else {
+                self.hot_ticks = self.hot_ticks.wrapping_add(1);
+            }
+        }
+        self.lap(next).0
     }
     /// Charge the elapsed time to the current activity and switch to `next`; returns the time read and the activity
     /// left.

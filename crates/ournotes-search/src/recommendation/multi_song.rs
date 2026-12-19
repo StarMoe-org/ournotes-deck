@@ -417,17 +417,135 @@ pub(crate) fn canonical_layout_from_ids(members: [i64; 5], snaps: [Option<i64>; 
     ((leader, others), layout)
 }
 
+fn eval_shared_song_fast(
+    built: &crate::handler::BuiltProblem<'_>,
+    members: [i64; 5],
+    snaps: [Option<i64>; 5],
+    orders_arr: &[[usize; 5]],
+    orders_vec: &[Vec<usize>],
+    splice_skills: &mut Option<std::sync::Arc<ournotes_sim::live::full::LuckSkills>>,
+) -> Result<Option<(i32, f64, f64, f64, f64)>, Error> {
+    let spec = &built.context.spec;
+    let metric = built.context.plan.metric.as_ref().unwrap_or(&spec.metric);
+    if !matches!(built.context.request.objective.inner(), crate::search::Objective::LiveScore { .. })
+        || !matches!(metric, crate::types::Metric::Score)
+        || spec.aggregation != crate::types::Aggregation::Expected
+        || spec.network_confirmations.is_some()
+        || spec.simulation.music_length_ms.is_some()
+        || spec.simulation.score_music_length_ms.is_some()
+        || spec.simulation.live_finished_from_frame.is_some()
+    {
+        return Ok(None);
+    }
+    let deck = built.pool.deck(members, snaps, [0, 1, 2, 3, 4])?;
+    let physical = PhysicalDeck { members: deck.members, snaps: deck.snaps };
+    let ctx = crate::search::expectation::context(&built.pool, &physical, &built.context.request.objective)?;
+    if ctx.gekisou.as_ref().is_some_and(|g| g.missions.contains(&2)) {
+        return Ok(None);
+    }
+    let power = ctx.params.total_power;
+    let mut scores = if let Some(setup) = &ctx.gekisou {
+        if splice_skills.is_none() {
+            *splice_skills = Some(std::sync::Arc::new(ournotes_sim::live::full::luck_skills(built.pool.master)?));
+        }
+        let skills = splice_skills.as_ref().expect("initialized");
+        match ournotes_sim::live::full::lottery_free_orders(
+            built.pool.master,
+            skills,
+            &ctx.performers,
+            &ctx.notes,
+            &ctx.events,
+            ctx.params,
+            setup,
+            &ctx.play,
+            &ctx.delta_times,
+            ctx.rank_confirmations.as_deref(),
+            orders_arr,
+        ) {
+            Ok(scores) => scores,
+            Err(Error::Unsupported(_) | Error::Capacity(_)) => {
+                let ordered = ctx.into_ordered();
+                let mut scores = vec![0i32; ORDERS];
+                let mut saw_draw = false;
+                ordered.simulate_orders(
+                    built.pool.master,
+                    orders_vec,
+                    ournotes_sim::live::random::LiveRandom::new(0),
+                    |idx, model| {
+                        if model.draws() != 0 {
+                            saw_draw = true;
+                        }
+                        scores[idx] = model.score();
+                        Ok(())
+                    },
+                )?;
+                if saw_draw {
+                    return Ok(None);
+                }
+                scores
+            }
+            Err(err) => return Err(err),
+        }
+    } else {
+        let ordered = ctx.into_ordered();
+        let mut scores = vec![0i32; ORDERS];
+        let mut saw_draw = false;
+        ordered.simulate_orders(
+            built.pool.master,
+            orders_vec,
+            ournotes_sim::live::random::LiveRandom::new(0),
+            |idx, model| {
+                if model.draws() != 0 {
+                    saw_draw = true;
+                }
+                scores[idx] = model.score();
+                Ok(())
+            },
+        )?;
+        if saw_draw {
+            return Ok(None);
+        }
+        scores
+    };
+    let mean = scores.iter().map(|&s| i64::from(s)).sum::<i64>() as f64 / ORDERS as f64;
+    scores.sort_unstable();
+    let min_s = f64::from(scores[0]);
+    let median_s = (f64::from(scores[59]) + f64::from(scores[60])) * 0.5;
+    let max_s = f64::from(scores[119]);
+    Ok(Some((power, mean, min_s, median_s, max_s)))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn eval_shared_deck(
     builts: &[crate::handler::BuiltProblem<'_>],
     targets: &[SongTarget],
     members: [i64; 5],
     snaps: [Option<i64>; 5],
+    orders_arr: &[[usize; 5]],
+    orders_vec: &[Vec<usize>],
+    splice_skills: &mut Option<std::sync::Arc<ournotes_sim::live::full::LuckSkills>>,
 ) -> Result<SharedEval, Error> {
     let (key, layout) = canonical_layout_from_ids(members, snaps);
     let mut songs = Vec::with_capacity(targets.len());
     let mut sum_mean = 0.0f64;
     let mut sum_power = 0i64;
     for (built, target) in builts.iter().zip(targets.iter()) {
+        if let Some((power, mean, min_s, median_s, max_s)) =
+            eval_shared_song_fast(built, layout.members, layout.snaps, orders_arr, orders_vec, splice_skills)?
+        {
+            sum_mean += mean;
+            sum_power += i64::from(power);
+            songs.push(TeamSongScore {
+                song: target.song_ref.clone(),
+                power,
+                mean,
+                min: min_s,
+                median: median_s,
+                max: max_s,
+                section_metrics: None,
+            });
+            continue;
+        }
         let out = crate::auxiliary::evaluate_built(built, layout.members, layout.snaps)?;
         let deck = out
             .results
@@ -757,6 +875,9 @@ pub(crate) fn run_shared_mean(
     let mut top: Vec<SharedEval> = Vec::new();
     let mut evaluated = 0usize;
     let last_report = Instant::now();
+    let orders_arr = crate::search::uniform::all_orders();
+    let orders_vec: Vec<Vec<usize>> = orders_arr.iter().map(|o| o.to_vec()).collect();
+    let mut splice_skills: Option<std::sync::Arc<ournotes_sim::live::full::LuckSkills>> = None;
 
     #[allow(clippy::too_many_arguments)]
     fn consider_deck(
@@ -768,6 +889,9 @@ pub(crate) fn run_shared_mean(
         visited: &mut HashSet<CanonicalKey>,
         top: &mut Vec<SharedEval>,
         evaluated: &mut usize,
+        orders_arr: &[[usize; 5]],
+        orders_vec: &[Vec<usize>],
+        splice_skills: &mut Option<std::sync::Arc<ournotes_sim::live::full::LuckSkills>>,
         members: [i64; 5],
         snaps: [Option<i64>; 5],
     ) -> Result<bool, Error> {
@@ -782,7 +906,7 @@ pub(crate) fn run_shared_mean(
         if !visited.insert(key) {
             return Ok(false);
         }
-        let eval = eval_shared_deck(builts, targets, layout.members, layout.snaps)?;
+        let eval = eval_shared_deck(builts, targets, layout.members, layout.snaps, orders_arr, orders_vec, splice_skills)?;
         *evaluated += 1;
         top.push(eval);
         top.sort_by(compare_shared_desc);
@@ -812,6 +936,9 @@ pub(crate) fn run_shared_mean(
                 &mut visited,
                 &mut top,
                 &mut evaluated,
+                &orders_arr,
+                &orders_vec,
+                &mut splice_skills,
                 m,
                 s,
             )?;
@@ -837,6 +964,9 @@ pub(crate) fn run_shared_mean(
                 &mut visited,
                 &mut top,
                 &mut evaluated,
+                &orders_arr,
+                &orders_vec,
+                &mut splice_skills,
                 seed.members,
                 seed.snaps,
             )?;
@@ -898,6 +1028,9 @@ pub(crate) fn run_shared_mean(
                 &mut visited,
                 &mut top,
                 &mut evaluated,
+                &orders_arr,
+                &orders_vec,
+                &mut splice_skills,
                 m,
                 s,
             )?;
@@ -949,8 +1082,24 @@ pub(crate) fn run_shared_mean(
         }
 
         // Phase 2: Coordinate-ascent local search (leader rotation, snap swap/replace, member substitution).
-        let candidate_member_ids: Vec<i64> = domain.members().iter().map(|&i| pool.members[i].id).collect();
-        let candidate_snap_ids: Vec<i64> = domain.snaps().iter().map(|&i| pool.snaps[i].id).collect();
+        let mut sorted_members: Vec<usize> = domain.members().to_vec();
+        sorted_members.sort_by_key(|&i| {
+            let m = &pool.members[i];
+            let total_p = m.power.performance.wrapping_add(m.power.technique).wrapping_add(m.power.visual);
+            std::cmp::Reverse((m.rarity, total_p))
+        });
+        let candidate_member_ids: Vec<i64> = sorted_members.into_iter().map(|i| pool.members[i].id).collect();
+        let mut sorted_snaps: Vec<usize> = domain.snaps().to_vec();
+        sorted_snaps.sort_by_key(|&i| {
+            let s = &pool.snaps[i];
+            let bonus = s
+                .power_bonus_percent
+                .performance
+                .wrapping_add(s.power_bonus_percent.technique)
+                .wrapping_add(s.power_bonus_percent.visual);
+            std::cmp::Reverse((s.rarity, bonus))
+        });
+        let candidate_snap_ids: Vec<i64> = sorted_snaps.into_iter().map(|i| pool.snaps[i].id).collect();
         let mut improved = true;
         let mut rounds = 0usize;
         while improved && rounds < 4 && !expired() {
@@ -981,6 +1130,9 @@ pub(crate) fn run_shared_mean(
                         &mut visited,
                         &mut top,
                         &mut evaluated,
+                        &orders_arr,
+                        &orders_vec,
+                        &mut splice_skills,
                         m,
                         s,
                     )?;
@@ -1003,6 +1155,9 @@ pub(crate) fn run_shared_mean(
                                 &mut visited,
                                 &mut top,
                                 &mut evaluated,
+                                &orders_arr,
+                                &orders_vec,
+                                &mut splice_skills,
                                 base.members,
                                 s,
                             )?;
@@ -1029,6 +1184,9 @@ pub(crate) fn run_shared_mean(
                             &mut visited,
                             &mut top,
                             &mut evaluated,
+                            &orders_arr,
+                            &orders_vec,
+                            &mut splice_skills,
                             base.members,
                             s,
                         )?;
@@ -1054,6 +1212,9 @@ pub(crate) fn run_shared_mean(
                             &mut visited,
                             &mut top,
                             &mut evaluated,
+                            &orders_arr,
+                            &orders_vec,
+                            &mut splice_skills,
                             m,
                             base.snaps,
                         )?;

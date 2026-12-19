@@ -55,6 +55,9 @@ pub(crate) struct BoundsTrace {
     pub probes: Vec<ProbeRow>,
     pub combo: ComboObserver,
     pub has_luck: bool,
+    pub det_fast: bool,
+    pub force_query: bool,
+    pub note_added: bool,
 }
 
 /// The filed notes a score query must observe again: every note whose combo inputs may have changed since the
@@ -83,7 +86,6 @@ impl ComboObserver {
 
     /// Ascending disjoint half-open intervals of the first `frames` frames to observe at this query. `frame_of` is
     /// the monotone frame a note at a chart time is filed in. Return the intervals through [`Self::end`].
-    #[inline(never)]
     pub(crate) fn begin(
         &mut self,
         frames: usize,
@@ -94,16 +96,22 @@ impl ComboObserver {
         let known = self.consistent.min(frames);
         let mut stale = std::mem::take(&mut self.stale);
         stale.clear();
-        stale.push((known, frames));
+        if known < frames {
+            stale.push((known, frames));
+        }
         // A judgement at t changes the combo read only at times after t.
         let times = combo.judgement_times();
         match times.get(self.judgements..) {
             Some(new) => {
                 if let Some(&first) = new.iter().min() {
-                    stale.push((frame_of(first), known));
+                    let from = frame_of(first);
+                    if from < known {
+                        stale.push((from, known));
+                    }
                 }
             }
-            None => stale.push((0, known)),
+            None if known > 0 => stale.push((0, known)),
+            None => {}
         }
         self.judgements = times.len();
         self.current.clear();
@@ -112,23 +120,37 @@ impl ComboObserver {
         }
         match &mut self.windows {
             Some(previous) if previous.len() == self.current.len() => {
+                let mut changed = false;
                 for (old, new) in previous.iter().zip(&self.current) {
                     if old != new {
-                        stale.push((frame_of(old.0.min(new.0)), frame_of(old.1.max(new.1)) + 1));
+                        changed = true;
+                        let from = frame_of(old.0.min(new.0));
+                        let until = (frame_of(old.1.max(new.1)) + 1).min(frames);
+                        if from < until {
+                            stale.push((from, until));
+                        }
                     }
                 }
-                std::mem::swap(previous, &mut self.current);
+                if changed {
+                    std::mem::swap(previous, &mut self.current);
+                }
             }
             windows => {
-                stale.push((0, known));
+                if known > 0 {
+                    stale.push((0, known));
+                }
                 *windows = Some(self.current.clone());
             }
         }
-        stale.extend(self.filed.drain(..).map(|frame| (frame, frame + 1)));
-        for interval in &mut stale {
-            interval.1 = interval.1.min(frames);
+        for frame in self.filed.drain(..) {
+            if frame < frames {
+                stale.push((frame, frame + 1));
+            }
         }
-        stale.retain(|interval| interval.0 < interval.1);
+        self.consistent = frames;
+        if stale.len() <= 1 {
+            return stale;
+        }
         stale.sort_unstable();
         let mut merged = 0;
         for i in 0..stale.len() {

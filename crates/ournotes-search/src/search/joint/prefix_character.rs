@@ -162,7 +162,7 @@ impl PrefixCharacterTables {
         let mut chosen = [0usize; 5];
         for &slot in &SLOTS[..depth] {
             chosen[slot] =
-                p.snaps[slot].map_or(0, |s| domain.snaps().iter().position(|&v| v == s).expect("compiled Snap") + 1);
+                p.snaps[slot].map_or(0, |s| b.snap_pos(domain, s) + 1);
         }
         let mut best = i128::MAX;
         for (scale, &r) in b.correlation_scales.iter().enumerate() {
@@ -215,7 +215,7 @@ impl PrefixCharacterTables {
         let mut chosen = [0usize; 5];
         for &slot in &SLOTS[..depth] {
             chosen[slot] =
-                p.snaps[slot].map_or(0, |s| domain.snaps().iter().position(|&v| v == s).expect("compiled Snap") + 1);
+                p.snaps[slot].map_or(0, |s| b.snap_pos(domain, s) + 1);
         }
         let mut out = [(0i64, ResidualRow::default(), 0f64); 3];
         for (scale, &r) in b.correlation_scales.iter().enumerate() {
@@ -495,6 +495,7 @@ mod tests {
             rules: None,
             relax_tables: None,
             forced_tables: Default::default(),
+            forced_cache: Default::default(),
             step_pairs: None,
             choices: vec![(0, 0); n],
             carrier_levels: None,
@@ -505,6 +506,8 @@ mod tests {
             order_potentials: None,
             order_offset: 0.0,
             root_keys: None,
+            snap_index: Vec::new(),
+            w_sorted: Vec::new(),
         }
     }
 

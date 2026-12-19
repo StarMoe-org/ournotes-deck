@@ -204,6 +204,8 @@ pub(super) fn joint_regimes(
         e.fold_unexplored(upper, started);
         Ok(())
     };
+    let mut base_tables: Option<Option<crate::search::tables::Tables<'_>>> = None;
+    let mut row_cache = crate::search::snaps::SnapRowCache::default();
     for (i, (domain, rules)) in schedule {
         if !domain.is_feasible() {
             e.rec.parts_done += rules.len() as u64;
@@ -220,9 +222,49 @@ pub(super) fn joint_regimes(
             census = e.certified.as_mut().and_then(|state| state.census.take());
         }
         let weighed = census.as_mut().and_then(|census| e.weighed_bounds(census, &domain, false));
+        let same_as_root = domain.snaps() == plan.domain.snaps() && domain.members() == plan.domain.members();
         let result = match weighed {
             Some(weighed) => Ok(weighed),
-            None => JointBounds::compile(e.pool, e.request, &domain, e.metric, e.event_input, e.simulation, e.budget),
+            None => {
+                if same_as_root
+                    && !certified_maximum(e)
+                    && let Some(reused) = bounds.clone_for_rules()
+                {
+                    Ok(reused)
+                } else {
+                    let sub_tables = base_tables
+                        .get_or_insert_with(|| {
+                            crate::search::objective_song(e.pool, &e.request.objective).ok().and_then(
+                                |(song, event, _)| {
+                                    crate::search::tables::Tables::new(
+                                        e.pool,
+                                        song,
+                                        event,
+                                        plan.domain.snaps(),
+                                        e.budget,
+                                    )
+                                    .ok()
+                                    .flatten()
+                                },
+                            )
+                        })
+                        .as_ref()
+                        .and_then(|bt| bt.subset(domain.snaps()));
+                    JointBounds::compile_with_cache(
+                        e.pool,
+                        e.request,
+                        &domain,
+                        e.metric,
+                        e.event_input,
+                        e.simulation,
+                        &[],
+                        None,
+                        e.budget,
+                        sub_tables,
+                        Some(&mut row_cache),
+                    )
+                }
+            }
         };
         let result = result.map(|mut part| {
             if certified_maximum(e) {
@@ -268,6 +310,14 @@ pub(super) fn joint_regimes(
         e.resource = part.resource_worthwhile(e.pool, &domain, part_orders, e.correlated)?;
         let mut rule_order: Vec<_> = (0..rules.len()).collect();
         rule_order.sort_by_key(|&j| std::cmp::Reverse(priority.get(&(i, j)).copied()));
+        let can_cache_root = part.law_clusters().is_none()
+            && !warm::static_order()
+            && part.has_uniform_gains()
+            && part_orders.len() == 1;
+        let mut root_cache: ournotes_sim::num::FxHashMap<
+            (Option<Vec<bool>>, Option<Vec<bool>>, Vec<(Option<Vec<bool>>, Option<Vec<bool>>)>),
+            warm::RootOrder,
+        > = Default::default();
         for j in rule_order {
             e.rec.frontier.clear();
             if e.expired() {
@@ -278,6 +328,35 @@ pub(super) fn joint_regimes(
             part.set_rules(e.pool, &domain, r.clone());
             *p = PhysicalDeck { members: [0; 5], snaps: [None; 5] };
             e.rec.begin(&mut e.tel, "search", Some(label.clone()));
+            if can_cache_root {
+                let (lf, le, mut non_leader) = match r {
+                    Some(rules) => (
+                        rules.forced[SLOTS[0]].clone(),
+                        rules.excluded[SLOTS[0]].clone(),
+                        SLOTS[1..]
+                            .iter()
+                            .filter_map(|&slot| {
+                                if rules.forced[slot].is_some() || rules.excluded[slot].is_some() {
+                                    Some((rules.forced[slot].clone(), rules.excluded[slot].clone()))
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect::<Vec<_>>(),
+                    ),
+                    None => (None, None, Vec::new()),
+                };
+                non_leader.sort();
+                let key = (lf, le, non_leader);
+                if let Some(cached) = root_cache.get(&key) {
+                    e.root_order = Some(cached.clone());
+                } else {
+                    e.rec.clock.lap(0);
+                    let root = warm::RootOrder::new(&domain, &part, part_orders, e)?;
+                    root_cache.insert(key, root.clone());
+                    e.root_order = Some(root);
+                }
+            }
             let more = traverse(p, &domain, &part, part_orders, e)?;
             e.rec.end(&mut e.tel);
             if !more {
@@ -392,7 +471,10 @@ pub(super) fn ordered_root(
     if !warm::static_order() {
         // Root-level bound work.
         e.rec.clock.lap(0);
-        let root = warm::RootOrder::new(domain, bounds, orders, e)?;
+        let root = match e.root_order.take() {
+            Some(cached) => cached,
+            None => warm::RootOrder::new(domain, bounds, orders, e)?,
+        };
         if let Some(threshold) = crate::search::snaps::census() {
             let open = root.caps.iter().filter(|c| c.0 >= threshold).count();
             let census = e.tel.leaves.census.get_or_insert_with(|| telemetry::Census::new(threshold));
@@ -476,7 +558,7 @@ impl StepsTail {
         cutoff: (i128, i32),
     ) {
         let below = |e: &mut Engine<'_, '_>, at: usize| {
-            e.tel.joint.modules.entry("orderStepsTail").or_default().checks += 1;
+            e.tel.joint.hot_modules.order_steps_tail.checks += 1;
             let bound = bounds.order_steps_suffix(&e.positions, &mut e.order_steps[depth], at);
             // The suffix summaries hold the open pairs' gains and frontier: the bound of one pass over the suffix.
             debug_assert_eq!(
@@ -538,19 +620,23 @@ pub(super) fn joint_rec(
         carriers.levels = carriers.levels.max(bounds.carrier_level_count());
     }
     // One clock read serves both the deadline and the per-depth time.
-    let (now, _) = e.rec.clock.lap(depth);
+    let now = e.rec.clock.lap_node(depth);
     if e.expired_at(now) {
         e.unexplored_node(p, depth, domain, bounds, orders)?;
         return Ok(false);
     }
-    if domain.required().iter().filter(|r| !SLOTS[..depth].iter().any(|&slot| p.members[slot] == **r)).count()
-        > 5 - depth
+    if !domain.required().is_empty()
+        && domain.required().iter().filter(|r| !SLOTS[..depth].iter().any(|&slot| p.members[slot] == **r)).count()
+            > 5 - depth
     {
         return Ok(true);
     }
     if !domain.required_snaps().is_empty() {
-        let placed_snaps: Vec<_> = SLOTS[..depth].iter().map(|&slot| p.snaps[slot]).collect();
-        if !domain.can_complete_snaps(&placed_snaps, 5 - depth) {
+        let mut placed_snaps = [None; 5];
+        for (i, &slot) in SLOTS[..depth].iter().enumerate() {
+            placed_snaps[i] = p.snaps[slot];
+        }
+        if !domain.can_complete_snaps(&placed_snaps[..depth], 5 - depth) {
             return Ok(true);
         }
     }
@@ -607,7 +693,7 @@ pub(super) fn joint_rec(
             && let Some((steps, steps_power)) =
                 node_bounds.order_steps_suffix(&e.positions, &mut e.order_steps[depth], start)
         {
-            let module = joint.modules.entry("orderSteps").or_default();
+            let module = &mut joint.hot_modules.order_steps;
             module.checks += 1;
             if steps < threshold || (exact_ties && steps == threshold && steps_power < i64::from(cutoff_power)) {
                 module.pruned += 1;
@@ -627,7 +713,7 @@ pub(super) fn joint_rec(
         if depth < 5
             && let Some(cap) = bounds.carrier_split_expected_upper(domain, p, depth, start, orders, threshold)
         {
-            let module = joint.modules.entry("carrierSplit").or_default();
+            let module = &mut joint.hot_modules.carrier_split;
             module.checks += 1;
             if cap < threshold || (exact_ties && cap == threshold && power < i64::from(cutoff_power)) {
                 module.pruned += 1;
@@ -768,7 +854,7 @@ pub(super) fn joint_rec(
         {
             let block = offset / crate::search::joint::PAIR_BLOCK;
             let (upper, power) = high.block_upper(state, block)?;
-            let module = e.tel.joint.modules.entry("pairBlocks").or_default();
+            let module = &mut e.tel.joint.hot_modules.pair_blocks;
             module.checks += 1;
             if upper < threshold || (upper == threshold && power < i64::from(cutoff_power)) {
                 module.pruned += 1;
@@ -799,7 +885,7 @@ pub(super) fn joint_rec(
                 steps_tail.search(node_bounds, e, depth, (offset, step, width), cutoff);
             }
             if steps_tail.cut_below(offset, cutoff) {
-                e.tel.joint.modules.entry("orderStepsTail").or_default().pruned += 1;
+                e.tel.joint.hot_modules.order_steps_tail.pruned += 1;
                 e.tel.joint.tail_choices_skipped[depth] += (width - offset) as u64;
                 break;
             }
@@ -812,7 +898,7 @@ pub(super) fn joint_rec(
             && let Some((threshold, _)) = e.safe_cutoff()
             && let Some(cap) = bounds.carrier_split_expected_upper(domain, p, depth, offset, orders, threshold)
         {
-            let module = e.tel.joint.modules.entry("carrierSplitTail").or_default();
+            let module = &mut e.tel.joint.hot_modules.carrier_split_tail;
             module.checks += 1;
             if cap < threshold {
                 module.pruned += 1;
@@ -916,7 +1002,7 @@ pub(super) fn joint_rec(
                 node_bounds.order_steps_pair(&e.positions, &mut e.order_steps[depth], offset, m, choice)
         {
             let exact_ties = cutoff_power > i32::MIN;
-            let module = e.tel.joint.modules.entry("orderStepsPair").or_default();
+            let module = &mut e.tel.joint.hot_modules.order_steps_pair;
             module.checks += 1;
             if steps < threshold || (exact_ties && steps == threshold && steps_power < i64::from(cutoff_power)) {
                 module.pruned += 1;
@@ -929,7 +1015,7 @@ pub(super) fn joint_rec(
         // The leader's children start the ascending run of the other slots.
         let next = if depth == 0 { 0 } else { offset + 1 };
         let more = joint_rec(depth + 1, next, p, domain, bounds, orders, e, seed_bonus)?;
-        e.rec.clock.lap(depth);
+        e.rec.clock.lap_node(depth);
         if !more {
             e.unexplored_choices(p, depth, offset + 1, tail_check, root.as_ref(), domain, bounds, orders)?;
             return Ok(false);

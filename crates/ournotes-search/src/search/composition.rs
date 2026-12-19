@@ -174,9 +174,23 @@ fn members(
         unexplored_node(depth, p, domain, bounds, orders, e)?;
         return Ok(false);
     }
-    let missing: Vec<_> =
-        domain.required().iter().filter(|m| !SLOTS[..depth].iter().any(|&s| p.members[s] == **m)).collect();
-    if missing.len() > 5 - depth || missing.iter().any(|m| !candidates[start..].contains(m)) {
+    let missing_ok = if domain.required().is_empty() {
+        true
+    } else {
+        let mut missing_count = 0usize;
+        let mut ok = true;
+        for m in domain.required() {
+            if !SLOTS[..depth].iter().any(|&s| p.members[s] == *m) {
+                missing_count += 1;
+                if !candidates[start..].contains(m) {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        ok && missing_count <= 5 - depth
+    };
+    if !missing_ok {
         return Ok(true);
     }
     if e.safe_cutoff().is_some() {
@@ -188,9 +202,16 @@ fn members(
         }
         for module in bounds.modules() {
             let Some(cap) = module.node_upper(e.pool, p, depth, false, orders) else { continue };
-            e.tel.composition.modules.entry(module.name()).or_default().checks += 1;
-            if inferior(cap, power, None, e) {
-                e.tel.composition.modules.entry(module.name()).or_default().pruned += 1;
+            let name = module.name();
+            let pruned = inferior(cap, power, None, e);
+            let count = if name == "memberAdditive" {
+                &mut e.tel.composition.member_additive
+            } else {
+                e.tel.composition.modules.entry(name).or_default()
+            };
+            count.checks += 1;
+            if pruned {
+                count.pruned += 1;
                 return Ok(true);
             }
         }
@@ -270,7 +291,7 @@ fn team(
         return Ok(false);
     }
     p.snaps = [None; 5];
-    let mut evaluated: std::collections::HashSet<_> =
+    let mut evaluated: Vec<[Option<usize>; 5]> =
         seeds.iter().filter(|d| d.members == p.members).map(|d| d.snaps).collect();
     e.tel.composition.team.checks += 1;
     let (cap, power) = bounds.composition_expected_upper(e.pool, domain, p, 5, 0, false, orders)?;
@@ -285,7 +306,7 @@ fn team(
         if !e.consider_with(proposal, Some((bounds, domain)))? {
             return Ok(false);
         }
-        evaluated.insert(proposal.snaps);
+        evaluated.push(proposal.snaps);
     }
     if domain.snaps().is_empty() {
         e.tel.composition.power_frontier_closed += 1;
@@ -300,9 +321,10 @@ fn team(
             if !e.consider(proposal)? {
                 return Ok(false);
             }
-            evaluated.insert(proposal.snaps);
+            evaluated.push(proposal.snaps);
         }
-        return classes::solve(p, &evaluated, domain, bounds, orders, e);
+        let seen: std::collections::HashSet<[Option<usize>; 5]> = evaluated.into_iter().collect();
+        return classes::solve(p, &seen, domain, bounds, orders, e);
     }
     // Pay for the Top-K assignment DP only when the best-power seed actually
     // attains the composition's primary cap. Skipping it merely retains full DFS.
@@ -321,7 +343,7 @@ fn team(
             if !e.consider_with(proposal, Some((bounds, domain)))? {
                 return Ok(false);
             }
-            evaluated.insert(proposal.snaps);
+            evaluated.push(proposal.snaps);
         }
         if exhausted {
             e.tel.composition.power_frontier_closed += 1;
@@ -350,7 +372,7 @@ fn snaps(
     depth: usize,
     p: &mut PhysicalDeck,
     choices: &[Vec<usize>; 5],
-    evaluated: &std::collections::HashSet<[Option<usize>; 5]>,
+    evaluated: &[[Option<usize>; 5]],
     domain: &CandidateDomain,
     bounds: &JointBounds,
     orders: &[([usize; 5], u128)],
@@ -365,8 +387,11 @@ fn snaps(
         return Ok(true);
     }
     if !domain.required_snaps().is_empty() {
-        let placed_snaps: Vec<_> = SLOTS[..depth].iter().map(|&s| p.snaps[s]).collect();
-        if !domain.can_complete_snaps(&placed_snaps, 5 - depth) {
+        let mut placed_snaps = [None; 5];
+        for (i, &s) in SLOTS[..depth].iter().enumerate() {
+            placed_snaps[i] = p.snaps[s];
+        }
+        if !domain.can_complete_snaps(&placed_snaps[..depth], 5 - depth) {
             return Ok(true);
         }
     }

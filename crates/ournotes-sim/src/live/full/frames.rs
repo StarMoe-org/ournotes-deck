@@ -90,7 +90,7 @@ impl LiveModel {
     /// keeps that final frame open and settles only frames strictly below the horizon, so every settled frame
     /// retains its final score.
     pub fn settle(&mut self, future_note_ms: i32) -> Settled {
-        if self.rows.iter().any(|row| row.effect_type == 15000 && row.effect_value < 0) {
+        if self.has_negative_duration_adjust {
             return Settled { frame: 0, total: 0, fixed: 0 };
         }
         let mut horizon = self.frame_time.min(future_note_ms);
@@ -177,7 +177,7 @@ impl LiveModel {
 
     /// Configures raw timing before the first frame. Runtime timings are explicit client data.
     pub fn enable_raw_runtime(&mut self, runtime: RawJudgementRuntime) -> Result<(), Error> {
-        if self.raw_pending.is_some() || !self.trace.is_empty() {
+        if self.raw_pending.is_some() || self.frames_played != 0 {
             return Err(Error::Input("raw runtime must be configured before play".into()));
         }
         self.raw_runtime = Some(runtime);
@@ -290,11 +290,14 @@ impl LiveModel {
             }
         }
         self.frame_events.clear();
-        for (i, &(index, ev_t)) in self.events.iter().enumerate() {
-            if !self.fired[i] && ev_t <= t {
-                self.fired[i] = true;
-                self.frame_events.push((index, ev_t));
-                self.touched_events |= position_bit(index);
+        if self.events_left > 0 {
+            for (i, &(index, ev_t)) in self.events.iter().enumerate() {
+                if !self.fired[i] && ev_t <= t {
+                    self.fired[i] = true;
+                    self.events_left -= 1;
+                    self.frame_events.push((index, ev_t));
+                    self.touched_events |= position_bit(index);
+                }
             }
         }
         self.judged.clear();
@@ -335,7 +338,12 @@ impl LiveModel {
             let life = self.life.get_life_at_ms(n.time_ms)?;
             // LiveScoreController.AddNoteScore checks the operation table before converting the score type.
             // Unscored simulator results (including type 122 / Pass) still reach life, combo and callbacks.
-            if self.score.calc.note_factor_percent.contains_key(&n.note_operate_type) {
+            let is_scored = if !self.scored_note_overflow && (0..64).contains(&n.note_operate_type) {
+                (self.scored_note_mask >> n.note_operate_type) & 1 != 0
+            } else {
+                self.score.calc.note_factor_percent.contains_key(&n.note_operate_type)
+            };
+            if is_scored {
                 let score_type = convert_score_type(conv as i64)?;
                 self.score.add_note(NoteCommand::new(n.time_ms, life, n.note_id, n.note_operate_type, score_type));
             }
@@ -361,21 +369,28 @@ impl LiveModel {
         for &si in &self.enabled_live {
             self.live[si].trigger = TriggerResult::default();
         }
-        for pool in &mut self.live_pools {
-            if let Some(&(_, time_ms)) =
-                self.frame_events.iter().rev().find(|&&(index, _)| index as i64 == pool.member as i64)
-            {
-                let si = pool.available.pop_front().ok_or_else(|| Error::Game("live skill pool is empty".into()))?;
-                let s = &mut self.live[si];
-                s.trigger = TriggerResult { is_trigger: true, time_ms, end_time_ms: None };
-                // Execute calls Stay, not UpdateEndFrame: counters and checker state survive.
-                for e in &mut s.effects {
-                    e.state.state = STAY;
+        if !self.frame_events.is_empty() {
+            let mut pushed = false;
+            for pool in &mut self.live_pools {
+                if let Some(&(_, time_ms)) =
+                    self.frame_events.iter().rev().find(|&&(index, _)| index as i64 == pool.member as i64)
+                {
+                    let si = pool.available.pop_front().ok_or_else(|| Error::Game("live skill pool is empty".into()))?;
+                    let s = &mut self.live[si];
+                    s.trigger = TriggerResult { is_trigger: true, time_ms, end_time_ms: None };
+                    // Execute calls Stay, not UpdateEndFrame: counters and checker state survive.
+                    for e in &mut s.effects {
+                        e.state.state = STAY;
+                    }
+                    self.enabled_live.push(si);
+                    pushed = true;
                 }
-                self.enabled_live.push(si);
+            }
+            if pushed {
+                self.enabled_live
+                    .sort_by_key(|&i| self.live[i].key.wrapping_mul(10).wrapping_add(self.live[i].index as i64));
             }
         }
-        self.enabled_live.sort_by_key(|&i| self.live[i].key.wrapping_mul(10).wrapping_add(self.live[i].index as i64));
         for c in self.cond.iter_mut() {
             c.updater.begin_frame();
         }
@@ -548,13 +563,18 @@ impl LiveModel {
                 self.score.bounds_potential_skills(self.music_length_ms, t);
             }
         }
-        let info = self.gk.as_ref().map(|g| &g.ctrl as &dyn GekisouComboInfo);
-        self.score.calculate(t, &self.combo, info)?;
+        if !self.score.is_clean_at(t) {
+            let info = self.gk.as_ref().map(|g| &g.ctrl as &dyn GekisouComboInfo);
+            self.score.calculate(t, &self.combo, info)?;
+        }
         self.frame_score = self.score.score;
         if self.gk.is_some() {
             self.gekisou_after(t, results)?;
         }
-        self.trace.push((t, self.score.score));
+        self.frames_played += 1;
+        if self.record_trace {
+            self.trace.push((t, self.score.score));
+        }
         Ok(())
     }
 }
