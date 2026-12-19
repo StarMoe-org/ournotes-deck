@@ -314,8 +314,10 @@ pub(super) fn joint_regimes(
             && !warm::static_order()
             && part.has_uniform_gains()
             && part_orders.len() == 1;
-        let mut root_cache: ournotes_sim::num::FxHashMap<(Option<Vec<bool>>, Option<Vec<bool>>, Vec<Vec<bool>>), warm::RootOrder> =
-            Default::default();
+        let mut root_cache: ournotes_sim::num::FxHashMap<
+            (Option<Vec<bool>>, Option<Vec<bool>>, Vec<(Option<Vec<bool>>, Option<Vec<bool>>)>),
+            warm::RootOrder,
+        > = Default::default();
         for j in rule_order {
             e.rec.frontier.clear();
             if e.expired() {
@@ -327,16 +329,25 @@ pub(super) fn joint_regimes(
             *p = PhysicalDeck { members: [0; 5], snaps: [None; 5] };
             e.rec.begin(&mut e.tel, "search", Some(label.clone()));
             if can_cache_root {
-                let (lf, le, mut nlf) = match r {
+                let (lf, le, mut non_leader) = match r {
                     Some(rules) => (
                         rules.forced[SLOTS[0]].clone(),
                         rules.excluded[SLOTS[0]].clone(),
-                        SLOTS[1..].iter().filter_map(|&slot| rules.forced[slot].clone()).collect::<Vec<_>>(),
+                        SLOTS[1..]
+                            .iter()
+                            .filter_map(|&slot| {
+                                if rules.forced[slot].is_some() || rules.excluded[slot].is_some() {
+                                    Some((rules.forced[slot].clone(), rules.excluded[slot].clone()))
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect::<Vec<_>>(),
                     ),
                     None => (None, None, Vec::new()),
                 };
-                nlf.sort();
-                let key = (lf, le, nlf);
+                non_leader.sort();
+                let key = (lf, le, non_leader);
                 if let Some(cached) = root_cache.get(&key) {
                     e.root_order = Some(cached.clone());
                 } else {

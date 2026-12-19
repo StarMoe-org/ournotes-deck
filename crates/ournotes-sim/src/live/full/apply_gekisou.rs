@@ -43,9 +43,11 @@ impl LiveModel {
                 }
                 let r = &gk.ctrl.ranges[idx];
                 let info = Some(&gk.ctrl as &dyn GekisouComboInfo);
+                self.score.force_det_query();
                 let s0 = self.score.calculate(r.start_ms, &self.combo, info)?;
                 gk.program_rank_snapshots[idx].0 = self.score.program_snapshot();
                 gk.rank_snapshot_queries[idx].0 = self.score.bounds_last_query();
+                self.score.force_det_query();
                 let s1 = self.score.calculate(r.end_ms, &self.combo, info)?;
                 gk.program_rank_snapshots[idx].1 = self.score.program_snapshot();
                 gk.rank_snapshot_queries[idx].1 = self.score.bounds_last_query();

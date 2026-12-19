@@ -313,6 +313,9 @@ impl LifeController {
         let end_k = f.max(start);
         if start < end_k {
             let max_page = self.commands.len();
+            if start >= self.max_frame || end_k - 1 >= self.max_frame {
+                return Err(Error::Game("life frame out of range".into()));
+            }
             let first_page = (start as usize) >> LIFE_PAGE_SHIFT;
             let last_page = ((end_k - 1) as usize) >> LIFE_PAGE_SHIFT;
             if first_page >= max_page || last_page >= max_page {
