@@ -401,11 +401,12 @@ impl<'a> SnapLive<'a> {
     /// Move the compiled per-note data into the native-root joint solver. No scorer state is retained.
     pub(crate) fn into_joint_fine(self) -> JointFineBounds {
         let raw = raw::RawEnvelope::compile(&self.coef, &self.fine, &self.contrib, self.eps, self.chain_extra);
+        let order_sums = OrderSums::new(&self.contrib);
         JointFineBounds {
             coef: self.coef,
             fine: self.fine,
             chain_extra: self.chain_extra,
-            order_sums: OrderSums::new(&self.contrib),
+            order_sums,
             contrib: self.contrib,
             class_of: self.class_of,
             raw,

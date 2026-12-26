@@ -595,8 +595,8 @@ pub(super) struct GkRowWin {
 /// The timing of a Gekisou row (it reads only the trigger, the trigger type, the gate, the activation time and the
 /// release), computed once per search. Every frame in which the row can start gives one factor window from the
 /// earliest trigger time there to its latest end; with many such frames, one window over all of them with at most
-/// five executions (the updaters of one effect). A sustained effect runs one execution at a time inside the span of
-/// its start frame: one window per component of the spans' union. Registered in a frame in which it can start, a
+/// `POOL` executions (the updater pool capacity of one condition effect). A sustained effect runs one execution at a
+/// time inside the span of its start frame: one window per component of the spans' union. Registered in a frame in which it can start, a
 /// conversion converts the notes judged in the next frames up to the frame that processes its end.
 pub(super) fn gk_row(env: &Env, r: &Row) -> Rc<GkRowWin> {
     let key = (r.trigger, r.trigger_type, r.gate, r.act.to_bits(), r.release);
@@ -749,7 +749,7 @@ pub(super) fn frame_timed(env: &Env, group: i64) -> bool {
 
 /// The 4010 checker has no time override and can fire only on this performer's event frames.
 /// Intersect that known trigger with the mission gate; condition success, release and updater
-/// capacity remain optimistic. Unlike the generic pool envelope, do not allow five copies
+/// capacity remain optimistic. Unlike the generic pool envelope, do not allow `POOL` copies
 /// to remain active throughout an entire mission range.
 pub(super) fn gk_event_windows(env: &Env, r: &Row, position: usize) -> Vec<(i64, i64, f64)> {
     let Some(g) = &env.gkf else {

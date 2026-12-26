@@ -23,7 +23,11 @@ impl TopCharacters {
             return;
         }
         self.0[at] = Some(Edge { character, value });
-        self.0.sort_unstable_by(|a, b| b.map(|e| e.value).cmp(&a.map(|e| e.value)));
+        let mut i = at;
+        while i > 0 && self.0[i].map(|e| e.value) > self.0[i - 1].map(|e| e.value) {
+            self.0.swap(i, i - 1);
+            i -= 1;
+        }
     }
     fn best(&self, occupied: &[i64]) -> Option<i64> {
         self.0.iter().flatten().find(|e| !occupied.contains(&e.character)).map(|e| e.value)

@@ -75,12 +75,23 @@ pub(super) fn joint_regimes(
     let mut census = e.lottery_census(&plan.domain);
     let mut converting = bounds.conversion_snaps(&plan.domain);
     let conversion = converting.len();
+    let conversion_only = census.is_none();
     for s in census.as_ref().map_or_else(Vec::new, |census| census.roles.breaking_snaps()) {
         if !converting.contains(&s) {
             converting.push(s);
         }
     }
     (e.rec.tracked, e.rec.bounded) = (true, true);
+    // Splitting the domain by conversion Snaps only tightens the bounds when some conversion Snap lifts a member's
+    // best mean gain. Without such a lift, one whole-domain traversal is cheaper than compiling every part, and on
+    // large domains the part compilations dominate the search.
+    if conversion_only
+        && !converting.is_empty()
+        && plan.domain.members().len().saturating_mul(plan.domain.snaps().len()) >= 64
+        && bounds.conversion_gain_delta(&plan.domain, &converting).0 == 0.0
+    {
+        converting.clear();
+    }
     // The traversals hold the census, whose multisets of kinds give the laws of their teams; a domain's census is read
     // before its traversal and handed back for the next one.
     let lend = |e: &mut Engine<'_, '_>, census: &mut Option<super::domain_laws::LotteryCensus>| {

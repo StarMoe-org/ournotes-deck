@@ -404,6 +404,44 @@ impl JointBounds {
         self.fine.as_ref().map_or_else(Vec::new, |fine| fine.conversion_snaps(domain.members(), domain.snaps()))
     }
 
+    /// Diagnostic: the largest mean-gain uplift a conversion Snap brings over the best non-conversion choice of
+    /// the same member, as `(absolute, relative)`.
+    pub(crate) fn conversion_gain_delta(&self, domain: &CandidateDomain, converting: &[usize]) -> (f64, f64) {
+        let mut max_delta = 0.0f64;
+        let mut max_ratio = 0.0f64;
+        for &m in domain.members() {
+            if self.gains[m].is_empty() {
+                continue;
+            }
+            let mut conv_max = f64::NEG_INFINITY;
+            let mut base_max = f64::NEG_INFINITY;
+            let gain = |choice: usize| -> Option<f64> {
+                let row = self.gains[m].get(choice)?;
+                Some(row.iter().copied().fold(f64::MIN, f64::max))
+            };
+            if let Some(g) = gain(0) {
+                base_max = base_max.max(g);
+            }
+            for (pos, &s) in domain.snaps().iter().enumerate() {
+                if let Some(g) = gain(pos + 1) {
+                    if converting.contains(&s) {
+                        conv_max = conv_max.max(g);
+                    } else {
+                        base_max = base_max.max(g);
+                    }
+                }
+            }
+            if conv_max.is_finite() && base_max.is_finite() {
+                let delta = (conv_max - base_max).max(0.0);
+                max_delta = max_delta.max(delta);
+                if base_max > 0.0 {
+                    max_ratio = max_ratio.max(delta / base_max);
+                }
+            }
+        }
+        (max_delta, max_ratio)
+    }
+
     /// Clones these bounds with cleared slot rules so a partition that matches the root domain can call
     /// [`Self::set_rules`] without mutating the root bounds or recompiling them.
     pub(crate) fn clone_for_rules(&self) -> Option<Self> {

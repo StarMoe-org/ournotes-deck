@@ -26,7 +26,7 @@ use crate::search::tables::Tables;
 use crate::search::topk::SnapKey;
 use ournotes_sim::cards::{MemberView, SnapView};
 use ournotes_sim::error::Error;
-use ournotes_sim::live::full::{GekisouSetup, LiveModel, LiveNote, LiveParams, LivePlay, Performer};
+use ournotes_sim::live::full::{CONDITION_POOL_SIZE, GekisouSetup, LiveModel, LiveNote, LiveParams, LivePlay, Performer};
 use ournotes_sim::live::model::JudgementStream;
 use ournotes_sim::live::score::{
     COMBO, ComboTable, GEKISOU_COMBO, LiveScoreSettings, convert_score_type, get_frame, get_music_score_level_factor,
@@ -38,8 +38,8 @@ use ournotes_sim::pool::{Deck, Pool};
 
 /// Relative error bound of the per-note float chain (as for the per-order model).
 const CHAIN_EPS: f64 = 2e-6;
-/// Concurrent executions of one snap effect.
-const POOL: f64 = 5.0;
+/// Concurrent executions of one snap effect: native condition-skill pool capacity (`CONDITION_POOL_SIZE`).
+const POOL: f64 = CONDITION_POOL_SIZE as f64;
 /// Pending candidates of one leaf before the best of them is simulated to raise the cutoff.
 const FLUSH: usize = 64;
 

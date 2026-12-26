@@ -158,6 +158,7 @@ fn with_engine<T>(
         certified: None,
         lottery_free: None,
         splice_skills: None,
+        lottery_free_plans: Default::default(),
         seen: HashSet::new(),
         fifo: VecDeque::new(),
         team_scores: team_scores::TeamScores::new(64),

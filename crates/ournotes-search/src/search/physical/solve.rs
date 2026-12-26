@@ -250,6 +250,7 @@ pub(crate) fn solve_physical_impl(
         },
         prepared_live: std::cell::OnceCell::new(),
         splice_skills: None,
+        lottery_free_plans: Default::default(),
         seen: HashSet::new(),
         fifo: VecDeque::new(),
         team_scores: team_scores::TeamScores::new(limits.cache_entries),

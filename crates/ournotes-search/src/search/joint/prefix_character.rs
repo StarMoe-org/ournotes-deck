@@ -22,7 +22,11 @@ impl TopSnaps {
             return;
         }
         self.0[at] = Some(Edge { choice, value });
-        self.0.sort_unstable_by(|a, b| b.map(|e| e.value).cmp(&a.map(|e| e.value)));
+        let mut i = at;
+        while i > 0 && self.0[i].map(|e| e.value) > self.0[i - 1].map(|e| e.value) {
+            self.0.swap(i, i - 1);
+            i -= 1;
+        }
     }
     fn best(&self, occupied: &[usize]) -> Option<i64> {
         self.0.iter().flatten().find(|e| e.choice == 0 || !occupied.contains(&e.choice)).map(|e| e.value)
@@ -113,6 +117,7 @@ impl PrefixCharacterTables {
     }
 
     /// The suffix and block maxima of the quantized edges along the choice order of `b` (see the fields).
+    #[cfg(test)]
     fn compile_maxima(&mut self, b: &JointBounds) -> Option<()> {
         let n = b.choices.len();
         let nb = n.div_ceil(PAIR_BLOCK);
@@ -384,32 +389,161 @@ pub(super) fn compile_prefix_tables(
     if resource.is_none() && character.is_none() {
         return (None, None);
     }
-    for profile in 0..b.lead.len() {
-        for &m in domain.members() {
+    let profiles = b.lead.len();
+    let ns = domain.snaps().len();
+    let choices_n = ns + 1;
+    let members: Vec<usize> = domain.members().to_vec();
+    let nm = members.len();
+    let scales = b.correlation_scales;
+    let char_len = character.as_ref().map_or(0, |t| t.characters.len());
+    // Per choice and domain member (transposed for contiguous member sweeps): the profile-independent part of the
+    // power, the rounded `r * gain` term and whether the gain is nonnegative.
+    let mut base = vec![vec![0i64; nm]; choices_n];
+    let mut gain_nonneg = vec![vec![false; nm]; choices_n];
+    let mut rg = vec![vec![[0.0f64; 3]; nm]; choices_n];
+    let mut col_of = vec![usize::MAX; nm];
+    for (i, &m) in members.iter().enumerate() {
+        if let Some(t) = character.as_ref() {
             let id = pool.members[m].character_id;
-            let column = character.as_ref().map(|t| t.characters.binary_search(&id).expect("character of the domain"));
-            for choice in 0..=domain.snaps().len() {
-                let power = b.a[m] + b.lead[profile][m] + if choice == 0 { 0 } else { b.w[m][choice - 1] };
-                for (scale, &r) in b.correlation_scales.iter().enumerate() {
-                    let Some(q) = super::prefix_resource::quantized(power, b.gains[m][choice][0], r) else {
-                        return (None, None);
-                    };
-                    if let Some(t) = resource.as_mut() {
-                        t.insert(profile, scale, choice, id, q);
+            col_of[i] = t.characters.binary_search(&id).expect("character of the domain");
+        }
+        for choice in 0..choices_n {
+            base[choice][i] = b.a[m] + if choice == 0 { 0 } else { b.w[m][choice - 1] };
+            let gain = b.gains[m][choice][0];
+            gain_nonneg[choice][i] = gain >= 0.0;
+            for (s, &r) in scales.iter().enumerate() {
+                rg[choice][i][s] = (r * gain).next_up();
+            }
+        }
+    }
+    let n = b.choices.len();
+    let nb = n.div_ceil(PAIR_BLOCK);
+    let sets = profiles * 3;
+    let store_maxima =
+        character.is_some() && sets.checked_mul(nb.saturating_mul(2)).is_some_and(|v| v <= 2_000_000);
+    let mut pos = vec![u32::MAX; pool.members.len() * choices_n];
+    if store_maxima {
+        for (idx, &(m, choice)) in b.choices.iter().enumerate() {
+            pos[m * choices_n + choice] = idx as u32;
+        }
+    }
+    let mut suffix = vec![0i64; if store_maxima { sets * nb } else { 0 }];
+    let mut blocks = vec![0i64; if store_maxima { sets * nb } else { 0 }];
+    let mut lead_m = vec![0i64; nm];
+    if let Some(ct) = character.as_mut() {
+        {
+            let chars = &ct.characters;
+            let rows = &mut ct.rows;
+            let mut char_best = [vec![-1i64; char_len], vec![-1i64; char_len], vec![-1i64; char_len]];
+            let mut touched: [Vec<usize>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+            let mut block_max = if store_maxima {
+                vec![vec![0i64; nb], vec![0i64; nb], vec![0i64; nb]]
+            } else {
+                Vec::new()
+            };
+            for profile in 0..profiles {
+                let lead = &b.lead[profile];
+                for (i, &m) in members.iter().enumerate() {
+                    lead_m[i] = lead[m];
+                }
+                if store_maxima {
+                    for s in 0..3 {
+                        block_max[s].fill(0);
                     }
-                    if let (Some(t), Some(column)) = (character.as_mut(), column) {
-                        t.rows[(profile * 3 + scale) * t.characters.len() + column].insert(choice, q);
+                }
+                for choice in 0..choices_n {
+                    for s in 0..3 {
+                        touched[s].clear();
+                    }
+                    let base_c = &base[choice];
+                    let ok_c = &gain_nonneg[choice];
+                    let rg_c = &rg[choice];
+                    for i in 0..nm {
+                        let power = base_c[i] + lead_m[i];
+                        if power < 0 || !ok_c[i] {
+                            return (None, None);
+                        }
+                        let pf = power as f64;
+                        let c = col_of[i];
+                        let block =
+                            if store_maxima { pos[members[i] * choices_n + choice] as usize / PAIR_BLOCK } else { 0 };
+                        for s in 0..3 {
+                            let q = add_up(pf, rg_c[i][s]).ceil();
+                            if !(q.is_finite() && (0.0..=1e15).contains(&q)) {
+                                return (None, None);
+                            }
+                            let q = q as i64;
+                            if store_maxima && q > block_max[s][block] {
+                                block_max[s][block] = q;
+                            }
+                            let cb = &mut char_best[s];
+                            if cb[c] < 0 {
+                                touched[s].push(c);
+                                cb[c] = q;
+                            } else if q > cb[c] {
+                                cb[c] = q;
+                            }
+                        }
+                    }
+                    for s in 0..3 {
+                        let offset = (profile * 3 + s) * char_len;
+                        for &c in &touched[s] {
+                            let q = char_best[s][c];
+                            char_best[s][c] = -1;
+                            rows[offset + c].insert(choice, q);
+                            if let Some(t) = resource.as_mut() {
+                                t.insert(profile, s, choice, chars[c], q);
+                            }
+                        }
+                    }
+                }
+                if store_maxima {
+                    for s in 0..3 {
+                        let set = profile * 3 + s;
+                        let start = set * nb;
+                        blocks[start..start + nb].copy_from_slice(&block_max[s]);
+                        let mut largest = 0i64;
+                        for i in (start..start + nb).rev() {
+                            largest = largest.max(blocks[i]);
+                            suffix[i] = largest;
+                        }
+                    }
+                }
+            }
+            ct.suffix = suffix;
+            ct.blocks = blocks;
+        }
+        return (resource, character);
+    }
+    for profile in 0..profiles {
+        let lead = &b.lead[profile];
+        for (i, &m) in members.iter().enumerate() {
+            lead_m[i] = lead[m];
+        }
+        for choice in 0..choices_n {
+            let base_c = &base[choice];
+            let ok_c = &gain_nonneg[choice];
+            let rg_c = &rg[choice];
+            for i in 0..nm {
+                let power = base_c[i] + lead_m[i];
+                if power < 0 || !ok_c[i] {
+                    return (None, None);
+                }
+                let pf = power as f64;
+                let character = pool.members[members[i]].character_id;
+                for s in 0..3 {
+                    let q = add_up(pf, rg_c[i][s]).ceil();
+                    if !(q.is_finite() && (0.0..=1e15).contains(&q)) {
+                        return (None, None);
+                    }
+                    if let Some(t) = resource.as_mut() {
+                        t.insert(profile, s, choice, character, q as i64);
                     }
                 }
             }
         }
     }
-    if let Some(t) = character.as_mut()
-        && t.compile_maxima(b).is_none()
-    {
-        character = None;
-    }
-    (resource, character)
+    (resource, None)
 }
 
 impl JointBounds {
