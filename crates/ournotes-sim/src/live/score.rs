@@ -262,6 +262,46 @@ pub trait GekisouComboInfo {
     fn combo_windows(&self, out: &mut Vec<(i32, i32, u64)>);
 }
 
+/// Direct lookup of one combo bonus type's cumulative factor up to its largest threshold.
+#[derive(Clone, Debug)]
+struct ComboLut {
+    max: i32,
+    values: Vec<f32>,
+}
+
+fn build_combo_lut(table: &ComboTable, type_: i32) -> Option<ComboLut> {
+    let th = table.thresholds.as_ref()?.get(type_ as usize)?.as_ref()?;
+    let cum = table.cumulatives.as_ref()?.get(type_ as usize)?.as_ref()?;
+    let max = *th.last()?;
+    if !(0..=4096).contains(&max) || cum.len() != th.len() {
+        return None;
+    }
+    let mut values = vec![0f32; max as usize + 1];
+    let (mut i, mut cur) = (0usize, 0f32);
+    for c in 0..=max {
+        while i < th.len() && th[i] <= c {
+            cur = cum[i];
+            i += 1;
+        }
+        values[c as usize] = cur;
+    }
+    Some(ComboLut { max, values })
+}
+
+impl ComboLut {
+    #[inline]
+    fn get(&self, combo: i32) -> f32 {
+        if combo < 0 {
+            return 0.0;
+        }
+        if combo <= self.max {
+            self.values[combo as usize]
+        } else {
+            *self.values.last().expect("nonempty combo thresholds")
+        }
+    }
+}
+
 /// The per-note score calculator.
 #[derive(Clone, Debug)]
 pub struct LiveScoreCalculator {
@@ -273,8 +313,15 @@ pub struct LiveScoreCalculator {
     pub assist_factor: f32,
     pub note_factor_percent: HashMap<i32, i32>,
     pub judgement_score_factor_percent: HashMap<i32, i32>,
+    /// Dense copies of the common percentage keys: `mask` bit `k` set when `lut[k]` holds the map's value.
+    note_pct_lut: [i32; 64],
+    note_pct_mask: u64,
+    judge_pct_lut: [i32; 8],
+    judge_pct_mask: u8,
     pub state: ScoreFactorState,
     pub combo_table: Option<ComboTable>,
+    combo_lut: Option<ComboLut>,
+    gekisou_combo_lut: Option<ComboLut>,
     /// LUCK weighted lives: the expectation over the lottery (see [`LiveScoreCalculator::score_up_and_luck`]).
     pub luck_weight: Option<std::sync::Arc<LuckWeights>>,
 }
@@ -290,6 +337,8 @@ impl LiveScoreCalculator {
         assist_factor: f32,
         combo_table: Option<ComboTable>,
     ) -> LiveScoreCalculator {
+        let combo_lut = combo_table.as_ref().and_then(|t| build_combo_lut(t, COMBO));
+        let gekisou_combo_lut = combo_table.as_ref().and_then(|t| build_combo_lut(t, GEKISOU_COMBO));
         LiveScoreCalculator {
             score_adjustment_factor: settings.score_adjustment_factor,
             music_difficulty_factor: get_music_score_level_factor(music_score_level),
@@ -299,8 +348,24 @@ impl LiveScoreCalculator {
             assist_factor,
             note_factor_percent: settings.note_factor_percent.clone(),
             judgement_score_factor_percent: settings.judgement_score_factor_percent.clone(),
+            note_pct_lut: std::array::from_fn(|k| settings.note_factor_percent.get(&(k as i32)).copied().unwrap_or(0)),
+            note_pct_mask: settings
+                .note_factor_percent
+                .keys()
+                .filter(|&&k| (0..64).contains(&k))
+                .fold(0u64, |m, &k| m | (1u64 << k)),
+            judge_pct_lut: std::array::from_fn(|k| {
+                settings.judgement_score_factor_percent.get(&(k as i32)).copied().unwrap_or(0)
+            }),
+            judge_pct_mask: settings
+                .judgement_score_factor_percent
+                .keys()
+                .filter(|&&k| (0..8).contains(&k))
+                .fold(0u8, |m, &k| m | (1u8 << k)),
             state: ScoreFactorState::new(total_power),
             combo_table,
+            combo_lut,
+            gekisou_combo_lut,
             luck_weight: None,
         }
     }
@@ -327,6 +392,28 @@ impl LiveScoreCalculator {
         (up, 1f32)
     }
 
+    #[inline]
+    fn note_pct(&self, note_operate_type: i32) -> Result<i32, Error> {
+        if (0..64).contains(&note_operate_type) && (self.note_pct_mask >> note_operate_type) & 1 != 0 {
+            return Ok(self.note_pct_lut[note_operate_type as usize]);
+        }
+        self.note_factor_percent
+            .get(&note_operate_type)
+            .copied()
+            .ok_or_else(|| Error::Game(format!("note type {note_operate_type} has no score percent")))
+    }
+
+    #[inline]
+    fn judge_pct(&self, score_type: i32) -> Result<i32, Error> {
+        if (0..8).contains(&score_type) && (self.judge_pct_mask >> score_type) & 1 != 0 {
+            return Ok(self.judge_pct_lut[score_type as usize]);
+        }
+        self.judgement_score_factor_percent
+            .get(&score_type)
+            .copied()
+            .ok_or_else(|| Error::Game(format!("score type {score_type} has no score percent")))
+    }
+
     fn table(&self, type_: i32, combo: i32) -> Result<f32, Error> {
         match &self.combo_table {
             None => Ok(0.0),
@@ -334,11 +421,23 @@ impl LiveScoreCalculator {
         }
     }
 
+    #[inline]
+    fn combo_cumulative(&self, combo: i32) -> Result<f32, Error> {
+        match &self.combo_lut {
+            Some(lut) => Ok(lut.get(combo)),
+            None => self.table(COMBO, combo),
+        }
+    }
+
     /// The Gekisou combo factor: 1 without a running Gekisou combo, else `min(table, 1) + 1`.
     pub fn gekisou_combo_bonus_factor(&self, info: Option<&dyn GekisouComboInfo>, time_ms: i32) -> Result<f32, Error> {
         let Some(info) = info else { return Ok(1.0) };
         let Some(c) = info.gekisou_combo(time_ms) else { return Ok(1.0) };
-        Ok(min_ignoring_nan(self.table(GEKISOU_COMBO, c)?, 1f32) + 1f32)
+        let cum = match &self.gekisou_combo_lut {
+            Some(lut) => lut.get(c),
+            None => self.table(GEKISOU_COMBO, c)?,
+        };
+        Ok(min_ignoring_nan(cum, 1f32) + 1f32)
     }
 
     /// Score of one note from the current state.
@@ -384,19 +483,13 @@ impl LiveScoreCalculator {
         score_type: i32,
         gekisou: Option<&dyn GekisouComboInfo>,
     ) -> Result<(i32, f32, i32, i32, f32, f32), Error> {
-        let cum = self.table(COMBO, current_combo)?;
+        let cum = self.combo_cumulative(current_combo)?;
         let combo_up = self.state.combo_score_up;
         let gk = self.gekisou_combo_bonus_factor(gekisou, time_ms)?;
         let (score_up, luck) = self.score_up_and_luck(score_type, time_ms);
         let combo_factor = gk * (combo_up + (min_ignoring_nan(cum, 1f32) + 1f32));
-        let note_pct = *self
-            .note_factor_percent
-            .get(&note_operate_type)
-            .ok_or_else(|| Error::Game(format!("note type {note_operate_type} has no score percent")))?;
-        let judge_pct = *self
-            .judgement_score_factor_percent
-            .get(&score_type)
-            .ok_or_else(|| Error::Game(format!("score type {score_type} has no score percent")))?;
+        let note_pct = self.note_pct(note_operate_type)?;
+        let judge_pct = self.judge_pct(score_type)?;
         let score = self.note_score_from_pcts(current_life, note_pct, judge_pct, combo_factor, score_up, luck);
         Ok((score, score_up, note_pct, judge_pct, combo_factor, luck))
     }
@@ -411,14 +504,8 @@ impl LiveScoreCalculator {
         score_up_factor: f32,
         luck_factor: f32,
     ) -> Result<i32, Error> {
-        let note_pct = *self
-            .note_factor_percent
-            .get(&note_operate_type)
-            .ok_or_else(|| Error::Game(format!("note type {note_operate_type} has no score percent")))?;
-        let judge_pct = *self
-            .judgement_score_factor_percent
-            .get(&score_type)
-            .ok_or_else(|| Error::Game(format!("score type {score_type} has no score percent")))?;
+        let note_pct = self.note_pct(note_operate_type)?;
+        let judge_pct = self.judge_pct(score_type)?;
         Ok(self.note_score_from_pcts(current_life, note_pct, judge_pct, combo_bonus_factor, score_up_factor, luck_factor))
     }
 

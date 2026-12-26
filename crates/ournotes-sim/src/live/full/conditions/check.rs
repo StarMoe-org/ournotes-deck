@@ -245,7 +245,21 @@ impl Checker {
             }
             Checker::LuckLotResult { target, override_ms } => {
                 *override_ms = None;
-                let (lots, ms) = ctx.gk.map_or((&[][..], 0), |g| (g.prev_lots, g.prev_lot_ms));
+                // Native IsLuckRangePlaying: current playing range has mission Luck and state in {S_START, S_PLAYING}.
+                let Some(g) = ctx.gk else {
+                    return Ok((false, 0));
+                };
+                let i = g.ctrl.current_playing_index;
+                let playing_luck = i >= 0 && {
+                    let idx = i as usize;
+                    idx < g.ctrl.ranges.len()
+                        && g.ctrl.ranges[idx].mission == M_LUCK
+                        && matches!(g.ctrl.states[idx].state, S_START | S_PLAYING)
+                };
+                if !playing_luck {
+                    return Ok((false, 0));
+                }
+                let (lots, ms) = (g.prev_lots, g.prev_lot_ms);
                 let hit = lots.iter().filter(|&&r| r == *target).count() as i64;
                 if hit > 0 {
                     *override_ms = Some(ms);
@@ -264,7 +278,21 @@ impl Checker {
                 if (rs.combo as i64) < *threshold {
                     return Ok((false, 0));
                 }
-                if rs.last_combo_ms >= 0 {
+                // Native TryGetComboReachedNoteTimeMsInLastUpdate (GekisouRangeState.cs:91-113).
+                let after = &rs.last_update_combo_after;
+                let mut reached = None;
+                if !after.is_empty() && (after[after.len() - 1] as i64) >= *threshold {
+                    let mut num = after.len() - 1;
+                    while num > 0 && (after[num - 1] as i64) >= *threshold {
+                        num -= 1;
+                    }
+                    if (rs.last_update_combo_before[num] as i64) < *threshold {
+                        reached = Some(rs.last_update_times[num]);
+                    }
+                }
+                if let Some(note_ms) = reached {
+                    *override_ms = Some(note_ms.wrapping_add(1));
+                } else if rs.last_combo_ms >= 0 {
                     *override_ms = Some(rs.last_combo_ms);
                 }
                 Ok((true, 1))

@@ -127,6 +127,10 @@ fn record_before(
         }
     }
     (model.scratch.listed, model.scratch.updated) = (listed, updated);
+    model.cond_asleep_valid = false;
+    model.cond_quiet_valid = false;
+    model.live_quiet_valid = false;
+    model.quiet_steady_valid = false;
     Ok(())
 }
 
@@ -619,8 +623,10 @@ fn record_frame(
 }
 
 /// The transcript of a recording: the native frames of `skeleton`, with the actions of `plan` filed in every gated
-/// frame with a playing range. A range-start action is filed only in the frame where a Luck range starts. An action
-/// without a condition is filed with its own chance.
+/// frame with a playing range. A range-start action is filed only in the frame where a Luck range starts. Previous-frame
+/// `7000` actions (`MissGauge` and `CriticalPoints`) are filed only in `current_luck_active` frames, where native
+/// `IsLuckRangePlaying` holds (`state` in `S_START`/`S_PLAYING`, excluding `S_END`). An action without a condition is
+/// filed with its own chance.
 pub(super) fn file<M: Mass>(skeleton: &Skeleton, plan: &Plan<M>, collect_moments: bool) -> Transcript<M> {
     file_hits(skeleton, skeleton.hits.clone(), plan, collect_moments)
 }
@@ -663,8 +669,10 @@ pub(super) fn file_hits<M: Mass>(
                     Action::StartMinimum { result, .. } if frame.start.is_some() => {
                         out.actions.push(Action::StartMinimum { result, chance })
                     }
-                    Action::MissGauge { value } => out.actions.push(Action::MissGauge { value }),
-                    Action::CriticalPoints { value, .. } => out.actions.push(Action::CriticalPoints { value, chance }),
+                    Action::MissGauge { value } if frame.current_luck_active => out.actions.push(Action::MissGauge { value }),
+                    Action::CriticalPoints { value, .. } if frame.current_luck_active => {
+                        out.actions.push(Action::CriticalPoints { value, chance })
+                    }
                     Action::StartPoints { value, .. } if frame.start.is_some() => {
                         out.actions.push(Action::StartPoints { value, chance })
                     }

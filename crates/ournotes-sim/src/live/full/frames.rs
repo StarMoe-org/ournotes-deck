@@ -2,6 +2,12 @@
 
 use super::*;
 
+pub(super) enum ProbeAdvance {
+    Reached(usize),
+    Touched(usize),
+    StoppedBefore(usize),
+}
+
 impl LiveModel {
     /// Plays every frame of `play` (frame delta times 0); returns the final score.
     pub fn run(&mut self, play: &LivePlay) -> Result<i32, Error> {
@@ -137,11 +143,244 @@ impl LiveModel {
         if start > end || end > play.frames.len() {
             return Err(Error::Input(format!("frames {start}..{end} outside a play of {}", play.frames.len())));
         }
-        for i in start..end {
-            let f = &play.frames[i];
-            self.frame_timed(f.time_ms, &f.judged, delta_times[i])?;
+        let mut i = start;
+        while i < end {
+            if let Some(j) = self.quiet_run_end(play, i, end)? {
+                self.skip_quiet_frames(play, i, j)?;
+                i = j;
+            } else {
+                let f = &play.frames[i];
+                self.frame_timed(f.time_ms, &f.judged, delta_times[i])?;
+                i += 1;
+            }
         }
         Ok(())
+    }
+
+    /// Whether [`Self::play_frames`] may fold quiet frames: trace/program/bounds recording, raw timing and phase
+    /// snapshots observe every frame.
+    fn can_skip_quiet_frames(&self) -> bool {
+        let n = self.cond.len();
+        !self.record_trace
+            && self.raw_runtime.is_none()
+            && self.phase_life.is_none()
+            && (self.score.quiet_for_skip() || self.score.quiet_recording_skip())
+            && n <= 64
+            && self.cond_asleep_valid
+            && !self.cond_asleep_events
+            && self.cond_asleep_finished == self.is_live_finished
+            && self.cond_asleep_gk == self.gk.is_some()
+            && self.cond_asleep_missions == 0
+            && (self.notes.is_empty() || self.done_note_ids.len() < self.notes.len())
+            && self.gk.as_ref().is_none_or(|gk| {
+                !gk.external_ranking
+                    || gk
+                        .pending_ranks
+                        .iter()
+                        .zip(&gk.completed_scores)
+                        .all(|(pending, &completed)| !completed || pending.is_none())
+            })
+    }
+
+    /// The latest chart time up to which every condition and live skill is either asleep or provably unchanged on a
+    /// frame with no chart events and no judged notes; `None` when some skill is not steady now.
+    fn steady_skip_until(&self) -> Option<i64> {
+        let now = i64::from(self.frame_time);
+        let mut until = i64::MAX;
+        let asleep = self.cond_asleep_mask;
+        for (ui, c) in self.cond.iter().enumerate() {
+            let bit = 1u64 << ui;
+            if asleep & bit != 0 {
+                continue;
+            }
+            let guard = c.updater.quiet_guard()?;
+            if now >= guard {
+                return None;
+            }
+            if c.updater.quiet_touches() && self.touched_skills & position_bit(c.member as i32) == 0 {
+                return None;
+            }
+            until = until.min(guard);
+        }
+        if !self.enabled_live.is_empty() {
+            if !self.live_quiet_valid || self.live_quiet_dirty {
+                return None;
+            }
+            for &si in &self.enabled_live {
+                let guard = self.live[si].quiet_guard()?;
+                if now >= guard {
+                    return None;
+                }
+                until = until.min(guard);
+            }
+        }
+        Some(until)
+    }
+
+    /// The end (exclusive) of the quiet run from `start`: frames whose native play changes no observable state
+    /// except `frame_time`, `frames_played`, the per-frame Gekisou clears and the score/life sync at the run end.
+    /// `None` when frame `start` is not quiet.
+    fn quiet_run_end(&mut self, play: &LivePlay, start: usize, end: usize) -> Result<Option<usize>, Error> {
+        if !self.can_skip_quiet_frames() {
+            return Ok(None);
+        }
+        let first = &play.frames[start];
+        let first_t = first.time_ms;
+        let next_rank_frame = self.rank_timeline.get(self.next_rank_confirmation).map_or(usize::MAX, |c| c.frame);
+        if !first.judged.is_empty() || first_t < self.frame_time || next_rank_frame <= start {
+            return Ok(None);
+        }
+        if let Some(gk) = self.gk.as_ref()
+            && (!gk.fever.quiet_at(first_t) || !gk.ctrl.quiet_frame_at(first_t))
+        {
+            return Ok(None);
+        }
+        let steady_until = if self.quiet_steady_valid {
+            self.quiet_steady_until
+        } else {
+            let Some(until) = self.steady_skip_until() else {
+                return Ok(None);
+            };
+            self.quiet_steady_until = until;
+            self.quiet_steady_valid = true;
+            until
+        };
+        let mut next_event_ms = i32::MAX;
+        if self.events_left > 0 {
+            for (i, &(_, ev_t)) in self.events.iter().enumerate() {
+                if !self.fired[i] && ev_t < next_event_ms {
+                    next_event_ms = ev_t;
+                }
+            }
+        }
+        let next_combo_change = self.combo.next_change_time(self.frame_time)?;
+        let gk = self.gk.as_ref();
+        let mut last_t = self.frame_time;
+        let mut j = start;
+        while j < end {
+            let t = play.frames[j].time_ms;
+            if !play.frames[j].judged.is_empty() {
+                break;
+            }
+            if t < last_t {
+                break;
+            }
+            if next_rank_frame <= j {
+                break;
+            }
+            if next_event_ms <= t {
+                break;
+            }
+            if t > next_combo_change {
+                break;
+            }
+            if i64::from(t) >= steady_until {
+                break;
+            }
+            if let Some(gk) = gk
+                && (!gk.fever.quiet_at(t) || !gk.ctrl.quiet_frame_at(t))
+            {
+                break;
+            }
+            last_t = t;
+            j += 1;
+        }
+        Ok((j > start).then_some(j))
+    }
+
+    /// Folds quiet frames `start..end` (proved by [`Self::quiet_run_end`]) into their end state: the same
+    /// Gekisou per-frame clears/updates, life sync and score cursor as playing every frame, with `frame_time` and
+    /// `frames_played` advanced to the run end.
+    fn skip_quiet_frames(&mut self, play: &LivePlay, start: usize, end: usize) -> Result<(), Error> {
+        let recording = self.score.quiet_recording_skip();
+        if recording {
+            for i in start..end {
+                let t = play.frames[i].time_ms;
+                self.score.skip_quiet_recording(t);
+                if self.gk.is_some() {
+                    self.score.bounds_probability_ready(t);
+                }
+            }
+        }
+        let t_last = play.frames[end - 1].time_ms;
+        self.program_has_started = true;
+        self.frame_time = t_last;
+        self.frame_events.clear();
+        self.judged.clear();
+        // `begin_frame_internal` moves a previous confirmation into `frame_rank_confirmation`, which the frame's
+        // skill phases consume and `finish_frame_results` discards; every condition skill sleeps on these frames.
+        self.prev_confirmed_rank = None;
+        if let Some(gk) = self.gk.as_mut() {
+            gk.fever.update(t_last, &mut gk.fever_updates);
+            debug_assert!(gk.fever_updates.is_empty(), "quiet frame with a fever transition");
+            let current = self.score.score;
+            {
+                let mut h = Handle { sc: &mut self.scorectl, score: &mut self.score };
+                let mut env = Env { random: &mut self.random, handle: &mut h };
+                gk.ctrl.before_update(0.0, t_last, &gk.fever_updates, current, &mut env)?;
+            }
+            debug_assert!(
+                gk.ctrl.state_updates.is_empty() && gk.ctrl.current_playing_index < 0,
+                "quiet frame changed a Gekisou range"
+            );
+            {
+                let mut h = Handle { sc: &mut self.scorectl, score: &mut self.score };
+                let mut env = Env { random: &mut self.random, handle: &mut h };
+                gk.ctrl.update(t_last, &[], &[], current, &mut env)?;
+            }
+            gk.prev_lots.clear();
+            gk.prev_lot_ms = 0;
+        }
+        self.frames_played += end - start;
+        for &si in &self.enabled_live {
+            self.live[si].trigger = TriggerResult::default();
+        }
+        self.life.sync_current_life(t_last)?;
+        if !recording {
+            if self.score.can_advance_quiet() {
+                self.score.advance_quiet(t_last);
+            } else {
+                let info = self.gk.as_ref().map(|g| &g.ctrl as &dyn GekisouComboInfo);
+                self.score.calculate(t_last, &self.combo, info)?;
+            }
+        }
+        self.frame_score = self.score.score;
+        Ok(())
+    }
+
+    /// Advances the probe play from `frames_played()` toward `limit`, skipping quiet runs in bulk and stopping
+    /// before `stop_frame` or right after a frame where an open position touched skills or events.
+    pub(super) fn advance_probe(
+        &mut self,
+        play: &LivePlay,
+        delta_times: &[f32],
+        limit: usize,
+        open: u32,
+        stop_frame: usize,
+    ) -> Result<ProbeAdvance, Error> {
+        let start = self.frames_played();
+        let mut i = start;
+        while i < limit {
+            if i >= stop_frame {
+                return Ok(ProbeAdvance::StoppedBefore(i));
+            }
+            let run_end = limit.min(stop_frame);
+            if let Some(j) = self.quiet_run_end(play, i, run_end)? {
+                self.skip_quiet_frames(play, i, j)?;
+                i = j;
+                continue;
+            }
+            let f = &play.frames[i];
+            self.frame_timed(f.time_ms, &f.judged, delta_times[i])?;
+            i += 1;
+            if (self.touched_events | self.touched_skills) & open != 0 {
+                return Ok(ProbeAdvance::Touched(i - 1));
+            }
+        }
+        if i >= stop_frame && i < limit {
+            return Ok(ProbeAdvance::StoppedBefore(i));
+        }
+        Ok(ProbeAdvance::Reached(i))
     }
 
     /// Plays one frame at music time `t` (delta time 0).
@@ -159,6 +398,7 @@ impl LiveModel {
                 "raw window runtime requires complete raw results, not a judgement stream".into(),
             ));
         }
+        self.quiet_steady_valid = false;
         self.begin_frame_internal(t, dt)?;
         // judgement conversion and the combo counter, note by note
         let mut results = std::mem::take(&mut self.scratch.results);
@@ -313,6 +553,22 @@ impl LiveModel {
         self.finish_frame_results(t, &results, raw)
     }
 
+    /// Brings the score cursor to `score_t`, advancing it without a frame walk when no command or fixed score is
+    /// pending, or running the native calculation otherwise.
+    fn settle_score(&mut self, score_t: i32) -> Result<(), Error> {
+        if self.score.is_clean_at(score_t) {
+            return Ok(());
+        }
+        if self.score.can_advance_quiet() {
+            self.score.advance_quiet(score_t);
+            Ok(())
+        } else {
+            let info = self.gk.as_ref().map(|g| &g.ctrl as &dyn GekisouComboInfo);
+            self.score.calculate(score_t, &self.combo, info)?;
+            Ok(())
+        }
+    }
+
     fn finish_frame_results(
         &mut self,
         t: i32,
@@ -324,8 +580,18 @@ impl LiveModel {
         if let Some(runtime) = self.raw_runtime.as_mut() {
             runtime.after_ft(results)?;
         }
+        // Native SimulatorStatus.FinishedAllNoteUpdate: totalNoteCount > 0 && doneCount >= totalNoteCount.
+        // Every Done transition in UpdaterBase fires _onNoteJudgement, so distinct judged note ids count Done notes.
+        for &(id, _, _) in &self.judged {
+            self.done_note_ids.insert(id);
+        }
+        let finished_all_note_update = !self.notes.is_empty() && self.done_note_ids.len() >= self.notes.len();
+        // FTLiveSimulator.GetComboEvaluationTimeMs: finishedAllNoteUpdate ? int.MaxValue : currentTimeMs.
+        let eval_t = if finished_all_note_update { i32::MAX } else { t };
+        // LiveExecutor.GetScoreCalculateTimeMs: finishedAllNoteUpdate ? max(t, CalculationEndTimeMs) : t.
+        let score_t = if finished_all_note_update { t.max(self.calculation_end_time_ms) } else { t };
         // The live combo controller consumes the simulator's frame delta, not the score combo directly.
-        let simulator_combo = self.combo.timing_combo(t)?;
+        let simulator_combo = self.combo.timing_combo(eval_t)?;
         let added_combo = simulator_combo.wrapping_sub(self.simulator_previous_combo).max(0);
         self.simulator_previous_combo = simulator_combo;
         if results.iter().any(|(_, judgement)| matches!(judgement, 1 | 2)) {
@@ -355,8 +621,7 @@ impl LiveModel {
         if let Some(runtime) = self.raw_runtime.as_mut() {
             runtime.frame_finish();
         }
-        let info = self.gk.as_ref().map(|g| &g.ctrl as &dyn GekisouComboInfo);
-        self.score.calculate(t, &self.combo, info)?;
+        self.settle_score(score_t)?;
         // skills
         #[cfg(feature = "search-diagnostics")]
         if let Some(mut probes) = self.rush_probes.take() {
@@ -391,16 +656,138 @@ impl LiveModel {
                     .sort_by_key(|&i| self.live[i].key.wrapping_mul(10).wrapping_add(self.live[i].index as i64));
             }
         }
-        for c in self.cond.iter_mut() {
-            c.updater.begin_frame();
+        let mask_path = self.cond.len() <= 64;
+        let mut asleep_mask = 0u64;
+        let mut recomputed = false;
+        if mask_path {
+            let events_nonempty = !self.frame_events.is_empty();
+            let gk_present = self.gk.is_some();
+            let mission_mask = if let Some(g) = self.gk.as_ref() {
+                let c = &g.ctrl;
+                let cur_mission = if c.current_playing_index >= 0 {
+                    Some(c.ranges[c.current_playing_index as usize].mission)
+                } else {
+                    None
+                };
+                self.gate_missions.iter().enumerate().fold(0u64, |m, (b, &mission)| {
+                    let open = cur_mission == Some(mission)
+                        || c.state_updates.iter().any(|&i| c.ranges[i].mission == mission);
+                    if open { m | (1u64 << b) } else { m }
+                })
+            } else {
+                0
+            };
+            if !self.cond_asleep_valid
+                || events_nonempty
+                || self.cond_asleep_events
+                || inp.is_live_finished != self.cond_asleep_finished
+                || gk_present != self.cond_asleep_gk
+                || mission_mask != self.cond_asleep_missions
+            {
+                let mut mask = 0u64;
+                let mut idle_mask = 0u64;
+                let mut exec_mask = 0u64;
+                let gk = self.gk.as_ref().map(|g| &g.ctrl);
+                for (ui, c) in self.cond.iter().enumerate() {
+                    let bit = 1u64 << ui;
+                    if c.updater.sleeps(&self.frame_events, inp.is_live_finished, gk) {
+                        mask |= bit;
+                    }
+                    if c.updater.has_idle_plan() {
+                        idle_mask |= bit;
+                    }
+                    if c.updater.is_executing() {
+                        exec_mask |= bit;
+                    }
+                }
+                self.cond_asleep_mask = mask;
+                self.cond_asleep_valid = true;
+                self.cond_asleep_events = events_nonempty;
+                self.cond_asleep_finished = inp.is_live_finished;
+                self.cond_asleep_gk = gk_present;
+                self.cond_asleep_missions = mission_mask;
+                self.cond_idle_mask = idle_mask;
+                self.cond_exec_mask = exec_mask;
+                recomputed = true;
+            }
+            asleep_mask = self.cond_asleep_mask;
+        } else {
+            for c in self.cond.iter_mut() {
+                c.updater.begin_frame();
+            }
         }
+        let mut quiet_mask = 0u64;
+        if mask_path
+            && self.frame_events.is_empty()
+            && !inp.is_live_finished
+            && self.gk.as_ref().is_none_or(|g| g.ctrl.state_updates.is_empty())
+        {
+            let now = i64::from(t);
+            let judged_empty = self.judged.is_empty();
+            if !self.cond_quiet_valid
+                || self.cond_quiet_dirty
+                || self.cond_quiet_judged != judged_empty
+                || now >= self.cond_quiet_until
+            {
+                let mut mask = 0u64;
+                let mut until = i64::MAX;
+                for (ui, c) in self.cond.iter().enumerate() {
+                    if let Some(guard) = c.updater.quiet_guard()
+                        && now < guard
+                        && (!c.updater.quiet_needs_no_judged() || judged_empty)
+                        && (!c.updater.quiet_touches()
+                            || self.touched_skills & position_bit(c.member as i32) != 0)
+                    {
+                        mask |= 1u64 << ui;
+                        until = until.min(guard);
+                    }
+                }
+                self.cond_quiet_mask = mask;
+                self.cond_quiet_until = until;
+                self.cond_quiet_valid = true;
+                self.cond_quiet_dirty = false;
+                self.cond_quiet_judged = judged_empty;
+            }
+            quiet_mask = self.cond_quiet_mask;
+        }
+        let all_bits = if mask_path {
+            if self.cond.len() == 64 { u64::MAX } else { (1u64 << self.cond.len()) - 1 }
+        } else {
+            0
+        };
+        let mut skip_mask = asleep_mask | quiet_mask;
+        let judged_empty = self.judged.is_empty();
+        let gk_present = self.gk.is_some();
+        let quiet_inputs = self.frame_events.is_empty()
+            && !inp.is_live_finished
+            && self.gk.as_ref().is_none_or(|g| g.ctrl.state_updates.is_empty());
+        if quiet_inputs && (!self.live_quiet_valid || self.live_quiet_dirty) {
+            let rows = &self.rows;
+            for i in 0..self.enabled_live.len() {
+                let si = self.enabled_live[i];
+                self.live[si].refresh_quiet(rows, gk_present);
+            }
+            self.live_quiet_valid = true;
+            self.live_quiet_dirty = false;
+        }
+        let mut live_processed = false;
         let (mut listed, mut updated, mut live_effects) = (
             std::mem::take(&mut self.scratch.listed),
             std::mem::take(&mut self.scratch.updated),
             std::mem::take(&mut self.scratch.live_effects),
         );
         let mut sleeping = FrameSleep::default();
+        let mut begun_mask = 0u64;
+        let all_skipped = mask_path
+            && self.phase_life.is_none()
+            && (skip_mask & all_bits) == all_bits
+            && (self.enabled_live.is_empty()
+                || (quiet_inputs
+                    && self.enabled_live.iter().all(|&si| self.live[si].quiet_at(i64::from(t), judged_empty))));
         for ph in PHASES {
+            if all_skipped {
+                break;
+            }
             listed.clear();
             if let Some(phase_life) = self.phase_life.as_mut() {
                 phase_life[(ph - 1) as usize] = self.life.peek_life_at_ms(t)?;
@@ -420,9 +807,17 @@ impl LiveModel {
                     }
                 }
             }
+            if mask_path && self.enabled_live.is_empty() && (skip_mask & all_bits) == all_bits {
+                continue;
+            }
             let mut snapshot_offset = 0usize;
             for &si in &self.enabled_live {
                 let effect_len = self.live[si].effects.len();
+                if quiet_inputs && self.live[si].quiet_at(i64::from(t), judged_empty) {
+                    snapshot_offset += effect_len;
+                    continue;
+                }
+                live_processed = true;
                 if self.live[si].parent_state == END_FRAME {
                     let s = &mut self.live[si];
                     s.parent_state = STAY;
@@ -500,29 +895,86 @@ impl LiveModel {
                 gk: gk_view,
                 prev_confirmed_rank: frame_rank_confirmation,
             };
-            for (ui, c) in self.cond.iter_mut().enumerate() {
-                if sleeping.skip(ph, ui, &c.updater, ctx.events, inp.is_live_finished, ctx.gk.map(|g| g.ctrl)) {
-                    continue;
+            if mask_path {
+                if ph == PHASES[0] && !recomputed {
+                    #[cfg(any(test, feature = "search-diagnostics"))]
+                    super::idle_plan::skipped_n((asleep_mask & self.cond_idle_mask).count_ones());
                 }
-                let draws = ctx.random.draws();
-                c.updater.update_into(ph, inp, &mut ctx, &mut updated)?;
-                if !updated.is_empty() || ctx.random.draws() != draws {
-                    self.touched_skills |= position_bit(c.member as i32);
+                let mut active_bits = (!skip_mask) & all_bits;
+                if active_bits != 0 {
+                    self.cond_quiet_dirty = true;
                 }
-                for &x in &updated {
-                    let updater = &c.updater.updaters[x];
-                    if updater.state.state != STAY
-                        && self.rows[c.updater.effect(updater.effect).row].applier.observes(updater.state.state)
-                    {
-                        listed.push(Listed::Cond { updater: ui, u: x });
+                while active_bits != 0 {
+                    let ui = active_bits.trailing_zeros() as usize;
+                    let bit = 1u64 << ui;
+                    active_bits &= active_bits - 1;
+                    let c = &mut self.cond[ui];
+                    if begun_mask & bit == 0 {
+                        c.updater.begin_frame();
+                        begun_mask |= bit;
+                    }
+                    let draws = ctx.random.draws();
+                    c.updater.update_into(ph, inp, &mut ctx, &mut updated)?;
+                    if !updated.is_empty() || ctx.random.draws() != draws {
+                        self.touched_skills |= position_bit(c.member as i32);
+                    }
+                    for &x in &updated {
+                        let updater = &c.updater.updaters[x];
+                        if updater.state.state != STAY
+                            && self.rows[c.updater.effect(updater.effect).row].applier.observes(updater.state.state)
+                        {
+                            listed.push(Listed::Cond { updater: ui, u: x });
+                        }
+                    }
+                    let now_exec = c.updater.is_executing();
+                    if c.updater.asleep() {
+                        #[cfg(any(test, feature = "search-diagnostics"))]
+                        {
+                            asleep_mask |= bit;
+                        }
+                        skip_mask |= bit;
+                    }
+                    if now_exec != (self.cond_exec_mask & bit != 0) {
+                        if now_exec {
+                            self.cond_exec_mask |= bit;
+                        } else {
+                            self.cond_exec_mask &= !bit;
+                        }
+                        self.cond_asleep_valid = false;
                     }
                 }
+            } else {
+                for (ui, c) in self.cond.iter_mut().enumerate() {
+                    if sleeping.skip(ph, ui, &c.updater, ctx.events, inp.is_live_finished, ctx.gk.map(|g| g.ctrl)) {
+                        continue;
+                    }
+                    let draws = ctx.random.draws();
+                    c.updater.update_into(ph, inp, &mut ctx, &mut updated)?;
+                    if !updated.is_empty() || ctx.random.draws() != draws {
+                        self.touched_skills |= position_bit(c.member as i32);
+                    }
+                    for &x in &updated {
+                        let updater = &c.updater.updaters[x];
+                        if updater.state.state != STAY
+                            && self.rows[c.updater.effect(updater.effect).row].applier.observes(updater.state.state)
+                        {
+                            listed.push(Listed::Cond { updater: ui, u: x });
+                        }
+                    }
+                }
+            }
+            if !listed.is_empty() {
+                self.cond_quiet_dirty = true;
+                self.live_quiet_dirty = true;
             }
             for &item in &listed {
                 self.apply(item)?;
             }
         }
         (self.scratch.listed, self.scratch.updated, self.scratch.live_effects) = (listed, updated, live_effects);
+        if live_processed {
+            self.live_quiet_dirty = true;
+        }
         // EndFrame: a newly freed instance is not available to this frame's triggers.
         for &si in &self.enabled_live {
             let s = &self.live[si];
@@ -563,10 +1015,7 @@ impl LiveModel {
                 self.score.bounds_potential_skills(self.music_length_ms, t);
             }
         }
-        if !self.score.is_clean_at(t) {
-            let info = self.gk.as_ref().map(|g| &g.ctrl as &dyn GekisouComboInfo);
-            self.score.calculate(t, &self.combo, info)?;
-        }
+        self.settle_score(score_t)?;
         self.frame_score = self.score.score;
         if self.gk.is_some() {
             self.gekisou_after(t, results)?;

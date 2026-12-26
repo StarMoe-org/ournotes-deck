@@ -3,8 +3,8 @@
 use super::*;
 
 impl LiveModel {
-    /// Builds a live without Gekisou: `deck` in skill order, the chart notes, the chart's skill events
-    /// `(performer index, time)` in chart order.
+    /// Builds a live without Gekisou: `deck` in skill order (`deck[position]` at skill-order position `position`),
+    /// the chart notes, the chart's skill events `(skill-order position, time)` in chart order.
     pub fn new(
         master: &Master,
         deck: &[Performer],
@@ -170,6 +170,8 @@ impl LiveModel {
                     parent_state: STAY,
                     trigger: TriggerResult::default(),
                     effects: effects.clone(),
+                    quiet_guard: None,
+                    quiet_needs_no_judged: false,
                 });
             }
             live_pools.push(LivePool { key, member: k, available });
@@ -212,6 +214,15 @@ impl LiveModel {
         }
         let has_negative_duration_adjust = rows.iter().any(|row| row.effect_type == 15000 && row.effect_value < 0);
 
+        let mut gate_missions: Vec<i64> = Vec::new();
+        for c in &cond {
+            if let Some(m) = c.updater.gate_mission()
+                && m != gekisou::M_ALL
+                && !gate_missions.contains(&m)
+            {
+                gate_missions.push(m);
+            }
+        }
         let mut scored_note_mask = 0u64;
         let mut scored_note_overflow = false;
         for &note_type in calc.note_factor_percent.keys() {
@@ -232,6 +243,8 @@ impl LiveModel {
             events_left: skill_events.len(),
             music_length_ms: params.music_length_ms,
             is_live_finished: false,
+            calculation_end_time_ms: score_length,
+            done_note_ids: FxHashSet::with_capacity_and_hasher(notes.len(), Default::default()),
             program_has_started: false,
             random: LiveRandom::new(0),
             life,
@@ -270,6 +283,24 @@ impl LiveModel {
             rank_timeline: std::sync::Arc::from([]),
             next_rank_confirmation: 0,
             scratch: FrameScratch::default(),
+            cond_asleep_mask: 0,
+            cond_asleep_valid: false,
+            cond_asleep_events: false,
+            cond_asleep_finished: false,
+            cond_asleep_gk: false,
+            cond_asleep_missions: 0,
+            cond_idle_mask: 0,
+            cond_exec_mask: 0,
+            cond_quiet_mask: 0,
+            cond_quiet_until: 0,
+            cond_quiet_valid: false,
+            cond_quiet_dirty: true,
+            cond_quiet_judged: false,
+            live_quiet_valid: false,
+            live_quiet_dirty: true,
+            quiet_steady_valid: false,
+            quiet_steady_until: 0,
+            gate_missions,
             touched_events: 0,
             touched_skills: 0,
         })

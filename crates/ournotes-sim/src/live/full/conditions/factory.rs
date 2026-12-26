@@ -6,6 +6,7 @@ pub(super) fn life_percent_threshold(value: i64, initial_life: i32) -> i32 {
     ceil_to_i32((value as f32 / 10f32) * initial_life as f32)
 }
 
+#[cold]
 pub(super) fn no_value() -> Error {
     Error::Master("skill condition without a value".into())
 }

@@ -125,6 +125,11 @@ pub(crate) struct RangeState {
     pub end_score: i32,
     pub last_combo_ms: i32,
     pub last_just_ms: i32,
+    /// `(time_ms, combo_before, combo_after)` of the history entries processed in the last update from
+    /// `_historyCountAtUpdateStart` onward (`ClearLastUpdateJudgements` / `AddLastUpdateJudgement`).
+    pub last_update_times: Vec<i32>,
+    pub last_update_combo_before: Vec<i32>,
+    pub last_update_combo_after: Vec<i32>,
     pub luck: LuckScore,
     sw_elapsed: f32,
     sw_stopped: bool,
@@ -173,9 +178,12 @@ pub(crate) struct Controller {
     handle_id: i32,
     needs_recalc: bool,
     full_recalc: bool,
+    last_update_dirty: bool,
     seq: i32,
     /// Per range: `(chart time, judgement, sequence)` of the judged target notes.
     history: Vec<Vec<(i32, i32, i32)>>,
+    /// Per range: `history` length captured at the start of this `update` (`_historyCountAtUpdateStart`).
+    history_count_at_update_start: Vec<usize>,
     /// Per range: the combo after each history entry.
     snapshot: Vec<Vec<i32>>,
     /// Bumped whenever a range's history or snapshot may change.
@@ -192,7 +200,10 @@ pub(crate) struct Controller {
     unlimited: Vec<(i32, i32)>,
     limited: Vec<(i32, i32, i32)>,
     limited_ids: FxHashSet<i32>,
+    /// Luck notes judged before `S_START` (`_pendingLuckNotesPerRange`).
     pending: Vec<Vec<(i32, i32, i32, i32)>>,
+    /// Target judgements `(chart time, judgement)` queued while `state <= S_STANDBY` (`_pendingJudgementPerRange`).
+    pending_judgements: Vec<Vec<(i32, i32)>>,
     lot_result: i64,
     /// This frame's lottery results.
     pub lot_results: Vec<i64>,
@@ -240,6 +251,9 @@ impl Controller {
                     end_score: 0,
                     last_combo_ms: -1,
                     last_just_ms: -1,
+                    last_update_times: Vec::new(),
+                    last_update_combo_before: Vec::new(),
+                    last_update_combo_after: Vec::new(),
                     luck,
                     sw_elapsed: 0f32,
                     sw_stopped: true,
@@ -265,8 +279,10 @@ impl Controller {
             handle_id: 0,
             needs_recalc: false,
             full_recalc: false,
+            last_update_dirty: false,
             seq: 0,
             history: vec![Vec::new(); n],
+            history_count_at_update_start: vec![0; n],
             snapshot: vec![Vec::new(); n],
             combo_versions: vec![0; n],
             resume: vec![Resume::default(); n],
@@ -279,6 +295,7 @@ impl Controller {
             limited: Vec::new(),
             limited_ids: FxHashSet::default(),
             pending: vec![Vec::new(); n],
+            pending_judgements: vec![Vec::new(); n],
             lot_result: INVALID,
             lot_results: Vec::new(),
             state_updates: Vec::new(),
@@ -311,6 +328,18 @@ impl Controller {
     pub(super) fn dp_factors_at(&self, t: i32) -> (i32, f32) {
         (floor_to_i32(factor_at(&self.storage.lot_cmds, t) * 100f32), factor_at(&self.storage.gauge_cmds, t))
     }
+
+    /// Whether `before_update(dt, t, &[], current, env)` at `t` leaves every range and state unchanged apart from
+    /// the per-frame fields it clears: no range is playing and no waiting range reaches its standby window.
+    pub(crate) fn quiet_frame_at(&self, t: i32) -> bool {
+        if !self.playing.is_empty() {
+            return false;
+        }
+        self.states
+            .iter()
+            .zip(&self.ranges)
+            .all(|(rs, r)| rs.state != S_WAIT || r.start_ms.wrapping_sub(t) >= STANDBY_MS)
+    }
 }
 /// The chart's fevers: each goes Wait -> Fever at its start and Fever -> End at its end (chart time), at most one step
 /// per frame.
@@ -339,6 +368,19 @@ impl FeverUpdater {
             self.state[i] = next;
             out.push((i, next));
         }
+    }
+
+    /// Whether [`Self::update`] at `t` changes no fever state.
+    pub(crate) fn quiet_at(&self, t: i32) -> bool {
+        self.fevers.iter().zip(&self.state).all(|(&(s, e), &st)| {
+            if st == FEVER_WAIT {
+                t < s
+            } else if st == FEVER_FEVER {
+                t < e
+            } else {
+                true
+            }
+        })
     }
 }
 

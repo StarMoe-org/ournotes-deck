@@ -78,10 +78,11 @@ mod nominal_expectation;
 pub use luck_score_bounds::{
     LuckExactNote, LuckExactOrders, LuckExactOrdersProfile, LuckExactProfile, LuckExactRange, LuckExactScore,
     LuckRangeScoreBounds, LuckScoreBounds, LuckScoreExpectation, LuckScoreSession, LuckScoreSummary, RealBounds,
-    lottery_free_orders, luck_exact_orders, luck_exact_orders_power_twin, luck_exact_orders_with_laws,
+    LotteryFreePlan, lottery_free_orders, luck_exact_orders, luck_exact_orders_power_twin, luck_exact_orders_with_laws,
     luck_exact_score, luck_exact_score_refined, luck_joint_score, luck_order_laws, luck_score_bounds,
     luck_score_bounds_with_ranking, luck_score_expectation, luck_score_expectation_with_curves,
     luck_score_summary_with_curves, luck_score_summary_with_ranking, prepare_lottery_free,
+    prepare_lottery_free_plan, prepare_lottery_free_plan_limited,
 };
 #[cfg(feature = "search-diagnostics")]
 pub use luck_score_bounds::{LuckScoreProfile, take_luck_score_profile};
@@ -109,6 +110,8 @@ pub use score_program::ScoreProgram;
 mod range_frames;
 mod scorecalc;
 pub use range_frames::RangeFrames;
+#[doc(hidden)]
+pub use scorecalc::cursor_exec_envelope;
 mod access;
 mod apply;
 mod apply_gekisou;
@@ -154,6 +157,9 @@ const SKILL_TYPE_GEKISOU: i64 = 4;
 const SKILL_TYPE_GEKISOU_SUPPORT: i64 = 5;
 /// Skill update phases, in order.
 const PHASES: [i64; 2] = [1, 2];
+/// Concurrent instances per condition-skill effect: native `SkillStatus` `_supportSkillEffectStateCreateCount` = 9 for
+/// `SkillType` Support(3), Gekisou(4), GekisouSupport(5) (ELF `0x213d460` second int). Shared with search envelopes.
+pub const CONDITION_POOL_SIZE: usize = 9;
 
 /// One performance position of the deck, in skill order.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -330,6 +336,11 @@ pub struct LiveModel {
     events_left: usize,
     music_length_ms: i32,
     is_live_finished: bool,
+    /// CalculationEndTimeMs of LiveScoreController (last timing note TimeMs + 1000): the score length passed
+    /// to IncrementalCalculator. On FinishedAllNoteUpdate native calculates score at max(t, calculation_end_time_ms).
+    calculation_end_time_ms: i32,
+    /// Chart notes that have reached Done (each Done transition invokes _onNoteJudgement -> a judgement entry).
+    done_note_ids: FxHashSet<i32>,
     random: LiveRandom,
     life: LifeController,
     /// Optional read-only life values after note damage, before each native skill phase's appliers.
@@ -372,6 +383,31 @@ pub struct LiveModel {
     rank_timeline: std::sync::Arc<[crate::replay::RankConfirmation]>,
     next_rank_confirmation: usize,
     scratch: FrameScratch,
+    /// Per-frame cache: bit `ui` set when `cond[ui]` sleeps through the whole frame (the phase-1
+    /// [`ConditionSkillUpdater::sleeps`] predicate). Valid when `cond_asleep_valid` and `cond.len() <= 64`.
+    cond_asleep_mask: u64,
+    cond_asleep_valid: bool,
+    cond_asleep_events: bool,
+    cond_asleep_finished: bool,
+    cond_asleep_gk: bool,
+    cond_asleep_missions: u64,
+    /// Bits of `cond` skills that carry an idle trigger plan (diagnostic sleep counts on cached frames).
+    cond_idle_mask: u64,
+    /// Bits of `cond` skills whose `executing` list is non-empty (invalidates the cache when it changes).
+    cond_exec_mask: u64,
+    /// Bits of `cond` skills whose quiet-frame guard covers `cond_quiet_until`; valid when `cond_quiet_valid`.
+    cond_quiet_mask: u64,
+    cond_quiet_until: i64,
+    cond_quiet_valid: bool,
+    cond_quiet_dirty: bool,
+    cond_quiet_judged: bool,
+    /// Cached quiet-frame guards of `live[si]` for `si` in `enabled_live`.
+    live_quiet_valid: bool,
+    live_quiet_dirty: bool,
+    quiet_steady_valid: bool,
+    quiet_steady_until: i64,
+    /// Distinct non-`M_ALL` mission gates of `cond` skills; bit order for `cond_asleep_missions`.
+    gate_missions: Vec<i64>,
     /// Positions (bit k: performer k) whose chart skill events have fired.
     touched_events: u32,
     /// Positions whose condition skills have started an effect or drawn a random value.
@@ -389,3 +425,12 @@ mod gaps_tests;
 
 #[cfg(test)]
 mod effect_state_tests;
+
+#[cfg(test)]
+mod finished_notes_tests;
+
+#[cfg(test)]
+mod gekisou_rule_tests;
+
+#[cfg(test)]
+mod rank_freeze_invariance_tests;

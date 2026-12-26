@@ -1047,9 +1047,7 @@ pub(super) fn record_exact_det(
         return Err(Error::Input("one delta time per frame".into()));
     }
     model.random.set_seed(play.base_seed);
-    for (frame, &delta) in play.frames.iter().zip(delta_times) {
-        model.frame_timed(frame.time_ms, &frame.judged, delta)?;
-    }
+    model.play_frames(play, delta_times, play.frames.len())?;
     if model.random.draws() != 0 {
         return Err(refuse("the supposedly deterministic recorder consumed random draws"));
     }

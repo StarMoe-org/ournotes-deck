@@ -735,24 +735,39 @@ impl Driver<'_, '_, '_> {
             .map(|(&(_, at), _)| at)
             .min();
         let mut acted = None;
-        for i in start..end {
-            let t = live.play.frames[i].time_ms;
-            if next_open_ms.is_some_and(|at| at <= t) {
+        let stop_frame = match next_open_ms {
+            Some(at) => (start..end).find(|&i| live.play.frames[i].time_ms >= at).unwrap_or(end),
+            None => end,
+        };
+        let mut i = start;
+        while i < end {
+            if next_open_ms.is_some_and(|at| at <= live.play.frames[i].time_ms) {
                 acted = Some((i, true));
                 break;
             }
-            probe.play_frames(&live.play, &live.delta_times, i + 1)?;
-            self.stats.frames += 1;
-            if (probe.touched_events | probe.touched_skills) & open != 0 {
-                acted = Some((i, false));
-                break;
-            }
-            if every != 0
-                && (i + 1 - start).is_multiple_of(every)
-                && i + 1 < end
-                && let Some(halt) = self.refine(&ids, &mut probe)?
-            {
-                return Ok(ControlFlow::Break(halt));
+            let limit = if every == 0 { end } else { end.min(i + every - (i - start) % every) };
+            match probe.advance_probe(&live.play, &live.delta_times, limit, open, stop_frame)? {
+                super::frames::ProbeAdvance::Touched(frame) => {
+                    self.stats.frames += (frame + 1 - i) as u64;
+                    acted = Some((frame, false));
+                    break;
+                }
+                super::frames::ProbeAdvance::StoppedBefore(frame) => {
+                    self.stats.frames += (frame - i) as u64;
+                    acted = Some((frame, true));
+                    break;
+                }
+                super::frames::ProbeAdvance::Reached(next) => {
+                    self.stats.frames += (next - i) as u64;
+                    i = next;
+                    if i < end
+                        && every != 0
+                        && (i - start).is_multiple_of(every)
+                        && let Some(halt) = self.refine(&ids, &mut probe)?
+                    {
+                        return Ok(ControlFlow::Break(halt));
+                    }
+                }
             }
         }
         let Some((frame, announced)) = acted else {
@@ -927,6 +942,10 @@ impl LiveModel {
             }
         }
         self.cond.sort_by_key(CondSkill::list_key);
+        self.cond_asleep_valid = false;
+        self.cond_quiet_valid = false;
+        self.live_quiet_valid = false;
+        self.quiet_steady_valid = false;
         Ok(())
     }
 }

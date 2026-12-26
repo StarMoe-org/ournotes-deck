@@ -79,6 +79,14 @@ pub(super) fn skipped() {
     SLEPT_FRAMES.with(|c| c.set(c.get() + 1));
 }
 
+/// A cached frame mask slept `n` idle-plan skills through without calling `sleeps` again.
+#[inline]
+pub(super) fn skipped_n(n: u32) {
+    if n > 0 {
+        SLEPT_FRAMES.with(|c| c.set(c.get() + u64::from(n)));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

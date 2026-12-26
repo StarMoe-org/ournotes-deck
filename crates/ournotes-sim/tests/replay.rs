@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 
 #[path = "replay/rank_analysis.rs"]
 mod rank_analysis;
+#[path = "replay/skill_order.rs"]
+mod skill_order;
 
 fn data() -> DeckData {
     data_with_tables(|_| {})

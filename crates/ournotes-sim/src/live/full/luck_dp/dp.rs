@@ -1367,7 +1367,7 @@ fn propagate_frames<M: Mass>(
                 for &action in actions {
                     dp.action(action, frame.target as usize)?;
                 }
-                if t.miss_rows {
+                if t.miss_rows && frame.current_luck_active {
                     dp.map(StepKey::MissUsed, |mut state| {
                         state.miss_used |= state.previous_miss;
                         Ok(state)

@@ -40,18 +40,34 @@ fn ordinary_modes_use_base_music_without_event_parameters() {
 }
 
 #[test]
-fn challenge_changes_power_and_skill_music_type_but_not_missions() {
+fn challenge_overrides_power_music_type_but_not_skill_music_type_or_missions() {
     let m = master();
-    for (id, ty) in [(20, 4), (21, 2)] {
+    for (id, power_ty, skill_ty) in [(20, 4, 2), (21, 2, 2)] {
         let s = Scenario::Challenge(id).resolve(&m).unwrap();
         assert_eq!(s.live_music_id, 10);
         assert_eq!(s.power_music.id, 10);
-        assert_eq!(s.power_music.music_type, ty);
-        assert_eq!(s.skill_target_music_type, ty);
+        assert_eq!(s.power_music.music_type, power_ty);
+        assert_eq!(s.skill_target_music_type, skill_ty);
         assert_eq!(s.power_music.best_music_tag_ids.as_deref(), Some(&[7, 9][..]));
         assert_eq!(s.gekisou_missions, [1, 2, 3]);
         assert!(s.calc_event_parameter);
     }
+}
+
+#[test]
+fn skill_target_music_type_keeps_base_except_for_arena_live() {
+    let m = master();
+    for (sc, want_power) in [(Scenario::Challenge(20), 4), (Scenario::Try(40), 99)] {
+        let s = sc.resolve(&m).unwrap();
+        assert_eq!(s.power_music.music_type, want_power);
+        assert_eq!(s.skill_target_music_type, 2, "in-live MusicType uses base MasterLiveMusic, not ParamMusicType");
+    }
+    assert_eq!(Scenario::Challenge(21).resolve(&m).unwrap().skill_target_music_type, 2);
+    assert_eq!(Scenario::Try(41).resolve(&m).unwrap().skill_target_music_type, 2);
+    assert_eq!(
+        Scenario::Arena { live_music_id: 10, regulation_id: 31 }.resolve(&m).unwrap().skill_target_music_type,
+        99
+    );
 }
 
 #[test]
@@ -75,12 +91,12 @@ fn arena_overrides_missions_and_music_type_from_regulation() {
 }
 
 #[test]
-fn try_overrides_music_type_and_enables_event_parameter() {
+fn try_overrides_power_music_type_and_keeps_skill_target_music_type() {
     let m = master();
     let s = Scenario::Try(40).resolve(&m).unwrap();
     assert_eq!(s.live_music_id, 10);
     assert_eq!(s.power_music.music_type, 99);
-    assert_eq!(s.skill_target_music_type, 99);
+    assert_eq!(s.skill_target_music_type, 2);
     assert_eq!(s.gekisou_missions, [1, 2, 3]);
     assert!(s.calc_event_parameter);
 

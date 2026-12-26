@@ -58,6 +58,19 @@ impl Controller {
         Ok(())
     }
 
+    fn pending_lot_work(&self) -> bool {
+        if self.luck_weighted {
+            return false;
+        }
+        self.playing.iter().any(|&idx| {
+            let rs = &self.states[idx];
+            self.ranges[idx].mission == M_LUCK
+                && rs.state == S_PLAYING
+                && rs.luck.lot_count != 0
+                && self.lot_result == INVALID
+        })
+    }
+
     fn pending_lots(&mut self, t: i32, env: &mut Env) -> Result<(), Error> {
         if self.luck_weighted {
             return Ok(());
@@ -82,10 +95,14 @@ impl Controller {
         if j == J_PASS || j == J_WAIT {
             return Ok(());
         }
-        self.history[idx].push((tn, j, self.seq));
-        self.combo_versions[idx] = self.combo_versions[idx].wrapping_add(1);
-        self.seq = self.seq.wrapping_add(1);
-        self.needs_recalc = true;
+        if self.states[idx].state >= S_START {
+            self.history[idx].push((tn, j, self.seq));
+            self.combo_versions[idx] = self.combo_versions[idx].wrapping_add(1);
+            self.seq = self.seq.wrapping_add(1);
+            self.needs_recalc = true;
+        } else {
+            self.pending_judgements[idx].push((tn, j));
+        }
         if (j.wrapping_sub(3) as u32) < 4 {
             self.states[idx].last_combo_ms = tn;
         }
@@ -112,6 +129,44 @@ impl Controller {
         current_score: i32,
         env: &mut Env,
     ) -> Result<(), Error> {
+        if judged.is_empty()
+            && fever_updates.is_empty()
+            && !self.needs_recalc
+            && self.pending_judgements.iter().all(Vec::is_empty)
+            && self.pending.iter().all(Vec::is_empty)
+            && !self.pending_lot_work()
+        {
+            if self.last_update_dirty {
+                for rs in &mut self.states {
+                    rs.last_update_times.clear();
+                    rs.last_update_combo_before.clear();
+                    rs.last_update_combo_after.clear();
+                }
+                self.last_update_dirty = false;
+            }
+            return Ok(());
+        }
+        // Native Update captures history.Count into _historyCountAtUpdateStart and clears last-update lists before
+        // ConsumePendingJudgements (0x59b0410 -> 0x59b0428), so consumed pending entries count in this update.
+        self.last_update_dirty = false;
+        for idx in 0..self.states.len() {
+            self.history_count_at_update_start[idx] = self.history[idx].len();
+            let rs = &mut self.states[idx];
+            rs.last_update_times.clear();
+            rs.last_update_combo_before.clear();
+            rs.last_update_combo_after.clear();
+        }
+        for idx in 0..self.states.len() {
+            if self.states[idx].state >= S_START && !self.pending_judgements[idx].is_empty() {
+                let pending = std::mem::take(&mut self.pending_judgements[idx]);
+                for (tn, j) in pending {
+                    self.history[idx].push((tn, j, self.seq));
+                    self.seq = self.seq.wrapping_add(1);
+                    self.combo_versions[idx] = self.combo_versions[idx].wrapping_add(1);
+                }
+                self.needs_recalc = true;
+            }
+        }
         for idx in 0..self.states.len() {
             if self.states[idx].state > S_STANDBY && !self.pending[idx].is_empty() {
                 let pending = std::mem::take(&mut self.pending[idx]);

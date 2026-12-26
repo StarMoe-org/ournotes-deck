@@ -728,3 +728,206 @@ fn orders_are_permutations_of_five_performers() {
     assert!(matches!(run(deck, [0, 1, 2, 3, 5]), Err(Error::Input(_))));
     assert!(matches!(run(&deck[..4], [0, 1, 2, 3, 4]), Err(Error::Input(_))));
 }
+
+#[test]
+fn lottery_free_orders_exact_for_spliced_missing_subsets_with_factor_rewinds() {
+    // spliced_scores passes arbitrary `missing` subsets of orders to lottery_free_orders and merges the returned
+    // scores with native final_score values from partial program caches. Every spliced score must therefore equal
+    // the native per-order score on its own, for any subset and regardless of what other orders were requested.
+    let all = permutations();
+    let subset_sizes = [1usize, 2, 3, 7, 13, 29, 53, 119];
+    let mut ok_cases = 0usize;
+    for (step_ms, salt) in [(20i32, 0i32), (10, 7), (20, 19), (10, 31)] {
+        let mut f = formation(&[], &[], &[]);
+        f.5.missions = vec![1, 1, 1];
+        let music_length_ms = f.4.music_length_ms;
+        // Skill triggers at non-frame-aligned times, second wave near song end so expiries land after the last note.
+        f.3 = (0..5i32)
+            .flat_map(|p| [(p, 123 + salt + 13 * p), (p, 2917 + salt + 53 * p)])
+            .filter(|&(_, t)| t < music_length_ms)
+            .collect();
+        // Thinner, irregular notes so many play ticks carry skill factor filings without a note judgment.
+        let note_times: Vec<i32> = (140..=420).step_by(37).chain((2050..=2360).step_by(53)).map(|t| t + salt).collect();
+        f.4.converted_note_count = note_times.len() as i32;
+        f.2 = note_times
+            .iter()
+            .enumerate()
+            .map(|(index, &time_ms)| LiveNote {
+                note_id: index as i32 + 1,
+                note_operate_type: 1,
+                judgement_type: 1,
+                time_ms,
+            })
+            .collect();
+        f.6.frames = (0..=music_length_ms / step_ms)
+            .map(|i| {
+                let t = i * step_ms;
+                PlayFrame {
+                    time_ms: t,
+                    judged: f
+                        .2
+                        .iter()
+                        .filter(|note| note.time_ms > t - step_ms && note.time_ms <= t)
+                        .map(|note| JudgedNote { note_id: note.note_id, judgement: 5, judgement_time_ms: note.time_ms })
+                        .collect(),
+                }
+            })
+            .collect();
+        f.7 = vec![step_ms as f32 / 1000.0; f.6.frames.len()];
+        let (master, deck, notes, events, params, setup, play, delta) = &f;
+        let skills = std::sync::Arc::new(luck_skills(master).unwrap());
+        let full = lottery_free_orders(master, &skills, deck, notes, events, *params, setup, play, delta, None, &all);
+        let Ok(full_scores) = full else { continue };
+        ok_cases += 1;
+        let live = crate::live::full::OrderedLive {
+            performers: deck.clone(),
+            notes: notes.clone(),
+            events: events.clone(),
+            params: *params,
+            gekisou: Some(setup.clone()),
+            rank_confirmations: None,
+            play: play.clone(),
+            delta_times: delta.clone(),
+            lottery_free: Some(skills.clone()),
+        };
+        let native: Vec<i32> = all
+            .iter()
+            .map(|order| live.simulate(master, order, crate::live::random::LiveRandom::new(0)).unwrap().score())
+            .collect();
+        assert_eq!(full_scores, native, "full orders step={step_ms} salt={salt}");
+        assert!(native.iter().collect::<std::collections::BTreeSet<_>>().len() > 1, "orders must differ in score");
+
+        for (si, &size) in subset_sizes.iter().enumerate() {
+            let mut idx: Vec<usize> = (0..all.len()).map(|k| (k * 37 + 11 * si) % all.len()).collect();
+            idx.sort_unstable();
+            idx.dedup();
+            idx.truncate(size);
+            let sub_orders: Vec<[usize; 5]> = idx.iter().map(|&i| all[i]).collect();
+            let sub_scores = lottery_free_orders(
+                master,
+                &skills,
+                deck,
+                notes,
+                events,
+                *params,
+                setup,
+                play,
+                delta,
+                None,
+                &sub_orders,
+            )
+            .expect("a subset of spliceable orders must splice");
+            let expected: Vec<i32> = idx.iter().map(|&i| native[i]).collect();
+            assert_eq!(sub_scores, expected, "subset size {size} step={step_ms} salt={salt}");
+        }
+    }
+    assert!(ok_cases >= 2, "expected at least two scenarios to splice (got {ok_cases})");
+}
+
+#[test]
+fn lottery_free_orders_matches_native_single_and_missing_subsets() {
+    // Regression for det_fast common_dirty missing had_added: factor-only rewinds on non-advancing play ticks
+    // skipped their Query, merging multiple native FrameDiff undo/re-execute round-trips into one DetCalc pass.
+    // The binary32 non-associativity of (x + a) - a then shifts note_score_up by 1 ULP and changes integer note
+    // scores by 1 point. Pre-fix, order [3, 4, 0, 1, 2] spliced to 31101 while native play scores 31100; any mix
+    // of spliced scores with cached native scores in spliced_scores then depends on visit history.
+    let all = permutations();
+    let step_ms = 10i32;
+    let salt = 3i32;
+    let mut f = formation(&[], &[], &[]);
+    f.5.missions = vec![1, 1, 1];
+    let music_length_ms = f.4.music_length_ms;
+    let mut evs: Vec<(i32, i32)> = (0..5i32)
+        .flat_map(|position| [(position, 123 + salt + 17 * position), (position, 2057 + salt + 31 * position)])
+        .collect();
+    let extra: Vec<(i32, i32)> = (0..5i32)
+        .flat_map(|p| [(p, 119 + salt + 11 * p), (p, 1213 + salt + 29 * p), (p, 2911 + salt + 37 * p)])
+        .filter(|&(_, t)| t < music_length_ms - 30)
+        .collect();
+    evs.extend(extra);
+    evs.sort_by_key(|&(p, t)| (t, p));
+    f.3 = evs;
+    let note_times: Vec<i32> = (110..=480).step_by(23).chain((1980..=2420).step_by(29)).map(|t| t + salt).collect();
+    f.4.converted_note_count = note_times.len() as i32;
+    f.2 = note_times
+        .iter()
+        .enumerate()
+        .map(|(index, &time_ms)| LiveNote {
+            note_id: index as i32 + 1,
+            note_operate_type: 1,
+            judgement_type: 1,
+            time_ms,
+        })
+        .collect();
+    f.6.frames = (0..=music_length_ms / step_ms)
+        .map(|i| {
+            let t = i * step_ms;
+            PlayFrame {
+                time_ms: t,
+                judged: f
+                    .2
+                    .iter()
+                    .filter(|note| note.time_ms > t - step_ms && note.time_ms <= t)
+                    .map(|note| JudgedNote { note_id: note.note_id, judgement: 5, judgement_time_ms: note.time_ms })
+                    .collect(),
+            }
+        })
+        .collect();
+    f.7 = vec![step_ms as f32 / 1000.0; f.6.frames.len()];
+    let (master, deck, notes, events, params, setup, play, delta) = &f;
+    let skills = std::sync::Arc::new(luck_skills(master).unwrap());
+    let live = crate::live::full::OrderedLive {
+        performers: deck.clone(),
+        notes: notes.clone(),
+        events: events.clone(),
+        params: *params,
+        gekisou: Some(setup.clone()),
+        rank_confirmations: None,
+        play: play.clone(),
+        delta_times: delta.clone(),
+        lottery_free: Some(skills.clone()),
+    };
+
+    let target = [3usize, 4, 0, 1, 2];
+    let target_native = live.simulate(master, &target, crate::live::random::LiveRandom::new(0)).unwrap().score();
+
+    // Single-order request (spliced_scores with missing = [i] after other orders hit native partial caches).
+    let single =
+        lottery_free_orders(master, &skills, deck, notes, events, *params, setup, play, delta, None, &[target])
+            .expect("target order must splice");
+    assert_eq!(single, vec![target_native], "single-order splice must equal native");
+
+    // All 120 orders and several non-contiguous subsets mixing target with other indices.
+    let full = lottery_free_orders(master, &skills, deck, notes, events, *params, setup, play, delta, None, &all)
+        .expect("all orders must splice");
+    let native: Vec<i32> = all
+        .iter()
+        .map(|order| live.simulate(master, order, crate::live::random::LiveRandom::new(0)).unwrap().score())
+        .collect();
+    assert_eq!(full, native, "all orders must equal native");
+    for stride in [3usize, 7, 11, 17] {
+        for offset in [0usize, 5, 19] {
+            let sub: Vec<usize> = (0..all.len()).step_by(stride).map(|i| (i + offset) % all.len()).collect();
+            let mut subset: Vec<usize> = sub.into_iter().collect();
+            subset.sort_unstable();
+            subset.dedup();
+            let sub_orders: Vec<[usize; 5]> = subset.iter().map(|&i| all[i]).collect();
+            let sub_scores = lottery_free_orders(
+                master,
+                &skills,
+                deck,
+                notes,
+                events,
+                *params,
+                setup,
+                play,
+                delta,
+                None,
+                &sub_orders,
+            )
+            .expect("subset must splice");
+            let expected: Vec<i32> = subset.iter().map(|&i| native[i]).collect();
+            assert_eq!(sub_scores, expected, "subset stride={stride} offset={offset}");
+        }
+    }
+}

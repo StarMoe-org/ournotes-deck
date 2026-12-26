@@ -469,11 +469,12 @@ fn real_1_3_1_masterdata_loads_and_resolves_all_new_tables() {
     assert_eq!(master.try_missions.len(), 56);
     assert_eq!(master.events.len(), 8);
 
-    // Event 4 Challenge songs (rows 10..=13) use MUSIC_TYPE_ALL (99).
+    // Event 4 Challenge songs (rows 10..=13) override power music type with MUSIC_TYPE_ALL (99),
+    // while in-live skill target music type keeps base MasterLiveMusic (GetRegulatedMusic for liveMode != ArenaLive).
     for id in 10..=13 {
         let resolved = Scenario::Challenge(id).resolve(&master).unwrap();
         assert_eq!(resolved.power_music.music_type, MUSIC_TYPE_ALL);
-        assert_eq!(resolved.skill_target_music_type, MUSIC_TYPE_ALL);
+        assert_eq!(resolved.skill_target_music_type, master.live_music(resolved.live_music_id).unwrap().music_type);
         assert!(resolved.calc_event_parameter);
     }
 

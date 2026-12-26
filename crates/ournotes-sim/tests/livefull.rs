@@ -431,8 +431,10 @@ fn skill_life_limit_changes_the_overheal_cap() {
         let mut lm = effect_model(&[(3000, 200), (3001, 5000)], snap, 1100);
         lm.frame(0, &[]).unwrap();
         assert_eq!(lm.current_life(), 2400);
+        // The 1 s 3000 limit ends at t=1000: UpdateLifeMax sets _internalMaxLife = BaseMaxLife(1000) + 0 = 1000
+        // (0x59a2aa8-0x59a2ab0 -> LifeParameter +0x14), so replayed over-heal recovery caps at RealMaxLife 2*1000 = 2000.
         lm.frame(1008, &[]).unwrap();
-        assert_eq!(lm.current_life(), 2400);
+        assert_eq!(lm.current_life(), 2000);
     }
 }
 

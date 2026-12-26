@@ -140,6 +140,96 @@ pub fn lottery_free_orders(
     ranking: Option<&[crate::replay::RankConfirmation]>,
     orders: &[[usize; MEMBERS]],
 ) -> Result<Vec<i32>, Error> {
+    let plan = prepare_lottery_free_plan(
+        master,
+        skills,
+        deck,
+        notes,
+        events,
+        params,
+        setup,
+        play,
+        delta_times,
+        ranking,
+        orders,
+    )?;
+    plan.scores(params.total_power)
+}
+
+/// Prepared rotations, common event stream and per-rotation member commands of a lottery-free live. The recordings
+/// are independent of band power (only note scores and derived rank bonuses read it), so a plan built for one
+/// performer skill profile can be replayed at any total power with [`Self::scores`].
+pub struct LotteryFreePlan {
+    order_count: usize,
+    blocks: Vec<BlockPlan>,
+}
+
+impl LotteryFreePlan {
+    /// Exact native score of every order of the plan at `total_power`.
+    pub fn scores(&self, total_power: i32) -> Result<Vec<i32>, Error> {
+        let mut scores = vec![0i32; self.order_count];
+        for block in &self.blocks {
+            let block_scores = replay_block(block, total_power)?;
+            for (&index, score) in block.indices.iter().zip(block_scores) {
+                scores[index] = score;
+            }
+        }
+        Ok(scores)
+    }
+}
+
+struct BlockPlan {
+    indices: Vec<usize>,
+    orders: Vec<[usize; MEMBERS]>,
+    open: Vec<usize>,
+    free: Vec<usize>,
+    k: usize,
+    by_rp: [[Vec<(usize, usize, crate::live::skill::FactorCommand)>; MEMBERS]; MEMBERS],
+    notes_meta: Vec<DetNoteMeta>,
+    det_events: DetStream,
+    plan: DetPlan,
+    frames: usize,
+    next_slot: usize,
+    calc_template: crate::live::score::LiveScoreCalculator,
+}
+
+/// Prepare a [`LotteryFreePlan`] for the same arguments as [`lottery_free_orders`].
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_lottery_free_plan(
+    master: &Master,
+    skills: &LuckSkills,
+    deck: &[Performer],
+    notes: &[LiveNote],
+    events: &[(i32, i32)],
+    params: LiveParams,
+    setup: &GekisouSetup,
+    play: &LivePlay,
+    delta_times: &[f32],
+    ranking: Option<&[crate::replay::RankConfirmation]>,
+    orders: &[[usize; MEMBERS]],
+) -> Result<LotteryFreePlan, Error> {
+    prepare_lottery_free_plan_limited(
+        master, skills, deck, notes, events, params, setup, play, delta_times, ranking, orders, MAX_PINNED,
+    )
+}
+
+/// [`prepare_lottery_free_plan`] with an explicit cap on judgement-converting performers held in place.
+/// Search passes 1 when it wants the cheaper single-converter plan to stay ahead of `OrderedLive` prefix sharing.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_lottery_free_plan_limited(
+    master: &Master,
+    skills: &LuckSkills,
+    deck: &[Performer],
+    notes: &[LiveNote],
+    events: &[(i32, i32)],
+    params: LiveParams,
+    setup: &GekisouSetup,
+    play: &LivePlay,
+    delta_times: &[f32],
+    ranking: Option<&[crate::replay::RankConfirmation]>,
+    orders: &[[usize; MEMBERS]],
+    max_pinned: usize,
+) -> Result<LotteryFreePlan, Error> {
     if deck.len() != MEMBERS {
         return Err(Error::Input("an order evaluation takes five performers".into()));
     }
@@ -154,22 +244,26 @@ pub fn lottery_free_orders(
         return Err(Error::Input("an order is a permutation of the five performers".into()));
     }
     let live = LotteryLive { master, skills, notes, events, params, setup, play, delta_times, ranking };
-    let pinned = converters(&live, deck);
-    if pinned.len() > 1 {
-        return Err(refuse("a performer converts a judgement of the play"));
-    }
-    lottery_free_fast(&live, deck, orders, &pinned)
+    lottery_free_plan(&live, deck, orders, max_pinned)
 }
 
 /// Fast deterministic replay for lottery-free lives: bypasses `order_shape` x 120, `BoundsEvent` cloning, and
 /// `ExactReplay` interval tracking, replaying each order's factor commands with exact native `f32`/`i32` arithmetic
 /// matching `IncrementalCalculator` line for line.
-fn lottery_free_fast(
+fn lottery_free_plan(
     live: &LotteryLive,
     deck: &[Performer],
     orders: &[[usize; MEMBERS]],
-    pinned: &[usize],
-) -> Result<Vec<i32>, Error> {
+    max_pinned: usize,
+) -> Result<LotteryFreePlan, Error> {
+    let pinned = converters(live, deck);
+    if pinned.len() > max_pinned {
+        return Err(if max_pinned <= 1 {
+            refuse("a performer converts a judgement of the play")
+        } else {
+            refuse("more performers convert judgements than the rotations hold in place")
+        });
+    }
     if pinned.len() > MAX_PINNED {
         return Err(refuse("more performers convert judgements than the rotations hold in place"));
     }
@@ -184,28 +278,152 @@ fn lottery_free_fast(
             None => blocks.push((at, vec![index])),
         }
     }
-    let mut scores = vec![0i32; orders.len()];
+    let mut out_blocks = Vec::with_capacity(blocks.len());
     let mut life = None;
     let mut base_model = live.model(deck)?;
     base_model.set_record_trace(false);
     let mut assign: Vec<usize> = (0..MEMBERS).collect();
     for (at, block) in &blocks {
         let block_orders: Vec<_> = block.iter().map(|&index| orders[index]).collect();
-        let block_scores =
-            lottery_free_block(live, &mut base_model, &mut assign, pinned, at, &block_orders, &mut life)?;
-        for (&index, score) in block.iter().zip(block_scores) {
-            scores[index] = score;
-        }
+        let mut bp = prepare_block(live, &mut base_model, &mut assign, &pinned, at, &block_orders, &mut life)?;
+        bp.indices = block.clone();
+        out_blocks.push(bp);
     }
-    Ok(scores)
+    Ok(LotteryFreePlan { order_count: orders.len(), blocks: out_blocks })
 }
 
+fn replay_block(block: &BlockPlan, total_power: i32) -> Result<Vec<i32>, Error> {
+    let mut det_calc = block.calc_template.clone();
+    det_calc.state = crate::live::score::ScoreFactorState::new(total_power);
+    let mut det = DetCalc::new(&mut det_calc, block.frames, &block.notes_meta);
+    let mut slot_scores = vec![0i32; block.next_slot];
+    let mut out = Vec::with_capacity(block.orders.len());
+    let mut order_cmds: Vec<(usize, usize, usize, crate::live::skill::FactorCommand)> = Vec::new();
+    for order in &block.orders {
+        order_cmds.clear();
+        for (pos, &member) in order.iter().enumerate() {
+            let rot = match block.open.iter().position(|&other| other == pos) {
+                Some(i) => (block.free.iter().position(|&other| other == member).expect("a free performer") + block.k - i) % block.k,
+                None => 0,
+            };
+            for &(gap, frame, cmd) in &block.by_rp[rot][pos] {
+                order_cmds.push((gap, rot, frame, cmd));
+            }
+        }
+        // Preserve the exact filing order of `exact_orders.rs`: ascending gap, then rotation index, then intra-gap order.
+        order_cmds.sort_by_key(|&(gap, rot, _, _)| (gap, rot));
+        out.push(replay_det_order_planned(&mut det, &block.det_events, &block.plan, &order_cmds, &mut slot_scores)?);
+    }
+    Ok(out)
+}
+
+#[derive(Clone, Copy)]
 enum DetEvent {
     Note { frame: usize, idx: u32 },
     Combo { idx: u32, ordinary: f32, gekisou: f32 },
     Factor { frame: usize, cmd: crate::live::skill::FactorCommand },
     Query { to: i32, slot: Option<u8> },
     Rank { time_ms: i32, percent: i64, start: Option<u8>, end: u8 },
+}
+
+const DK_NOTE: u8 = 0;
+const DK_COMBO: u8 = 1;
+const DK_FACTOR: u8 = 2;
+const DK_QUERY: u8 = 3;
+const DK_RANK: u8 = 4;
+
+#[derive(Clone, Copy)]
+struct DetFactorArg {
+    frame: u32,
+    cmd: crate::live::skill::FactorCommand,
+}
+
+#[derive(Clone, Copy)]
+struct DetQueryArg {
+    to: i32,
+    slot: i16,
+}
+
+#[derive(Clone, Copy)]
+struct DetRankArg {
+    time_ms: i32,
+    percent: i64,
+    start: i16,
+    end: i16,
+}
+
+/// Columnar form of the common `det_events` sequence in `lottery_free_block`. Events keep their exact push order
+/// (one `gaps` and `kinds` entry per event; each kind's payload pushed to its own array and consumed in order via
+/// per-kind cursors during replay). The hot loop reads only contiguous 1-byte `kinds` and 4-byte `gaps` columns
+/// instead of striding over a 56-byte tagged union array, keeping per-order state traffic in L1/L2.
+struct DetStream {
+    gaps: Vec<u32>,
+    kinds: Vec<u8>,
+    note_args: Vec<u64>,
+    combo_args: Vec<(u32, f32, f32)>,
+    factor_args: Vec<DetFactorArg>,
+    query_args: Vec<DetQueryArg>,
+    rank_args: Vec<DetRankArg>,
+}
+
+impl DetStream {
+    fn with_capacity(cap: usize) -> Self {
+        Self {
+            gaps: Vec::with_capacity(cap),
+            kinds: Vec::with_capacity(cap),
+            note_args: Vec::new(),
+            combo_args: Vec::new(),
+            factor_args: Vec::new(),
+            query_args: Vec::new(),
+            rank_args: Vec::new(),
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.kinds.len()
+    }
+
+    fn push(&mut self, gap: usize, ev: DetEvent) -> Result<(), Error> {
+        let g = u32::try_from(gap).map_err(|_| refuse("too many common events"))?;
+        self.gaps.push(g);
+        match ev {
+            DetEvent::Note { frame, idx } => {
+                self.kinds.push(DK_NOTE);
+                let f = u32::try_from(frame).map_err(|_| refuse("note frame exceeds u32"))?;
+                self.note_args.push(u64::from(f) | (u64::from(idx) << 32));
+            }
+            DetEvent::Combo { idx, ordinary, gekisou } => {
+                self.kinds.push(DK_COMBO);
+                self.combo_args.push((idx, ordinary, gekisou));
+            }
+            DetEvent::Factor { frame, cmd } => {
+                self.kinds.push(DK_FACTOR);
+                let f = u32::try_from(frame).map_err(|_| refuse("factor frame exceeds u32"))?;
+                self.factor_args.push(DetFactorArg { frame: f, cmd });
+            }
+            DetEvent::Query { to, slot } => {
+                self.kinds.push(DK_QUERY);
+                let s = slot.map_or(-1i16, i16::from);
+                self.query_args.push(DetQueryArg { to, slot: s });
+            }
+            DetEvent::Rank { time_ms, percent, start, end } => {
+                self.kinds.push(DK_RANK);
+                let st = start.map_or(-1i16, i16::from);
+                self.rank_args.push(DetRankArg { time_ms, percent, start: st, end: i16::from(end) });
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn from_pairs(pairs: &[(usize, DetEvent)]) -> Result<Self, Error> {
+        let mut s = Self::with_capacity(pairs.len());
+        for &(g, ev) in pairs {
+            s.push(g, ev)?;
+        }
+        Ok(s)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -275,6 +493,7 @@ struct DetCalc<'a> {
     frame_factors: Vec<Vec<crate::live::skill::FactorCommand>>,
     diffs: Vec<DetDiff>,
     dirty_frames: Vec<usize>,
+    dirty_bits: Vec<u64>,
     order_f: Vec<usize>,
     order_n: Vec<usize>,
     fixed: Vec<(i32, i32)>,
@@ -290,7 +509,7 @@ impl<'a> DetCalc<'a> {
         frame_notes.resize_with(frames, Vec::new);
         let mut frame_factors = Vec::with_capacity(frames);
         frame_factors.resize_with(frames, Vec::new);
-        let base_state = calc.state.clone();
+        let base_state = calc.state;
         Self {
             calc,
             base_state,
@@ -300,6 +519,7 @@ impl<'a> DetCalc<'a> {
             frame_factors,
             diffs: vec![DetDiff::default(); frames],
             dirty_frames: Vec::new(),
+            dirty_bits: vec![0u64; frames.div_ceil(64)],
             order_f: Vec::new(),
             order_n: Vec::new(),
             fixed: Vec::new(),
@@ -317,10 +537,11 @@ impl<'a> DetCalc<'a> {
             self.diffs[f] = DetDiff::default();
         }
         self.dirty_frames.clear();
+        self.dirty_bits.fill(0);
         self.combo.fill((1.0, 1.0));
         self.fixed.clear();
         self.pending_fixed = None;
-        self.calc.state = self.base_state.clone();
+        self.calc.state = self.base_state;
         self.prev = -1;
         self.added = -1;
         self.score = 0;
@@ -331,6 +552,7 @@ impl<'a> DetCalc<'a> {
         if self.frame_notes[f].is_empty() && self.frame_factors[f].is_empty() {
             self.dirty_frames.push(f);
         }
+        self.dirty_bits[f >> 6] |= 1u64 << (f & 63);
     }
 
     #[inline]
@@ -432,6 +654,9 @@ impl<'a> DetCalc<'a> {
 
     #[inline]
     fn calculate(&mut self, to: i32) -> Result<i32, Error> {
+        if self.added < 0 && to == self.prev && self.pending_fixed.is_none() {
+            return Ok(self.score);
+        }
         let u = if self.added < 0 { to } else { to.min(self.added - 1) };
         let start = if u < self.prev {
             for f in (u + 1..=self.prev).rev() {
@@ -441,13 +666,33 @@ impl<'a> DetCalc<'a> {
         } else {
             self.prev + 1
         };
-        for f in start..=to {
-            self.execute(f as usize);
+        let frames = self.dirty_bits.len() * 64;
+        if start <= to {
+            let mut f = start.max(0) as usize;
+            let end = (to as usize).min(frames.saturating_sub(1));
+            while f <= end {
+                let wi = f >> 6;
+                let mut word = self.dirty_bits[wi] & (!0u64 << (f & 63));
+                while word != 0 {
+                    let bit = word.trailing_zeros() as usize;
+                    let ff = (wi << 6) + bit;
+                    if ff > end {
+                        break;
+                    }
+                    self.execute(ff);
+                    word &= word - 1;
+                }
+                f = (wi + 1) << 6;
+            }
         }
         if let Some((ft, fs)) = self.pending_fixed.take() {
             let ff = crate::live::score::get_frame(ft);
             if self.fixed_at(ff).is_some() {
                 return Err(Error::Game("two fixed scores in one frame".into()));
+            }
+            if ff >= 0 && (ff as usize) < self.dirty_bits.len() * 64 {
+                let uf = ff as usize;
+                self.dirty_bits[uf >> 6] |= 1u64 << (uf & 63);
             }
             self.fixed.push((ff, fs));
             self.score = self.score.wrapping_add(fs);
@@ -458,15 +703,354 @@ impl<'a> DetCalc<'a> {
     }
 }
 
-fn lottery_free_block(
+#[inline]
+fn flush_deferred_calc(det: &mut DetCalc<'_>, deferred_to: &mut Option<i32>) -> Result<(), Error> {
+    if let Some(t0) = deferred_to.take() {
+        det.calculate(t0)?;
+    }
+    Ok(())
+}
+
+/// Replays one target order's interleaved member `order_cmds` (pre-sorted by `(gap, rot)` with stable order)
+/// and common `det_events` on `det`, writing rank snapshot scores into `slot_scores` and returning `det.score`.
+///
+/// When `MERGE` is true, consecutive deferred `calculate(t0)` -> `calculate(to)` pairs with no
+/// intervening state mutation or observation, `added < 0`, `pending_fixed.is_none()`, `t0 >= prev` and `to >= t0`
+/// are collapsed to one `calculate(to)`: both forms execute `execute(f)` for exactly `f` in `(prev+1)..=to` in
+/// ascending order on the same initial state, touch neither `pending_fixed` nor `added`, and leave `prev = to`,
+/// `added = -1`. Every observation or mutation flushes `deferred_to` first. The unit test cross-checks both modes
+/// bit-for-bit over random schedules; production passes constant `true` so the flag optimizes out.
+#[cfg(test)]
+fn replay_det_order<const MERGE: bool>(
+    det: &mut DetCalc<'_>,
+    stream: &DetStream,
+    order_cmds: &[(usize, usize, usize, crate::live::skill::FactorCommand)],
+    slot_scores: &mut [i32],
+) -> Result<i32, Error> {
+    det.reset();
+    let mut ci = 0usize;
+    let (mut cn, mut cc, mut cf, mut cq, mut cr) = (0usize, 0usize, 0usize, 0usize, 0usize);
+    let mut deferred_to: Option<i32> = None;
+    for i in 0..stream.kinds.len() {
+        let gap = stream.gaps[i] as usize;
+        if ci < order_cmds.len() && order_cmds[ci].0 <= gap {
+            flush_deferred_calc(det, &mut deferred_to)?;
+            while ci < order_cmds.len() && order_cmds[ci].0 <= gap {
+                let (_, _, frame, cmd) = order_cmds[ci];
+                det.add_factor(frame, cmd);
+                ci += 1;
+            }
+        }
+        match stream.kinds[i] {
+            DK_NOTE => {
+                flush_deferred_calc(det, &mut deferred_to)?;
+                let a = stream.note_args[cn];
+                cn += 1;
+                det.add_note((a as u32) as usize, (a >> 32) as u32);
+            }
+            DK_COMBO => {
+                flush_deferred_calc(det, &mut deferred_to)?;
+                let (idx, ordinary, gekisou) = stream.combo_args[cc];
+                cc += 1;
+                det.combo[idx as usize] = (ordinary, gekisou);
+            }
+            DK_FACTOR => {
+                flush_deferred_calc(det, &mut deferred_to)?;
+                let fa = stream.factor_args[cf];
+                cf += 1;
+                det.add_factor(fa.frame as usize, fa.cmd);
+            }
+            DK_QUERY => {
+                let qa = stream.query_args[cq];
+                cq += 1;
+                let to = qa.to;
+                let slot = if qa.slot < 0 { None } else { Some(qa.slot as u8) };
+                if !MERGE {
+                    // Reference oracle: literal e8ea250 behavior, immediate calculate on every Query.
+                    let s = det.calculate(to)?;
+                    if let Some(slot) = slot {
+                        slot_scores[slot as usize] = s;
+                    }
+                    continue;
+                }
+                if slot.is_none()
+                    && let Some(t0) = deferred_to
+                    && det.added < 0
+                    && det.pending_fixed.is_none()
+                    && t0 >= det.prev
+                    && to >= t0
+                {
+                    deferred_to = Some(to);
+                    continue;
+                }
+                flush_deferred_calc(det, &mut deferred_to)?;
+                if let Some(slot) = slot {
+                    let s = det.calculate(to)?;
+                    slot_scores[slot as usize] = s;
+                } else {
+                    deferred_to = Some(to);
+                }
+            }
+            DK_RANK => {
+                flush_deferred_calc(det, &mut deferred_to)?;
+                let r = stream.rank_args[cr];
+                cr += 1;
+                let s0 = if r.start < 0 { 0 } else { slot_scores[r.start as usize] };
+                let s1 = slot_scores[r.end as usize];
+                let bonus = ((i128::from(s1.wrapping_sub(s0)) * i128::from(r.percent)) / 100) as i32;
+                det.pending_fixed = Some((r.time_ms, bonus));
+            }
+            _ => unreachable!("DetStream kind is one of DK_NOTE..=DK_RANK"),
+        }
+    }
+    while ci < order_cmds.len() {
+        flush_deferred_calc(det, &mut deferred_to)?;
+        let (_, _, frame, cmd) = order_cmds[ci];
+        det.add_factor(frame, cmd);
+        ci += 1;
+    }
+    flush_deferred_calc(det, &mut deferred_to)?;
+    Ok(det.score)
+}
+
+#[derive(Clone, Copy)]
+enum SkelItem {
+    Event { gap: u32, kind: u8, idx: u32 },
+    Run { start: u32, end: u32, complex: bool },
+}
+
+/// Compressed replay plan over a [`DetStream`]: non-query events stay individual, while maximal runs of `Query`
+/// events are represented once (a run is `complex` when it has a rank slot or a decreasing `to`).
+struct DetPlan {
+    items: Vec<SkelItem>,
+    query_gaps: Vec<u32>,
+}
+
+impl DetPlan {
+    fn new(stream: &DetStream) -> Self {
+        let mut items = Vec::new();
+        let mut query_gaps = Vec::with_capacity(stream.query_args.len());
+        let (mut cn, mut cc, mut cf, mut cq, mut cr) = (0u32, 0u32, 0u32, 0u32, 0u32);
+        let mut run_start: Option<u32> = None;
+        let mut run_complex = false;
+        let mut last_to = 0i32;
+        for i in 0..stream.kinds.len() {
+            let gap = stream.gaps[i];
+            let kind = stream.kinds[i];
+            if kind == DK_QUERY {
+                let qa = stream.query_args[cq as usize];
+                query_gaps.push(gap);
+                if run_start.is_none() {
+                    run_start = Some(cq);
+                    run_complex = qa.slot >= 0;
+                } else if qa.slot >= 0 || qa.to < last_to {
+                    run_complex = true;
+                }
+                last_to = qa.to;
+                cq += 1;
+                continue;
+            }
+            if let Some(start) = run_start.take() {
+                items.push(SkelItem::Run { start, end: cq, complex: run_complex });
+            }
+            let idx = match kind {
+                DK_NOTE => {
+                    let v = cn;
+                    cn += 1;
+                    v
+                }
+                DK_COMBO => {
+                    let v = cc;
+                    cc += 1;
+                    v
+                }
+                DK_FACTOR => {
+                    let v = cf;
+                    cf += 1;
+                    v
+                }
+                DK_RANK => {
+                    let v = cr;
+                    cr += 1;
+                    v
+                }
+                _ => unreachable!("DetStream kind is one of DK_NOTE..=DK_RANK"),
+            };
+            items.push(SkelItem::Event { gap, kind, idx });
+        }
+        if let Some(start) = run_start.take() {
+            items.push(SkelItem::Run { start, end: cq, complex: run_complex });
+        }
+        Self { items, query_gaps }
+    }
+}
+
+#[inline]
+fn replay_query_merged(
+    det: &mut DetCalc<'_>,
+    qa: DetQueryArg,
+    deferred_to: &mut Option<i32>,
+    slot_scores: &mut [i32],
+) -> Result<(), Error> {
+    let to = qa.to;
+    let slot = if qa.slot < 0 { None } else { Some(qa.slot as u8) };
+    if slot.is_none()
+        && let Some(t0) = *deferred_to
+        && det.added < 0
+        && det.pending_fixed.is_none()
+        && t0 >= det.prev
+        && to >= t0
+    {
+        *deferred_to = Some(to);
+        return Ok(());
+    }
+    flush_deferred_calc(det, deferred_to)?;
+    if let Some(slot) = slot {
+        let s = det.calculate(to)?;
+        slot_scores[slot as usize] = s;
+    } else {
+        *deferred_to = Some(to);
+    }
+    Ok(())
+}
+
+/// Replays one order over a precomputed [`DetPlan`]; equivalent to [`replay_det_order::<true>`] but skips over runs
+/// of clean `Query` events in O(1) instead of visiting every query.
+fn replay_det_order_planned(
+    det: &mut DetCalc<'_>,
+    stream: &DetStream,
+    plan: &DetPlan,
+    order_cmds: &[(usize, usize, usize, crate::live::skill::FactorCommand)],
+    slot_scores: &mut [i32],
+) -> Result<i32, Error> {
+    det.reset();
+    let mut ci = 0usize;
+    let mut deferred_to: Option<i32> = None;
+    for item in &plan.items {
+        match *item {
+            SkelItem::Event { gap, kind, idx } => {
+                let gap = gap as usize;
+                if ci < order_cmds.len() && order_cmds[ci].0 <= gap {
+                    flush_deferred_calc(det, &mut deferred_to)?;
+                    while ci < order_cmds.len() && order_cmds[ci].0 <= gap {
+                        let (_, _, frame, cmd) = order_cmds[ci];
+                        det.add_factor(frame, cmd);
+                        ci += 1;
+                    }
+                }
+                flush_deferred_calc(det, &mut deferred_to)?;
+                match kind {
+                    DK_NOTE => {
+                        let a = stream.note_args[idx as usize];
+                        det.add_note((a as u32) as usize, (a >> 32) as u32);
+                    }
+                    DK_COMBO => {
+                        let (i, ordinary, gekisou) = stream.combo_args[idx as usize];
+                        det.combo[i as usize] = (ordinary, gekisou);
+                    }
+                    DK_FACTOR => {
+                        let fa = stream.factor_args[idx as usize];
+                        det.add_factor(fa.frame as usize, fa.cmd);
+                    }
+                    DK_RANK => {
+                        let r = stream.rank_args[idx as usize];
+                        let s0 = if r.start < 0 { 0 } else { slot_scores[r.start as usize] };
+                        let s1 = slot_scores[r.end as usize];
+                        let bonus = ((i128::from(s1.wrapping_sub(s0)) * i128::from(r.percent)) / 100) as i32;
+                        det.pending_fixed = Some((r.time_ms, bonus));
+                    }
+                    _ => unreachable!("DetStream kind is one of DK_NOTE..=DK_RANK"),
+                }
+            }
+            SkelItem::Run { start, end, complex } => {
+                let end = end as usize;
+                let mut q = start as usize;
+                if complex {
+                    while q < end {
+                        let qg = plan.query_gaps[q] as usize;
+                        if ci < order_cmds.len() && order_cmds[ci].0 <= qg {
+                            flush_deferred_calc(det, &mut deferred_to)?;
+                            while ci < order_cmds.len() && order_cmds[ci].0 <= qg {
+                                let (_, _, frame, cmd) = order_cmds[ci];
+                                det.add_factor(frame, cmd);
+                                ci += 1;
+                            }
+                        }
+                        replay_query_merged(det, stream.query_args[q], &mut deferred_to, slot_scores)?;
+                        q += 1;
+                    }
+                    continue;
+                }
+                while q < end {
+                    let qg = plan.query_gaps[q] as usize;
+                    if ci < order_cmds.len() && order_cmds[ci].0 <= qg {
+                        flush_deferred_calc(det, &mut deferred_to)?;
+                        while ci < order_cmds.len() && order_cmds[ci].0 <= qg {
+                            let (_, _, frame, cmd) = order_cmds[ci];
+                            det.add_factor(frame, cmd);
+                            ci += 1;
+                        }
+                    }
+                    let p = if ci < order_cmds.len() {
+                        let c = order_cmds[ci].0 as u32;
+                        if c > plan.query_gaps[end - 1] {
+                            end
+                        } else {
+                            let (mut lo, mut hi) = (q, end);
+                            while lo < hi {
+                                let mid = (lo + hi) / 2;
+                                if plan.query_gaps[mid] < c {
+                                    lo = mid + 1;
+                                } else {
+                                    hi = mid;
+                                }
+                            }
+                            lo
+                        }
+                    } else {
+                        end
+                    };
+                    let p = p.max(q + 1);
+                    let n = p - q;
+                    debug_assert!(deferred_to.is_none());
+                    if n == 1 {
+                        deferred_to = Some(stream.query_args[q].to);
+                    } else {
+                        let first_to = stream.query_args[q].to;
+                        let second_to = stream.query_args[q + 1].to;
+                        let clean = det.added < 0
+                            && det.pending_fixed.is_none()
+                            && first_to >= det.prev
+                            && second_to >= first_to;
+                        if !clean {
+                            let _ = det.calculate(first_to)?;
+                        }
+                        deferred_to = Some(stream.query_args[p - 1].to);
+                    }
+                    q = p;
+                }
+            }
+        }
+    }
+    while ci < order_cmds.len() {
+        flush_deferred_calc(det, &mut deferred_to)?;
+        let (_, _, frame, cmd) = order_cmds[ci];
+        det.add_factor(frame, cmd);
+        ci += 1;
+    }
+    flush_deferred_calc(det, &mut deferred_to)?;
+    Ok(det.score)
+}
+
+fn prepare_block(
     live: &LotteryLive,
     base_model: &mut LiveModel,
-    assign: &mut Vec<usize>,
+    assign: &mut [usize],
     pinned: &[usize],
     at: &[usize],
     orders: &[[usize; MEMBERS]],
     life: &mut Option<IntegerBounds>,
-) -> Result<Vec<i32>, Error> {
+) -> Result<BlockPlan, Error> {
     let open: Vec<usize> = (0..MEMBERS).filter(|position| !at.contains(position)).collect();
     let free: Vec<usize> = (0..MEMBERS).filter(|member| !pinned.contains(member)).collect();
     let k = open.len();
@@ -541,8 +1125,7 @@ fn lottery_free_block(
     }
     let mut notes_meta = Vec::<DetNoteMeta>::new();
     let mut note_index: FxHashMap<(usize, usize), u32> = FxHashMap::default();
-    // Each entry is `(gap, event)` only for meaningful common events.
-    let mut det_events = Vec::<(usize, DetEvent)>::with_capacity(common.len());
+    let mut det_events = DetStream::with_capacity(common.len());
     let mut seen_queries = 0usize;
     for (gap, event) in common.iter().enumerate() {
         match event {
@@ -565,11 +1148,11 @@ fn lottery_free_block(
                     score_type: note.score_type,
                 });
                 note_index.insert((*frame, *index), idx);
-                det_events.push((gap, DetEvent::Note { frame: *frame, idx }));
+                det_events.push(gap, DetEvent::Note { frame: *frame, idx })?;
             }
             BoundsEvent::Combo { frame, index, ordinary, gekisou } => {
                 if let Some(&idx) = note_index.get(&(*frame, *index)) {
-                    det_events.push((gap, DetEvent::Combo { idx, ordinary: *ordinary, gekisou: *gekisou }));
+                    det_events.push(gap, DetEvent::Combo { idx, ordinary: *ordinary, gekisou: *gekisou })?;
                 } else {
                     return Err(refuse("a combo event precedes its note"));
                 }
@@ -578,21 +1161,21 @@ fn lottery_free_block(
                 if command.band_total_power != 0 {
                     return Err(refuse("recorder produced an unproved power command"));
                 }
-                det_events.push((gap, DetEvent::Factor { frame: *frame, cmd: *command }));
+                det_events.push(gap, DetEvent::Factor { frame: *frame, cmd: *command })?;
             }
             BoundsEvent::Query { to, .. } => {
                 let slot = query_slots.get(&seen_queries).copied();
                 seen_queries += 1;
-                det_events.push((gap, DetEvent::Query { to: *to, slot }));
+                det_events.push(gap, DetEvent::Query { to: *to, slot })?;
             }
             BoundsEvent::Rank { time_ms, percent, start, end, .. } => {
                 let end_q = end.ok_or_else(|| refuse("rank end query was not recorded"))?;
                 let start_slot = start.map(|q| query_slots[&q]);
                 let end_slot = query_slots[&end_q];
-                det_events.push((
+                det_events.push(
                     gap,
                     DetEvent::Rank { time_ms: *time_ms, percent: *percent, start: start_slot, end: end_slot },
-                ));
+                )?;
             }
             BoundsEvent::Potential { .. } | BoundsEvent::ProbabilityReady(_) => {}
             BoundsEvent::Probe { .. } => {
@@ -600,7 +1183,6 @@ fn lottery_free_block(
             }
         }
     }
-    // Extract member commands grouped by `[rotation][position]` as sorted `(gap, frame, cmd)` slices.
     let mut by_rp: [[Vec<(usize, usize, crate::live::skill::FactorCommand)>; MEMBERS]; MEMBERS] =
         Default::default();
     for (rot, s) in splits.iter().enumerate() {
@@ -615,58 +1197,22 @@ fn lottery_free_block(
             }
         }
     }
-    let mut det_calc = calc.clone();
-    let mut det = DetCalc::new(&mut det_calc, trace.frames, &notes_meta);
-    let mut slot_scores = vec![0i32; next_slot as usize];
-    let mut out = Vec::with_capacity(orders.len());
-    let mut order_cmds = Vec::<(usize, usize, usize, crate::live::skill::FactorCommand)>::new();
-    for order in orders {
-        det.reset();
-        order_cmds.clear();
-        for (pos, &member) in order.iter().enumerate() {
-            let rot = match open.iter().position(|&other| other == pos) {
-                Some(i) => (free.iter().position(|&other| other == member).expect("a free performer") + k - i) % k,
-                None => 0,
-            };
-            for &(gap, frame, cmd) in &by_rp[rot][pos] {
-                order_cmds.push((gap, rot, frame, cmd));
-            }
-        }
-        // Preserve the exact filing order of `exact_orders.rs`: ascending gap, then rotation index, then intra-gap order.
-        order_cmds.sort_by_key(|&(gap, rot, _, _)| (gap, rot));
-        let mut ci = 0usize;
-        for &(gap, ref ev) in &det_events {
-            while ci < order_cmds.len() && order_cmds[ci].0 <= gap {
-                let (_, _, frame, cmd) = order_cmds[ci];
-                det.add_factor(frame, cmd);
-                ci += 1;
-            }
-            match *ev {
-                DetEvent::Note { frame, idx } => det.add_note(frame, idx),
-                DetEvent::Combo { idx, ordinary, gekisou } => det.combo[idx as usize] = (ordinary, gekisou),
-                DetEvent::Factor { frame, cmd } => det.add_factor(frame, cmd),
-                DetEvent::Query { to, slot } => {
-                    let s = det.calculate(to)?;
-                    if let Some(slot) = slot {
-                        slot_scores[slot as usize] = s;
-                    }
-                }
-                DetEvent::Rank { time_ms, percent, start, end } => {
-                    let s0 = start.map_or(0, |s| slot_scores[s as usize]);
-                    let s1 = slot_scores[end as usize];
-                    let bonus = ((i128::from(s1.wrapping_sub(s0)) * i128::from(percent)) / 100) as i32;
-                    det.pending_fixed = Some((time_ms, bonus));
-                }
-            }
-        }
-        while ci < order_cmds.len() {
-            let (_, _, frame, cmd) = order_cmds[ci];
-            det.add_factor(frame, cmd);
-            ci += 1;
-        }
-        out.push(det.score);
-    }
-    Ok(out)
+    let plan = DetPlan::new(&det_events);
+    let calc_template = calc.clone();
+    Ok(BlockPlan {
+        indices: Vec::new(),
+        orders: orders.to_vec(),
+        open,
+        free,
+        k,
+        by_rp,
+        notes_meta,
+        det_events,
+        plan,
+        frames: trace.frames,
+        next_slot: usize::from(next_slot),
+        calc_template,
+    })
 }
 
 /// [`luck_exact_orders`] with the lottery law of each order given: `laws[i]` is the law [`luck_order_laws`] gives
@@ -1346,4 +1892,341 @@ fn splice_block(
         law_recordings,
         replays: groups.len(),
     })
+}
+
+#[cfg(test)]
+mod det_replay_tests {
+    use super::*;
+    use crate::live::full::combo::ComboCounter;
+    use crate::live::full::scorecalc::{IncrementalCalculator, NoteCommand};
+    use crate::live::score::LiveScoreSettings;
+
+    fn factor(time_ms: i32, owner_id: i32, note_mill: i32) -> crate::live::skill::FactorCommand {
+        crate::live::skill::FactorCommand {
+            time_ms,
+            owner_id,
+            note_mill,
+            combo_mill: 0,
+            judgement: 0,
+            judge_mill: 0,
+            band_total_power: 0,
+            luck: 0,
+        }
+    }
+
+    /// A det_fast recording must emit a Query on every tick where native calculate rewinds or executes work.
+    /// Skipping a factor-only rewind at an unchanged score frame (`to == prev`) drops a float round-trip of
+    /// FrameDiff undo/execute (`s.note_score_up -= diff.note` is not exact in binary32), so DetCalc's factor
+    /// state and integer note scores drift from native IncrementalCalculator. Checks DetCalc at EVERY emitted
+    /// Query (matching `time_ms` occurrences in order, as `slot_scores` used by `Rank` do) and at the final score.
+    fn assert_det_replay_matches_native(tail_queries: &[i32], after_last_query_factors: &[i32]) {
+        let power = 5365;
+        let mut note_pct = std::collections::HashMap::new();
+        note_pct.insert(1, 100);
+        let mut judge_pct = std::collections::HashMap::new();
+        judge_pct.insert(5, 100);
+        let settings = LiveScoreSettings {
+            score_adjustment_factor: 1.0,
+            life_onus_factor: 0.5,
+            note_factor_percent: note_pct,
+            judgement_score_factor_percent: judge_pct,
+        };
+        let mut calc = LiveScoreCalculator::new(power, 20, 5, &settings, 1.0, 1.0, None);
+        calc.music_difficulty_factor = 1.0;
+
+        let mut inc = IncrementalCalculator::new(calc.clone(), 4000);
+        inc.begin_bounds_det();
+        let mut plain = IncrementalCalculator::new(calc.clone(), 4000);
+        let combo = ComboCounter::new(4);
+        let mut native_by_time: std::collections::HashMap<i32, std::collections::VecDeque<i32>> =
+            std::collections::HashMap::new();
+
+        let mut step = |t: i32, inc: &mut IncrementalCalculator, plain: &mut IncrementalCalculator| -> i32 {
+            let expected = plain.calculate(t, &combo, None).unwrap();
+            let got = inc.calculate(t, &combo, None).unwrap();
+            assert_eq!(got, expected, "native vs plain score at t={t}");
+            native_by_time.entry(t).or_default().push_back(got);
+            got
+        };
+
+        // Permanent baseline factor, then a note judged on the tick before factor-only rewinds land.
+        inc.add_factor(factor(10, 999, 40688));
+        plain.add_factor(factor(10, 999, 40688));
+        step(10, &mut inc, &mut plain);
+
+        inc.add_note(NoteCommand::new(65, 1000, 1, 1, 5));
+        plain.add_note(NoteCommand::new(65, 1000, 1, 1, 5));
+        step(50, &mut inc, &mut plain);
+
+        // Factor-only rewind ticks inside an already-calculated frame (`to == prev`, `note_added == false`).
+        let mut t = 60;
+        let mut last_native = plain.calculate(50, &combo, None).unwrap();
+        for (i, &mill) in tail_queries.iter().enumerate() {
+            let f = factor(t - 5, 201 + i as i32, mill);
+            inc.add_factor(f);
+            plain.add_factor(f);
+            last_native = step(t, &mut inc, &mut plain);
+            t += 10;
+        }
+        // Factors filed after the last calculate call are not yet part of native `score` either.
+        for &ft in after_last_query_factors {
+            let f = factor(ft, 301, 12345);
+            inc.add_factor(f);
+            plain.add_factor(f);
+        }
+
+        let trace = inc.bounds_trace.as_ref().expect("det recorder");
+        let mut notes_meta = Vec::<DetNoteMeta>::new();
+        let mut note_index = FxHashMap::default();
+        for event in &trace.events {
+            if let BoundsEvent::Note { frame, index, note } = event {
+                let idx = notes_meta.len() as u32;
+                notes_meta.push(DetNoteMeta {
+                    time_ms: note.time_ms,
+                    note_id: note.note_id,
+                    life: note.life,
+                    note_pct: *calc.note_factor_percent.get(&note.note_type).unwrap(),
+                    judge_pct: *calc.judgement_score_factor_percent.get(&note.score_type).unwrap(),
+                    score_type: note.score_type,
+                });
+                note_index.insert((*frame, *index), idx);
+            }
+        }
+
+        let mut det_calc = calc.clone();
+        let mut det = DetCalc::new(&mut det_calc, trace.frames, &notes_meta);
+        for event in &trace.events {
+            match event {
+                BoundsEvent::Note { frame, index, .. } => {
+                    det.add_note(*frame, note_index[&(*frame, *index)]);
+                }
+                BoundsEvent::Combo { frame, index, ordinary, gekisou } => {
+                    let idx = note_index[&(*frame, *index)];
+                    det.combo[idx as usize] = (*ordinary, *gekisou);
+                }
+                BoundsEvent::Factor { frame, command } => det.add_factor(*frame, *command),
+                BoundsEvent::Query { time_ms, to } => {
+                    det.calculate(*to).unwrap();
+                    let native_at_query = native_by_time
+                        .get_mut(time_ms)
+                        .and_then(std::collections::VecDeque::pop_front)
+                        .expect("a recorded Query must correspond to a native calculate call");
+                    assert_eq!(det.score, native_at_query, "DetCalc score mismatch at query time_ms={time_ms}");
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(det.score, last_native, "final DetCalc score must match native last calculated score");
+    }
+
+    #[test]
+    fn det_calc_matches_native_across_factor_only_rewind_ticks() {
+        // Two factor-only rewinds on same-frame play ticks 60 and 70; the last calculate has no later Query to
+        // absorb it.
+        assert_det_replay_matches_native(&[59531, 5000], &[]);
+        // Also with member factors filed after the final Query (must not be pre-counted in DetCalc::score).
+        assert_det_replay_matches_native(&[59531, 5000], &[72, 75]);
+        // Non-advancing interleaved factor-only rewinds before another advancing query.
+        assert_det_replay_matches_native(&[59531, 12000, 5000, 31000], &[88]);
+    }
+    /// Literal reference replay loop over `Vec<(usize, DetEvent)>` (independent of `DetStream` and merge code).
+    fn run_ref_order(
+        det: &mut DetCalc<'_>,
+        det_events: &[(usize, DetEvent)],
+        order_cmds: &[(usize, usize, usize, crate::live::skill::FactorCommand)],
+        slot_scores: &mut [i32],
+    ) -> Result<i32, Error> {
+        det.reset();
+        let mut ci = 0usize;
+        for &(gap, ref ev) in det_events {
+            while ci < order_cmds.len() && order_cmds[ci].0 <= gap {
+                let (_, _, frame, cmd) = order_cmds[ci];
+                det.add_factor(frame, cmd);
+                ci += 1;
+            }
+            match *ev {
+                DetEvent::Note { frame, idx } => det.add_note(frame, idx),
+                DetEvent::Combo { idx, ordinary, gekisou } => det.combo[idx as usize] = (ordinary, gekisou),
+                DetEvent::Factor { frame, cmd } => det.add_factor(frame, cmd),
+                DetEvent::Query { to, slot } => {
+                    let s = det.calculate(to)?;
+                    if let Some(slot) = slot {
+                        slot_scores[slot as usize] = s;
+                    }
+                }
+                DetEvent::Rank { time_ms, percent, start, end } => {
+                    let s0 = start.map_or(0, |s| slot_scores[s as usize]);
+                    let s1 = slot_scores[end as usize];
+                    let bonus = ((i128::from(s1.wrapping_sub(s0)) * i128::from(percent)) / 100) as i32;
+                    det.pending_fixed = Some((time_ms, bonus));
+                }
+            }
+        }
+        while ci < order_cmds.len() {
+            let (_, _, frame, cmd) = order_cmds[ci];
+            det.add_factor(frame, cmd);
+            ci += 1;
+        }
+        Ok(det.score)
+    }
+
+    fn assert_state_bits_eq(a: &crate::live::score::ScoreFactorState, b: &crate::live::score::ScoreFactorState) {
+        assert_eq!(a.band_total_power, b.band_total_power);
+        assert_eq!(a.added_luck_bonus, b.added_luck_bonus);
+        assert_eq!(a.gekisou_rank_bonus_score, b.gekisou_rank_bonus_score);
+        assert_eq!(a.combo_score_up.to_bits(), b.combo_score_up.to_bits(), "combo_score_up bits differ");
+        assert_eq!(a.note_score_up.to_bits(), b.note_score_up.to_bits(), "note_score_up bits differ");
+        assert_eq!(a.just.to_bits(), b.just.to_bits(), "just bits differ");
+        assert_eq!(a.perfect.to_bits(), b.perfect.to_bits(), "perfect bits differ");
+        assert_eq!(a.great.to_bits(), b.great.to_bits(), "great bits differ");
+        assert_eq!(a.good.to_bits(), b.good.to_bits(), "good bits differ");
+    }
+
+    #[test]
+    fn det_replay_clean_query_merge_matches_unmerged_bit_exact() {
+        let mut note_pct = std::collections::HashMap::new();
+        note_pct.insert(1, 100);
+        let mut judge_pct = std::collections::HashMap::new();
+        judge_pct.insert(5, 100);
+        let settings = LiveScoreSettings {
+            score_adjustment_factor: 1.0,
+            life_onus_factor: 0.5,
+            note_factor_percent: note_pct,
+            judgement_score_factor_percent: judge_pct,
+        };
+        let mut base_calc = LiveScoreCalculator::new(5365, 20, 5, &settings, 1.0, 1.0, None);
+        base_calc.music_difficulty_factor = 1.0;
+        let mut notes_meta = Vec::new();
+        for i in 0..64u32 {
+            notes_meta.push(DetNoteMeta {
+                time_ms: (i as i32) * 250 + 10,
+                note_id: 100 + i as i32,
+                life: 900 + (i as i32 * 37 % 200),
+                note_pct: 100 + (i as i32 % 5),
+                judge_pct: 100,
+                score_type: 5,
+            });
+        }
+        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut rng = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for trial in 0..500 {
+            let mut det_events: Vec<(usize, DetEvent)> = Vec::new();
+            let mut gap = 0usize;
+            let mut prev_to = 0i32;
+            let mut max_slot: usize = 0;
+            let mut any_slot = false;
+            let mut rank_seq = 0i32;
+            let n_ev = 220 + (rng() % 180) as usize;
+            for _ in 0..n_ev {
+                if rng() % 3 == 0 && gap < 40 {
+                    gap += 1;
+                }
+                let pick = rng() % 100;
+                if pick < 22 {
+                    det_events.push((gap, DetEvent::Note { frame: (rng() % 70) as usize, idx: (rng() % 64) as u32 }));
+                } else if pick < 38 {
+                    let f = (rng() % 70) as i32;
+                    let mut c = factor(f * 100 + (rng() % 80) as i32, (rng() % 12) as i32 * 100 + 1, (rng() % 9000) as i32);
+                    c.combo_mill = (rng() % 5000) as i32 - 1000;
+                    c.judgement = [6, 5, 4, 3][(rng() % 4) as usize];
+                    c.judge_mill = (rng() % 4000) as i32 - 500;
+                    det_events.push((gap, DetEvent::Factor { frame: f as usize, cmd: c }));
+                } else if pick < 90 {
+                    let delta = rng() % 10;
+                    let to = if delta < 2 && prev_to > 12 { prev_to - (rng() % 10) as i32 - 1 } else { prev_to + (delta as i32) };
+                    prev_to = to.clamp(0, 79);
+                    let slot = if rng() % 5 == 0 {
+                        let s = (rng() % 8) as usize;
+                        max_slot = max_slot.max(s);
+                        any_slot = true;
+                        Some(s as u8)
+                    } else {
+                        None
+                    };
+                    det_events.push((gap, DetEvent::Query { to: prev_to, slot }));
+                } else if pick < 94 {
+                    det_events.push((
+                        gap,
+                        DetEvent::Combo { idx: (rng() % 64) as u32, ordinary: 1.0 + (rng() % 50) as f32 * 0.01, gekisou: 1.0 },
+                    ));
+                } else if any_slot {
+                    let end = (rng() % (max_slot as u64 + 1)) as u8;
+                    let start = if rng() % 3 == 0 { None } else { Some((rng() % (end as u64 + 1)) as u8) };
+                    // Widely spaced score-frame indices so distinct pending_fixed entries never share a frame
+                    // (mirrors production Rank events on distinct range boundaries).
+                    rank_seq += 1;
+                    det_events.push((
+                        gap,
+                        DetEvent::Rank {
+                            time_ms: 1_000_000 + rank_seq * 100_000,
+                            percent: 10 + (rng() % 90) as i64,
+                            start,
+                            end,
+                        },
+                    ));
+                }
+            }
+            for sub in 0..4 {
+                let mut order_cmds: Vec<(usize, usize, usize, crate::live::skill::FactorCommand)> = Vec::new();
+                let n_cmd = (rng() % 40) as usize;
+                for _ in 0..n_cmd {
+                    let g = if gap == 0 { 0 } else { (rng() as usize) % (gap + 1) };
+                    let rot = (rng() % 5) as usize;
+                    let f = (rng() % 70) as i32;
+                    let cmd = factor(f * 100 + (rng() % 80) as i32, (rng() % 5) as i32 + 1, (rng() % 8000) as i32);
+                    order_cmds.push((g, rot, f as usize, cmd));
+                }
+                order_cmds.sort_by_key(|&(g, rot, _, _)| (g, rot));
+
+                let stream = DetStream::from_pairs(&det_events).unwrap();
+                assert_eq!(stream.len(), det_events.len());
+
+                // Independent reference loop over the original Vec<(usize, DetEvent)> (literal e8ea250 loop).
+                let mut calc_r = base_calc.clone();
+                let mut dr = DetCalc::new(&mut calc_r, 80, &notes_meta);
+                let mut sr = vec![0i32; 8];
+                let rr = run_ref_order(&mut dr, &det_events, &order_cmds, &mut sr);
+
+                let mut calc_a = base_calc.clone();
+                let mut da = DetCalc::new(&mut calc_a, 80, &notes_meta);
+                let mut sa = vec![0i32; 8];
+                let ra = replay_det_order::<false>(&mut da, &stream, &order_cmds, &mut sa);
+
+                let mut calc_b = base_calc.clone();
+                let mut db = DetCalc::new(&mut calc_b, 80, &notes_meta);
+                let mut sb = vec![0i32; 8];
+                let rb = replay_det_order::<true>(&mut db, &stream, &order_cmds, &mut sb);
+
+                let mut calc_p = base_calc.clone();
+                let mut dp = DetCalc::new(&mut calc_p, 80, &notes_meta);
+                let mut sp = vec![0i32; 8];
+                let plan = DetPlan::new(&stream);
+                let rp = replay_det_order_planned(&mut dp, &stream, &plan, &order_cmds, &mut sp);
+
+                for (tag, res, ss, d) in [
+                    ("soa-unmerged", &ra, &sa, &da),
+                    ("soa-merged", &rb, &sb, &db),
+                    ("soa-planned", &rp, &sp, &dp),
+                ] {
+                    match (rr.as_ref(), res.as_ref()) {
+                        (Ok(ref_score), Ok(got)) => {
+                            assert_eq!(*got, *ref_score, "{tag} score differs at trial={trial} sub={sub}");
+                            assert_eq!(*ss, sr, "{tag} slot_scores differ at trial={trial} sub={sub}");
+                        }
+                        (Err(_), Err(_)) => {}
+                        _ => panic!("{tag} Ok/Err differs from reference at trial={trial} sub={sub}: {rr:?} vs {res:?}"),
+                    }
+                    assert_eq!(d.prev, dr.prev, "{tag} prev differs at trial={trial} sub={sub}");
+                    assert_eq!(d.added, dr.added, "{tag} added differs at trial={trial} sub={sub}");
+                    assert_eq!(d.pending_fixed, dr.pending_fixed, "{tag} pending_fixed differs");
+                    assert_state_bits_eq(&d.calc.state, &dr.calc.state);
+                }
+            }
+        }
+    }
 }

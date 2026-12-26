@@ -122,6 +122,35 @@ fn three_clocks_are_independent_and_windows_are_half_open() {
 }
 
 #[test]
+fn live_skill_target_music_type_keeps_base_for_challenge_and_try_overrides() {
+    let mut s = fixture();
+    s.tables.push(("MasterTryMusic".into(), json!([{"_id":90,"_eventId":7,"_liveMusicId":10,"_liveMusicType":99}])));
+    let m = s.master();
+    let base_ty = m.live_music(10).unwrap().music_type;
+    assert_eq!(base_ty, 1);
+    let r = roster(&mut Rng::new(2), &m);
+    let (chart, jt) = short_chart(&mut Rng::new(3), 4, false);
+    for (sc, want_power) in [(Scenario::Challenge(70), 4), (Scenario::Try(90), 99)] {
+        let ctx = input(false).resolve(&m, sc, Some(1004), &[]).unwrap();
+        assert_eq!(ctx.resolved.power_music.music_type, want_power);
+        assert_eq!(ctx.resolved.skill_target_music_type, base_ty);
+        let pool = ctx.pool(&m, &r).unwrap();
+        let o = Objective::LiveScore {
+            score_id: 1004,
+            play: PlayInput::Stream { stream: JudgementStream::theoretical_best(&chart), judgement_types: jt.clone() },
+            chart: chart.clone(),
+            event: false,
+            exclude_snap_skills: false,
+            gekisou: None,
+        }
+        .in_scenario(ctx);
+        let p = PhysicalDeck { members: [0, 1, 2, 3, 4], snaps: [None; 5] };
+        let c = expectation::context(&pool, &p, &o).unwrap();
+        assert_eq!(c.params.skill_target_music_type, base_ty);
+    }
+}
+
+#[test]
 fn finite_expectation_uses_context_and_no_ordinary_best_order_entry() {
     let s = fixture();
     let m = s.master();
@@ -129,8 +158,8 @@ fn finite_expectation_uses_context_and_no_ordinary_best_order_entry() {
     let (chart, jt) = short_chart(&mut Rng::new(3), 4, false);
     let ctx = input(false).resolve(&m, Scenario::Challenge(71), Some(1004), &[]).unwrap();
     assert_eq!(ctx.resolved.power_music.music_type, 1);
-    // In 1.3.1 MasterChallengeMusic.get_SkillTargetMusicType calls get_ChallengeMusicType(),
-    // which falls back to base song musicType (1) when _musicType == 0.
+    // Per GetRegulatedMusic, non-ArenaLive play uses base useMusic.SkillTargetMusicType (base song musicType = 1),
+    // not MasterChallengeMusic.get_SkillTargetMusicType (ChallengeMusicType).
     assert_eq!(ctx.resolved.skill_target_music_type, 1);
     let pool = ctx.pool(&m, &r).unwrap();
     let o = Objective::LiveScore {

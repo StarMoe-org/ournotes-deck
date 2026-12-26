@@ -94,13 +94,16 @@ impl Controller {
     pub(crate) fn add_cumulative_rule(&mut self, unit: i64, effect: i64, max_cum: i64, max_eff: i64) -> i32 {
         let i = self.next_id();
         let range_index = self.current_playing_range_index();
-        self.rules.insert(i, Rule { range_index, unit, effect, max_cum, max_eff });
+        self.rules.insert(i, Rule { range_index, unit, effect, max_cum, max_eff, end_time_ms: i32::MAX, end_seq: 0 });
         self.flag();
         i
     }
 
-    pub(crate) fn remove_cumulative_rule(&mut self, id: i32) {
-        if self.rules.remove(&id).is_some() {
+    /// Native `DisableCumulativeJustCountBonus`: keep the rule for earlier entries and stamp its end once.
+    pub(crate) fn disable_cumulative_rule(&mut self, finish_ms: i32, id: i32) {
+        if let Some(r) = self.rules.get_mut(&id).filter(|r| r.end_time_ms == i32::MAX) {
+            r.end_time_ms = finish_ms;
+            r.end_seq = self.seq.wrapping_sub(1);
             self.flag();
         }
     }

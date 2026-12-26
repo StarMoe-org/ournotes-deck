@@ -516,7 +516,8 @@ fn dynamic_max_does_not_inherit_a_constant_life_or_score_certificate() {
     );
     assert!(matches!(certificate, Err(Error::Unsupported(message)) if message.contains("reader/cache")));
     // The native effect stays implemented; only the unjustified single-path certificate is refused.
-    assert!(native.life.max_life() > 1000);
+    // After the 3000 limit ends, native UpdateLifeMax restores MaxLife to BaseMaxLife instead of leaking it.
+    assert_eq!(native.life.max_life(), native.life.initial_life(), "expired 3000 limit must restore BaseMaxLife");
 }
 
 #[test]

@@ -16,6 +16,8 @@ fn effect(id: i64, phase: i64, trigger: Checker) -> CondEffect {
         reset: None,
         row: id as usize,
         cumulative: Some(Cumulative::ElapsedTime { period: 10, elapsed: 0, previous: 0, count: 0, max: 1000 }),
+        applier_executing: false,
+        effect_type: 0,
     }
 }
 

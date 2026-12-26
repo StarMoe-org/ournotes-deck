@@ -1023,7 +1023,12 @@ mod tests {
 
     #[test]
     fn a_late_skill_draw_on_only_one_luck_branch_rejects_completed_siblings() {
-        let (master, notes, params, setup, play, delta) = fixture();
+        let (master, notes, params, setup, mut play, mut delta) = fixture();
+        // Native 7000 requires IsLuckRangePlaying (S_START/S_PLAYING, not S_END). Fever ends at 150, so after the
+        // t=100 lottery draw put the next skill-check frame at t=120 while the range is still S_PLAYING; 7000 (Miss)
+        // + 4011 (50% probability) then draws an unhandled random only on the Miss branch after Critical siblings finish.
+        play.frames.insert(2, PlayFrame { time_ms: 120, judged: Vec::new() });
+        delta.insert(2, 0.02);
         let deck = [Performer { support_skills: vec![(1, 1)], ..Default::default() }];
         let result = luck_exact_law_with_ranking(
             &master,
