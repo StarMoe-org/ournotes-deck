@@ -113,8 +113,10 @@ Deliberately broken variants run alongside, to confirm that the comparison does 
 and the bonus builders are integer code, ported function by function. The whole live is compared with the client
 frame by frame; the method and how to reproduce it are in [native validation](docs/native-validation.en.md). The
 tests that replay the client's reference vectors build with the `native-fixtures` feature. The 1.3.1 Solo/MultiLive
-completion-time range score, condition 5022, Try / Battle / Arena scenarios and Skip score-rank overrides are covered
-by `client_1_3_1`, `client_1_3_1_search` and related regressions; the native-library inspection and regression scope
+completion-time range score, conditions 5022 / 2004 / 7000 / 7005, condition-skill pool capacity 9, `UpdateLifeMax`,
+`FinishedAllNoteUpdate`, Try / Challenge / Battle / Arena scenarios and Skip score-rank overrides are covered by
+`client_1_3_1`, `client_1_3_1_search`, `gekisou_rule_tests`, `finished_notes_tests`, `rank_freeze_invariance_tests`,
+`frozen_rank_bounds`, `r3_adversarial_fuzz` and related regressions; the native-library inspection and regression scope
 are described in that document.
 
 **Exact search.** A `Complete` search result is exactly the canonical Top-K over every legal deck. Pruning uses only

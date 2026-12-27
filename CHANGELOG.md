@@ -2,6 +2,23 @@
 
 All notable changes to this project are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Bug fixes
+
+- **sim:** Align client 1.3.1 semantics across condition-skill pool capacity (`CONDITION_POOL_SIZE = 9`, `LiveSkill` stays 5), `UpdateLifeMax = BaseMaxLife + sum`, `LifeChanged` (2004) reset to `0`, `IntLifeLimitPerN` cache side-effect, `FinishedAllNoteUpdate` combo/score time clamping, `pending_judgements` and `last_update_*` slices, cumulative Just rule `end_time_ms`/`end_seq`, `7005` (`reachedNoteTimeMs + 1`), `7000` `IsLuckRangePlaying`, `Challenge`/`Try` retaining base `skill_target_music_type`, and direct skill-order deck input in `replay`.
+- **sim:** Guard `can_advance_quiet_to(t)` and `quiet_recording_skip()` with monotonic `max_filed_frame` (plus forward-target checks) so quiet score advances never skip already-filed notes/factors after a `Complete(7)` rewind, fixing the `-p ournotes-sim --test gekisou` regression.
+
+### Performance
+
+- **sim:** Add `ComboLut`, dense `note_pct_lut`/`judge_pct_lut`/`damage_lut`, `ComboCounter` forward cache, `cond_asleep_mask`/`cond_quiet_mask`/`live_quiet` guards, quiet-frame skipping, `cursor_exec_envelope`, columnar `DetStream`/`DetPlan` with `LotteryFreePlan`, and `dirty_bits`.
+- **search:** Add position-uniform `CompositionTables` fast path, pigeonhole `layout_power_max`, uniform expected-composition shortcut, single-pass `LambdaTables` Pareto with `STEPS = 12`, raw-first order cap tightening, conversion partition skip when `conversion_gain_delta == 0.0`, fused `compile_prefix_tables`, bounded `lottery_free_plans` cache (64 entries), and `cursor_exec_envelope`-backed `Exec::new`.
+- **benchmarks:** Native release 5-repeat comparison (`e8ea250` → `f9c1dfd`) across 6 core frozen real cases improves total time from `9,712.54 ms` to **`3,874.45 ms`** (**`2.51×`**, `-60.1%`, all 6/6 `proven=True`, `EXACT_MATCH=True`).
+
+### Tests
+
+- Add `gekisou_rule_tests`, `finished_notes_tests`, `rank_freeze_invariance_tests` (incl. late external confirmation regression), `replay/skill_order`, `frozen_rank_bounds`, and `r3_adversarial_fuzz` (with independent `unranked + flushed_bonuses` baseline).
+
 ## [0.0.12](https://github.com/empty-sekai/ournotes-deck/compare/v0.0.11...v0.0.12) - 2026-10-18
 
 ### Bug fixes

@@ -61,8 +61,18 @@ The locally inspected 1.3.1 Bilibili native library has MD5 `df2683fe37e70edd110
 | Reexecute before filing the fixed score | `Calculate` `0x59C1F48`; Undo `0x59C200C`, Execute `0x59C2024`, pending slot `0x59C2098`, addition `0x59C20F0` |
 | Release checker bypasses the first expiry check | `UpdateExecuteFrame` `0x5A000F4`; release branch `0x5A001BC` through `0x5A001C0` |
 | Timed expiry rounds duration upward and adds execution time | `UpdateExecuting` `0x5A002F8`; `0x5A0069C` through `0x5A006B8` |
+| Condition-skill pool capacity (Support / Gekisou / GekisouSupport) | `SkillStatus` `0x59F2840`–`0x59F2888`; `.cctor` `0x59FBF78` (`0x213D460` loads `(5, 9)`, `CONDITION_POOL_SIZE = 9`; `LiveSkill` keeps its 5-instance pool) |
+| Max-life recomputation (`BaseMaxLife + sum`) | `LiveLifeController.UpdateLifeMax` `0x59A293C` (`+0x1C` → `+0x14`, without invalidating the life cache) |
+| Life-change condition (2004) `Reset` clears previous life | `SkillConditionLifeCountChecker` Check `0x59CFA6C` / OnInitialize `0x59CFA40` / Reset `0x59CFA88` (`_currentLife = 0`) |
+| Life-per-N cumulative condition (incl. 2001 limit variant) cache side-effect | `SkillCumulativeConditionLifeCheckerBase.UpdateCumulativeCount` `0x59D88EC` (calls `GetLifeAtMs` first, advancing the life cache) |
+| Finished-all-notes combo/score time clamping | `GetComboEvaluationTimeMs` (`int.MaxValue`); `LiveExecutor.GetScoreCalculateTimeMs` `0x59A59DC`–`0x59A59E8` / `0x59A76C4`–`0x59A76D0` (`max(t, CalculationEndTimeMs)`) |
+| Pending Gekisou judgements and last-update slice | `GekisouController.Update` `0x59B0410` → `0x59B0428` (`ConsumePendingJudgements` `0x59B0794`), `0x59B2880` |
+| Disabling cumulative Just rules retains earlier entries | `DisableCumulativeJustCountBonus` `0x59B438C` (skips entries past `end_time_ms` / `end_seq`) |
+| Gekisou combo threshold condition (7005) trigger-time override | `GekisouComboCountGreaterEqualChecker.Check` `0x59CB9B8` → `TryGetComboReachedNoteTimeMsInLastUpdate` `0x59B76B0` (threshold-crossing note time `+ 1 ms`) |
+| Gekisou luck-lot condition (7000) active-range gate | `GekisouLuckLotResultChecker.Check` `0x59CD390` → `IsLuckRangePlaying` `0x59CD584` (`S_START` / `S_PLAYING`, excluding `S_END`) |
+| Challenge / Try skill-target music type | `GetRegulatedMusic` (only `ArenaLive` overrides `skill_target_music_type`; other modes retain base `MasterLiveMusic.music_type`) |
 
-The `client_1_3_1` regressions include a late Miss after completion whose final score remains 50,000, and a short skill with a release checker whose retroactive end leaves a final score of 70,000. They check the simulator semantics derived from this inspection. These synthetic regressions and static disassembly checks are separate from new client frame captures.
+The `client_1_3_1` regressions include a late Miss after completion whose final score remains 50,000, and a short skill with a release checker whose retroactive end leaves a final score of 70,000. Round 3 adds `gekisou_rule_tests`, `finished_notes_tests`, `rank_freeze_invariance_tests` (including late external confirmation ensuring `can_advance_quiet_to` never skips already-filed commands after a rewind), `frozen_rank_bounds`, `replay/skill_order`, and `r3_adversarial_fuzz` covering the entries above. They check the simulator semantics derived from this inspection. These synthetic regressions and static disassembly checks are separate from new client frame captures.
 
 ## What a comparison establishes
 
