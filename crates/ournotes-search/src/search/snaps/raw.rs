@@ -122,11 +122,14 @@ impl RawEnvelope {
                 let mut slots = [Packet::default(); 5];
                 for (pos, part) in parts.iter().enumerate() {
                     let src = fine.src[m][c] as usize;
-                    if src == 0 || fine.extra[src][pos].iter().all(|&mask| mask == 0) {
+                    let applicable = src == 0 || fine.extra[src][pos].iter().all(|&mask| mask == 0);
+                    if applicable {
                         slots[pos].applicable = true;
                         slots[pos].ops = part.ops;
-                        slots[pos].peak = peak(&part.spans, None)?;
-                        slots[pos].near = peak(&part.spans, Some(fine.score_frames))?;
+                        let pk = peak(&part.spans, None)?;
+                        let nr = peak(&part.spans, Some(fine.score_frames))?;
+                        slots[pos].peak = pk;
+                        slots[pos].near = nr;
                         slots[pos].n = part.cmds;
                         for w in &part.windows {
                             for (kind, factor) in std::iter::once(w.note).chain(w.judge).enumerate() {

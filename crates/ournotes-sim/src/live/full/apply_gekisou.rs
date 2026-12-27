@@ -144,7 +144,7 @@ impl LiveModel {
             13002 => {
                 if s == END_FRAME {
                     if let Some(id) = ga.ids.remove(&key) {
-                        c.remove_cumulative_rule(id);
+                        c.disable_cumulative_rule(st.finish_ms, id);
                     }
                 } else if s == EXECUTE_FRAME && !ga.ids.contains_key(&key) {
                     let id = c.add_cumulative_rule(st.cumulative_unit, v, st.cumulative_max, row.max_effect_value);

@@ -61,8 +61,18 @@ OURNOTES_FIXTURES=/path/to/fixtures cargo test --release --features native-fixtu
 | 先重算、后登记固定分 | `Calculate` `0x59C1F48`；Undo `0x59C200C`、Execute `0x59C2024`、待处理槽 `0x59C2098`、加分 `0x59C20F0` |
 | 带解除条件的技能跳过第一次超时检查 | `UpdateExecuteFrame` `0x5A000F4`；`0x5A001BC` 至 `0x5A001C0` 的解除条件分支 |
 | 持续技能结束时间向上取整并加发动时间 | `UpdateExecuting` `0x5A002F8`；`0x5A0069C` 至 `0x5A006B8` |
+| 条件技能池容量（Support / Gekisou / GekisouSupport） | `SkillStatus` `0x59F2840`–`0x59F2888`；`.cctor` `0x59FBF78`（`0x213D460` 载入 `(5, 9)`，`CONDITION_POOL_SIZE = 9`；`LiveSkill` 维持 5 实例池） |
+| 生命上限重算（`BaseMaxLife + sum`） | `LiveLifeController.UpdateLifeMax` `0x59A293C`（`+0x1C` → `+0x14`，不失效生命缓存） |
+| 生命变化条件（2004）`Reset` 清零 | `SkillConditionLifeCountChecker` Check `0x59CFA6C` / OnInitialize `0x59CFA40` / Reset `0x59CFA88`（`_currentLife = 0`） |
+| 生命每 N 累计条件（含 2001 上限型）读取缓存副作用 | `SkillCumulativeConditionLifeCheckerBase.UpdateCumulativeCount` `0x59D88EC`（先调 `GetLifeAtMs` 推进缓存） |
+| 全部音符完成后连击/计分时间钳制 | `GetComboEvaluationTimeMs`（`int.MaxValue`）；`LiveExecutor.GetScoreCalculateTimeMs` `0x59A59DC`–`0x59A59E8` / `0x59A76C4`–`0x59A76D0`（`max(t, CalculationEndTimeMs)`） |
+| 撃奏待处理判定队列与上一次更新切片 | `GekisouController.Update` `0x59B0410` → `0x59B0428`（`ConsumePendingJudgements` `0x59B0794`）、`0x59B2880` |
+| 撃奏累计 Just 规则停用保留历史记录 | `DisableCumulativeJustCountBonus` `0x59B438C`（按 `end_time_ms` / `end_seq` 跳过停用后条目） |
+| 撃奏连击阈值条件（7005）触发时间偏移 | `GekisouComboCountGreaterEqualChecker.Check` `0x59CB9B8` → `TryGetComboReachedNoteTimeMsInLastUpdate` `0x59B76B0`（达标音符时间 `+ 1 ms`） |
+| 撃奏幸运抽签条件（7000）仅在游玩中有效 | `GekisouLuckLotResultChecker.Check` `0x59CD390` → `IsLuckRangePlaying` `0x59CD584`（`S_START` / `S_PLAYING`，排除 `S_END`） |
+| Challenge / Try 技能目标曲风 | `GetRegulatedMusic`（仅 `ArenaLive` 覆盖 `skill_target_music_type`，其余模式保留基础 `MasterLiveMusic.music_type`） |
 
-`client_1_3_1` 回归保留了完成后迟判 Miss 导致音符降分但最终仍为 50,000 分的例子，以及带解除条件的短技能回溯结束、最终为 70,000 分的例子。它们验证推导出的模拟器语义；这些合成回归与静态反汇编核对不等同于新增的客户端逐帧捕获。
+`client_1_3_1` 回归保留了完成后迟判 Miss 导致音符降分但最终仍为 50,000 分的例子，以及带解除条件的短技能回溯结束、最终为 70,000 分的例子。第三轮补充的 `gekisou_rule_tests`、`finished_notes_tests`、`rank_freeze_invariance_tests`（含晚到外部确认回归，确保 `can_advance_quiet_to` 不跳过已写入但被回退的命令帧）、`frozen_rank_bounds`、`replay/skill_order` 与 `r3_adversarial_fuzz` 进一步覆盖了上表规则。它们验证推导出的模拟器语义；这些合成回归与静态反汇编核对不等同于新增的客户端逐帧捕获。
 
 ## 比较结果的含义
 

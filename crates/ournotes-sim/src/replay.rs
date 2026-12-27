@@ -161,7 +161,8 @@ pub struct ReplayRequest {
     pub assist_factor: f32,
     pub seed: i32,
     pub performers: Vec<ReplayPerformer>,
-    /// A permutation of performer indexes. Does not shuffle member target identities.
+    /// A permutation of performer indexes: `skill_order[position]` is the performer at skill-order position
+    /// `position` (native `SelfMemberSkillOrderIndexList`). Does not shuffle member target identities.
     pub skill_order: Vec<usize>,
     pub mode: ReplayMode,
     #[serde(default)]
@@ -568,17 +569,13 @@ impl ReplaySession {
             score_music_length_ms: r.score_music_length_ms,
             assist_factor: r.assist_factor,
         };
-        let deck: Vec<_> = r.performers.iter().map(Performer::from).collect();
-        let mut events = Vec::new();
-        for e in chart.skill_events() {
-            let position =
-                usize::try_from(e.index).map_err(|_| Error::Input("negative chart skill event index".into()))?;
-            let index = *r
-                .skill_order
-                .get(position)
-                .ok_or_else(|| Error::Input("chart skill event exceeds skillOrder; no implicit cycling".into()))?;
-            events.push((index as i32, e.time_ms));
-        }
+        // Native LiveModel input contract: `deck` is in skill order (`deck[position]` is the member performing
+        // at skill-order position `position`, `SelfMemberSkillOrderMemberList[position]`) and chart skill events
+        // carry their position `Index`. Then `LiveModel`'s position index `k` equals native `MemberSkillIndex`
+        // (`Skill.Id` / `SkillStateId` sort, `FactorOwnerId`, `list_key`, `holder`), not a relabeled formation index.
+        let deck: Vec<_> =
+            r.skill_order.iter().map(|&member| Performer::from(&r.performers[member])).collect();
+        let events: Vec<_> = chart.skill_events().iter().map(|e| (e.index, e.time_ms)).collect();
         let mut model = match &r.mode {
             ReplayMode::Normal => LiveModel::new(&self.data.master, &deck, &notes, &events, params)?,
             ReplayMode::SoloGekisou => {

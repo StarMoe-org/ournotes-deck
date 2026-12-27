@@ -417,6 +417,7 @@ impl<'m> SearchSession<'m> {
             lottery_free: None,
             prepared_live: std::cell::OnceCell::new(),
             splice_skills: None,
+            lottery_free_plans: Default::default(),
             seen: std::mem::take(&mut self.seen),
             fifo: std::mem::take(&mut self.fifo),
             team_scores: super::team_scores::TeamScores::new(0),

@@ -281,6 +281,82 @@ impl Checker {
             }
     }
 
+    /// The answer a check would give on a frame with no judged notes and no Gekisou range state updates, when the
+    /// check would also leave this checker's state unchanged; `None` when the check is not such a pure query.
+    pub(crate) fn quiet_answer(&self, judged_empty: bool, state_updates_empty: bool, gk_present: bool) -> Option<bool> {
+        match self {
+            Checker::Fixed(b) => Some(*b),
+            // Quiet frames have no chart skill events.
+            Checker::SameMemberLiveSkill(_) => Some(false),
+            Checker::RangeStart { .. } | Checker::RangeComplete { .. } => {
+                (gk_present && state_updates_empty).then_some(false)
+            }
+            Checker::RangePlaying { missions, active, .. } => {
+                if !(gk_present && state_updates_empty) {
+                    return None;
+                }
+                let matched = !active.is_empty()
+                    && (missions.is_empty()
+                        || missions.contains(&M_ALL)
+                        || active.iter().any(|a| missions.contains(&a.1)));
+                Some(matched)
+            }
+            // The check refreshes `rush` from the Gekisou controller, whose rush state can change after the
+            // previous frame's judged notes even when this frame has no range state updates. Treat it as impure.
+            Checker::LuckRushPlaying { .. } => None,
+            Checker::NoteJudgementCount { .. } | Checker::NoteJudgementMatch { .. } => {
+                judged_empty.then_some(false)
+            }
+            Checker::Not(inner) => inner.quiet_answer(judged_empty, state_updates_empty, gk_present).map(|b| !b),
+            Checker::And { items, resettable, .. } => {
+                for (i, item) in items.iter().enumerate() {
+                    let ok = item.quiet_answer(judged_empty, state_updates_empty, gk_present)?;
+                    if !ok {
+                        // The native AND resets its count-resettable items when a non-resettable item fails.
+                        if !resettable[i]
+                            && items
+                                .iter()
+                                .zip(resettable.iter())
+                                .any(|(c, &r)| r && !c.reset_count_is_noop())
+                        {
+                            return None;
+                        }
+                        return Some(false);
+                    }
+                }
+                Some(true)
+            }
+            Checker::Or { items, .. } => {
+                for item in items {
+                    if item.quiet_answer(judged_empty, state_updates_empty, gk_present)? {
+                        return Some(true);
+                    }
+                }
+                Some(false)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether evaluating this checker cannot change state that a later check reads when its answer is discarded
+    /// (a live effect in `STAY` without a trigger still evaluates its condition).
+    pub(crate) fn pure_when_trigger_false(&self) -> bool {
+        match self {
+            Checker::Fixed(_)
+            | Checker::LifeAtLeast(_)
+            | Checker::LifeAtMost(_)
+            | Checker::LifeGreater(_)
+            | Checker::LifeLess(_)
+            | Checker::LiveComboAtLeast(_) => true,
+            Checker::Not(inner) => inner.pure_when_trigger_false(),
+            Checker::And { items, resettable, .. } => {
+                items.iter().all(Checker::pure_when_trigger_false) && resettable.iter().all(|&r| !r)
+            }
+            Checker::Or { items, .. } => items.iter().all(Checker::pure_when_trigger_false),
+            _ => false,
+        }
+    }
+
     /// Replaces each life comparison this checker combines by its answer when every life in `low..=high` gives the
     /// same one. A comparison is monotone in the life, so the answers at the two ends decide it.
     pub(crate) fn fold_life(&mut self, (low, high): (i32, i32)) {
@@ -329,6 +405,15 @@ impl Checker {
                 | Checker::ElapsedTime { .. }
                 | Checker::Not(_)
         )
+    }
+
+    /// Whether [`Self::reset_count`] leaves the checker unchanged (`NoteJudgementCount` only clears its count).
+    fn reset_count_is_noop(&self) -> bool {
+        match self {
+            Checker::NoteJudgementCount { count, .. } => *count == 0,
+            Checker::Not(inner) if inner.count_resettable() => inner.reset_count_is_noop(),
+            _ => false,
+        }
     }
 
     /// The trigger / release time override of the last check, if any.
@@ -397,6 +482,7 @@ impl Checker {
                 }
             }
             Checker::Not(inner) => inner.reset(ctx)?,
+            Checker::LifeChanged { previous } => *previous = 0,
             Checker::LifeDelta { count, previous, .. } => {
                 *count = 0;
                 *previous = ctx.life.get_life_at_ms(ctx.frame_time)?;

@@ -557,7 +557,8 @@ position has two events (a restart does not remove the first factor). A Snap sco
 own skill event, without a release checker, starts at the event frame and uses the same bound without extension.
 A release checker skips the first elapsed-time check and can retain an untimed factor indefinitely; such a row
 uses the general conservative envelope. Ordinary Snap rows with another trigger also count over the whole live,
-five concurrent executions at once. Live skill rows of one
+up to nine concurrent executions at once (the native condition-skill pool capacity; LiveSkill rows keep their
+separate five-instance pool). Live skill rows of one
 member with the same effect type and duration whose conditions are one condition each, negations of each other, cannot
 both start at one event: both are checked in the same phase of the frame, before any effect of that phase applies, and
 repeated life queries at one time give one value (probability and count conditions, which change with each check, are

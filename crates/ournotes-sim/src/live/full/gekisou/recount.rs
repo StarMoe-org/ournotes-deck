@@ -20,6 +20,7 @@ pub(super) struct Resume {
 }
 
 /// A cumulative Just rule: every `unit` Just counts add `effect`, at most `max_cum` steps and `max_eff` in total.
+/// `end_time_ms` (`i32::MAX` while enabled) and `end_seq` bound which judgement entries it still applies to.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Rule {
     pub(super) range_index: i32,
@@ -27,22 +28,36 @@ pub(super) struct Rule {
     pub(super) effect: i64,
     pub(super) max_cum: i64,
     pub(super) max_eff: i64,
+    pub(super) end_time_ms: i32,
+    pub(super) end_seq: i32,
 }
 
-fn cumulative_just_bonus<'a>(rules: impl Iterator<Item = &'a Rule>, range_index: i32, x: i32) -> i32 {
+fn cumulative_just_bonus<'a>(
+    rules: impl Iterator<Item = &'a Rule>,
+    range_index: i32,
+    x: i32,
+    time_ms: i32,
+    sequence: i32,
+) -> i32 {
     let mut total = 0i32;
     for r in rules {
-        if r.range_index == range_index && r.unit > 0 {
-            let mut steps = (x as i64 / r.unit) as i32 as i64;
-            if !(steps <= r.max_cum || r.max_cum == 0 || r.max_cum < 0) {
-                steps = r.max_cum;
-            }
-            let mut v = (steps as i128 * r.effect as i128) as i32 as i64;
-            if r.max_eff > 0 && r.max_eff <= v {
-                v = r.max_eff;
-            }
-            total = total.wrapping_add(v as i32);
+        // Native ComputeCumulativeJustCountBonus (C#:1412-1425) skips disabled-out entries before the unit check.
+        if r.range_index != range_index
+            || r.end_time_ms < time_ms
+            || (r.end_seq <= sequence && r.end_time_ms <= time_ms)
+            || r.unit <= 0
+        {
+            continue;
         }
+        let mut steps = (x as i64 / r.unit) as i32 as i64;
+        if !(steps <= r.max_cum || r.max_cum == 0 || r.max_cum < 0) {
+            steps = r.max_cum;
+        }
+        let mut v = (steps as i128 * r.effect as i128) as i32 as i64;
+        if r.max_eff > 0 && r.max_eff <= v {
+            v = r.max_eff;
+        }
+        total = total.wrapping_add(v as i32);
     }
     total
 }
@@ -149,9 +164,18 @@ impl Controller {
                     self.apply_fixed_count(idx, d, range, false);
                     i_add_combo += 1;
                 }
-                self.entry(idx, j, floor_to_i32(cb), floor_to_i32(jb));
+                let combo_before = self.states[idx].combo;
+                self.entry(idx, j, floor_to_i32(cb), floor_to_i32(jb), et, es);
                 let c = self.states[idx].combo;
                 self.snapshot[idx].push(c);
+                // Native IL_18dc (C#:1010-1019): after list2.Add(Combo), record last-update slice entries.
+                if k >= self.history_count_at_update_start[idx] {
+                    let rs = &mut self.states[idx];
+                    rs.last_update_times.push(et);
+                    rs.last_update_combo_before.push(combo_before);
+                    rs.last_update_combo_after.push(c);
+                    self.last_update_dirty = true;
+                }
                 k += 1;
             }
             let rs = &self.states[idx];
@@ -183,7 +207,7 @@ impl Controller {
     }
 
     /// One history entry of the recount.
-    fn entry(&mut self, idx: usize, j: i32, i_combo: i32, i_just: i32) {
+    fn entry(&mut self, idx: usize, j: i32, i_combo: i32, i_just: i32, time_ms: i32, sequence: i32) {
         let rs = &mut self.states[idx];
         if (j.wrapping_sub(3) as u32) < 0xFFFF_FFFE {
             if (j.wrapping_sub(7) as u32) > 0xFFFF_FFFB {
@@ -218,7 +242,7 @@ impl Controller {
         if j == J_JUST {
             rs.raw_just = rs.raw_just.wrapping_add(1);
             rs.cum_base = rs.cum_base.wrapping_add(i_just);
-            let c = cumulative_just_bonus(self.rules.values(), idx as i32, rs.cum_base);
+            let c = cumulative_just_bonus(self.rules.values(), idx as i32, rs.cum_base, time_ms, sequence);
             rs.just = c.wrapping_add(i_just).wrapping_add(rs.just);
         }
     }

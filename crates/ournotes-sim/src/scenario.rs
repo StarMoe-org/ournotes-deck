@@ -1,8 +1,11 @@
 //! The music and event-parameter inputs selected by each player-deck live mode (client 1.3.1).
 //!
 //! `ArenaLiveMusicData` (from `MasterArenaLeagueRegulation`) overrides power music type, skill target music type
-//! and Gekisou missions. `MasterChallengeMusic` and `MasterTryMusic` override power and skill target music type
-//! and enable event parameter bonuses (`SoloLiveModeExtensions.AddsEventBonusToDeckPower`).
+//! and Gekisou missions. `MasterChallengeMusic` and `MasterTryMusic` override power/parameter music type
+//! (`power_music` / `ParamMusicType`) and enable event parameter bonuses
+//! (`SoloLiveModeExtensions.AddsEventBonusToDeckPower`), while in-live skill target music type
+//! (`skill_target_music_type`, condition 4012 reading `LiveMusicScore.MusicType` via `GetRegulatedMusic`) keeps base
+//! `MasterLiveMusic` for every `liveMode != ArenaLive` venue (including Challenge and Try).
 
 use crate::cards::{MemberView, SongView};
 use crate::error::Error;
@@ -164,7 +167,13 @@ impl Scenario {
                 (base, song, false, missions)
             }
         };
-        let skill_target_music_type = power_music.music_type;
+        // LivePlayingSkillUtility.CreateSkillExecutor passes useMusicScore.MusicType as targetMusicType, and
+        // LiveMusicScore.MusicType is GetRegulatedMusic(liveMode, overrideMusic, useMusic).SkillTargetMusicType.
+        // GetRegulatedMusic only selects overrideMusic for ArenaLive (3); Challenge/Try (Solo) keep base MusicType.
+        let skill_target_music_type = match self {
+            Self::Arena { .. } | Self::ArenaCustom { .. } => power_music.music_type,
+            _ => base.music_type,
+        };
         if !matches!(skill_target_music_type, 0..=5 | 99) {
             return Err(Error::Game(format!("ToSkillTargetType rejects music type {skill_target_music_type}")));
         }

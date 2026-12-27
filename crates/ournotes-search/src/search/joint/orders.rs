@@ -316,15 +316,30 @@ impl JointBounds {
         if self.fine.is_none() {
             return below(sum);
         }
+        // The raw envelope is constant cost per order: lower every cap by it first, and only pay the per-entry fine
+        // bound when the raw caps still do not decide the sum.
         for (positions, cap) in orders.iter().zip(caps.iter_mut()) {
-            let mut lowered = *cap;
-            if let Some(raw) = self.raw_upper(domain, p, power, positions) {
-                lowered = lowered.min(raw);
+            if let Some(raw) = self.raw_upper(domain, p, power, positions)
+                && raw < *cap
+            {
+                sum -= *cap - raw;
+                *cap = raw;
             }
-            lowered = lowered.min(self.fine_upper(domain, p, power, positions, scratch).expect("compiled fine bound"));
+        }
+        if below(sum) {
+            return true;
+        }
+        // Lower the largest remaining caps first: any partial sum bounds the final sum, so an early stop here is
+        // the same decision as tightening every order.
+        let mut order_idx: Vec<usize> = (0..orders.len()).collect();
+        order_idx.sort_by(|&a, &b| caps[b].cmp(&caps[a]).then(a.cmp(&b)));
+        for i in order_idx {
+            let positions = &orders[i];
+            let cap = caps[i];
+            let lowered = cap.min(self.fine_upper(domain, p, power, positions, scratch).expect("compiled fine bound"));
             *computed += 1;
-            sum -= *cap - lowered;
-            *cap = lowered;
+            sum -= cap - lowered;
+            caps[i] = lowered;
             if below(sum) {
                 return true;
             }

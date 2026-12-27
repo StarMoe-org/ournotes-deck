@@ -13,7 +13,7 @@
 use super::*;
 
 /// Golden-section steps of the `lambda` search.
-const STEPS: usize = 24;
+const STEPS: usize = 12;
 /// Half width of the search interval in `ln(sqrt(lambda))` around the separate-maxima optimum.
 const SPAN: f64 = 4.0;
 
@@ -32,8 +32,37 @@ fn pareto(mut points: Vec<(f64, i64)>) -> Vec<(f64, i64)> {
 }
 
 /// The largest `p + lambda * g` over the points, rounded up.
+#[inline]
 fn value(points: &[(f64, i64)], lambda: f64) -> f64 {
-    points.iter().map(|&(g, p)| add_up(p as f64, (lambda * g).next_up())).fold(0.0, f64::max)
+    let mut best = 0.0f64;
+    for &(g, p) in points {
+        let v = add_up(p as f64, (lambda * g).next_up());
+        if v > best {
+            best = v;
+        }
+    }
+    best
+}
+
+#[inline]
+fn push_top(buf: &mut [f64; 5], len: &mut usize, take: usize, x: f64) {
+    if take == 0 {
+        return;
+    }
+    let mut i = if *len < take {
+        let pos = *len;
+        *len += 1;
+        pos
+    } else if x.total_cmp(&buf[take - 1]).is_gt() {
+        take - 1
+    } else {
+        return;
+    };
+    while i > 0 && x.total_cmp(&buf[i - 1]).is_gt() {
+        buf[i] = buf[i - 1];
+        i -= 1;
+    }
+    buf[i] = x;
 }
 
 /// `min over lambda of C(lambda)^2 / (4 * lambda) * (1 + eps)`, rounded up, with
@@ -45,30 +74,37 @@ pub(super) fn lambda_cap(
     characters: &[&[(f64, i64)]],
     free: usize,
 ) -> f64 {
+    let take = free.min(5);
     let cap = |lambda: f64| {
         let mut c = (lambda * a0).next_up();
         for points in placed {
             c = add_up(c, value(points, lambda));
         }
-        let mut best: Vec<f64> = characters.iter().map(|points| value(points, lambda)).collect();
-        if free < best.len() {
-            best.select_nth_unstable_by(free, |a, b| b.total_cmp(a));
-            best.truncate(free);
-        }
-        for v in best {
-            c = add_up(c, v);
+        if take != 0 {
+            let mut best = [0.0f64; 5];
+            let mut len = 0usize;
+            for points in characters {
+                push_top(&mut best, &mut len, take, value(points, lambda));
+            }
+            for &v in &best[..len] {
+                c = add_up(c, v);
+            }
         }
         ((((c * c).next_up() / (4.0 * lambda)).next_up()) * (1.0 + eps).next_up()).next_up()
     };
     // Start at the optimum of the separate maxima: lambda = P / T.
     let max_g = |points: &[(f64, i64)]| points.iter().map(|e| e.0).fold(0.0, f64::max);
     let max_p = |points: &[(f64, i64)]| points.iter().map(|e| e.1).max().unwrap_or(0) as f64;
-    let mut g_free: Vec<f64> = characters.iter().map(|c| max_g(c)).collect();
-    let mut p_free: Vec<f64> = characters.iter().map(|c| max_p(c)).collect();
-    g_free.sort_by(|a, b| b.total_cmp(a));
-    p_free.sort_by(|a, b| b.total_cmp(a));
-    let power = placed.iter().map(|c| max_p(c)).sum::<f64>() + p_free.iter().take(free).sum::<f64>();
-    let gain = a0 + placed.iter().map(|c| max_g(c)).sum::<f64>() + g_free.iter().take(free).sum::<f64>();
+    let mut g_top = [0.0f64; 5];
+    let mut g_len = 0usize;
+    let mut p_top = [0.0f64; 5];
+    let mut p_len = 0usize;
+    for points in characters {
+        push_top(&mut g_top, &mut g_len, take, max_g(points));
+        push_top(&mut p_top, &mut p_len, take, max_p(points));
+    }
+    let power = placed.iter().map(|c| max_p(c)).sum::<f64>() + p_top[..p_len].iter().sum::<f64>();
+    let gain = a0 + placed.iter().map(|c| max_g(c)).sum::<f64>() + g_top[..g_len].iter().sum::<f64>();
     if !(power > 0.0 && gain > 0.0 && (power / gain).is_normal()) {
         return f64::INFINITY;
     }
@@ -78,7 +114,7 @@ pub(super) fn lambda_cap(
     let (mut lo, mut hi) = (centre - SPAN, centre + SPAN);
     let (mut x1, mut x2) = (hi - ratio * (hi - lo), lo + ratio * (hi - lo));
     let (mut f1, mut f2) = (at(x1), at(x2));
-    let mut best = f1.min(f2);
+    let mut best = f1.min(f2).min(at(centre));
     for _ in 0..STEPS {
         if f1 <= f2 {
             hi = x2;
@@ -121,20 +157,44 @@ impl LambdaTables {
         {
             return None;
         }
+        let ns = domain.snaps().len();
+        // Gains and Snap power increments do not depend on the leader profile, so one gain-descending choice order
+        // per member serves every profile: its Pareto frontier is a single linear scan keeping strictly larger power.
+        let orders: Vec<Vec<(usize, f64)>> = domain
+            .members()
+            .iter()
+            .map(|&m| {
+                let mut order: Vec<(usize, f64)> = (0..=ns)
+                    .map(|choice| {
+                        let w = if choice == 0 { 0 } else { b.w[m][choice - 1] };
+                        (choice, w as f64)
+                    })
+                    .collect();
+                order.sort_by(|a, c| {
+                    b.gains[m][c.0][0]
+                        .total_cmp(&b.gains[m][a.0][0])
+                        .then(c.1.total_cmp(&a.1))
+                        .then(a.0.cmp(&c.0))
+                });
+                order
+            })
+            .collect();
         let mut member = Vec::with_capacity(b.lead.len());
         let mut character = Vec::with_capacity(b.lead.len());
         for profile in 0..b.lead.len() {
             let mut rows = vec![Vec::new(); pool.members.len()];
             let mut by_character = std::collections::BTreeMap::<i64, Vec<(f64, i64)>>::new();
             for &m in domain.members() {
-                let points: Vec<_> = (0..=domain.snaps().len())
-                    .map(|choice| {
-                        let power = b.a[m] + b.lead[profile][m] + if choice == 0 { 0 } else { b.w[m][choice - 1] };
-                        // position-mean rows: every position holds the mean
-                        (b.gains[m][choice][0], power)
-                    })
-                    .collect();
-                rows[m] = pareto(points);
+                let mut points = Vec::new();
+                let mut best = i64::MIN;
+                for &(choice, _) in &orders[m] {
+                    let power = b.a[m] + b.lead[profile][m] + if choice == 0 { 0 } else { b.w[m][choice - 1] };
+                    if power > best {
+                        best = power;
+                        points.push((b.gains[m][choice][0], power));
+                    }
+                }
+                rows[m] = points;
                 by_character.entry(pool.members[m].character_id).or_default().extend_from_slice(&rows[m]);
             }
             member.push(rows);
@@ -159,15 +219,34 @@ impl NodeBound for LambdaTables {
         orders: &[([usize; 5], u128)],
     ) -> Option<i128> {
         let profile = self.profile[p.members[2]];
-        let placed: Vec<&[(f64, i64)]> =
-            SLOTS[..depth].iter().map(|&s| self.member[profile][p.members[s]].as_slice()).collect();
-        let taken: Vec<i64> = SLOTS[..depth].iter().map(|&s| pool.members[p.members[s]].character_id).collect();
-        let characters: Vec<&[(f64, i64)]> = self.character[profile]
-            .iter()
-            .filter(|(c, _)| !taken.contains(c))
-            .map(|(_, points)| points.as_slice())
-            .collect();
-        let cap = lambda_cap(self.a0, self.eps, &placed, &characters, 5 - depth);
+        let mut placed: [&[(f64, i64)]; 5] = [&[]; 5];
+        let mut taken = [i64::MIN; 5];
+        for (i, &s) in SLOTS[..depth].iter().enumerate() {
+            let m = p.members[s];
+            placed[i] = self.member[profile][m].as_slice();
+            taken[i] = pool.members[m].character_id;
+        }
+        let entries = &self.character[profile];
+        let mut stack: [&[(f64, i64)]; 128] = [&[]; 128];
+        let mut overflow: Vec<&[(f64, i64)]> = Vec::new();
+        let characters: &[&[(f64, i64)]] = if entries.len() <= stack.len() {
+            let mut n = 0usize;
+            for (c, points) in entries {
+                if !taken[..depth].contains(c) {
+                    stack[n] = points.as_slice();
+                    n += 1;
+                }
+            }
+            &stack[..n]
+        } else {
+            for (c, points) in entries {
+                if !taken[..depth].contains(c) {
+                    overflow.push(points.as_slice());
+                }
+            }
+            &overflow
+        };
+        let cap = lambda_cap(self.a0, self.eps, &placed[..depth], characters, 5 - depth);
         if !cap.is_finite() || cap >= i64::MAX as f64 {
             return None;
         }

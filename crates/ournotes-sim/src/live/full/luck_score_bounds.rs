@@ -43,7 +43,8 @@ pub(super) use bounds::complete_bounds_recording;
 use bounds::{checked_support, luck_score_bounds_internal};
 pub use exact::{LuckExactNote, LuckExactProfile, LuckExactRange, LuckExactScore, luck_exact_score};
 pub use exact_orders::{
-    LuckExactOrders, LuckExactOrdersProfile, lottery_free_orders, luck_exact_orders, luck_exact_orders_power_twin,
+    LotteryFreePlan, LuckExactOrders, LuckExactOrdersProfile, lottery_free_orders, luck_exact_orders, luck_exact_orders_power_twin,
+    prepare_lottery_free_plan, prepare_lottery_free_plan_limited,
     luck_exact_orders_with_laws, luck_order_laws,
 };
 pub use joint::luck_joint_score;

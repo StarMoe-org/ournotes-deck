@@ -703,19 +703,33 @@ impl Engine<'_, '_> {
             self.splice_skills = Some(Arc::new(ournotes_sim::live::full::luck_skills(self.pool.master)?));
         }
         let skills = self.lottery_free.as_ref().or(self.splice_skills.as_ref()).expect("filled above").clone();
-        let spliced = ournotes_sim::live::full::lottery_free_orders(
-            self.pool.master,
-            &skills,
-            &input.performers,
-            &input.notes,
-            &input.events,
-            input.params,
-            setup,
-            &input.play,
-            &input.delta_times,
-            input.rank_confirmations.as_deref(),
-            orders,
-        );
+        let key = (input.performers.clone(), orders.to_vec());
+        let cached = self.lottery_free_plans.get(&key).cloned();
+        let plan = match cached {
+            Some(plan) => Ok(plan),
+            None => ournotes_sim::live::full::prepare_lottery_free_plan_limited(
+                self.pool.master,
+                &skills,
+                &input.performers,
+                &input.notes,
+                &input.events,
+                input.params,
+                setup,
+                &input.play,
+                &input.delta_times,
+                input.rank_confirmations.as_deref(),
+                orders,
+                1,
+            )
+            .map(|plan| {
+                let rc = Rc::new(plan);
+                if self.lottery_free_plans.len() < 64 {
+                    self.lottery_free_plans.insert(key, rc.clone());
+                }
+                rc
+            }),
+        };
+        let spliced = plan.and_then(|plan| plan.scores(input.params.total_power));
         match spliced {
             Ok(scores) => {
                 self.tel.leaves.free_spliced += 1;
@@ -878,6 +892,7 @@ mod search_optimization_tests {
             certified: None,
             lottery_free: None,
             splice_skills: None,
+            lottery_free_plans: Default::default(),
             seen: HashSet::new(),
             fifo: VecDeque::new(),
             team_scores: team_scores::TeamScores::new(64),

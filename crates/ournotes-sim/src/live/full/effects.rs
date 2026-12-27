@@ -72,6 +72,91 @@ pub(super) struct LiveSkill {
     pub(super) parent_state: u8,
     pub(super) trigger: TriggerResult,
     pub(super) effects: Vec<LiveEffect>,
+    /// `Some(guard)`: on a frame with no chart events and no Gekisou range state updates whose time is below
+    /// `guard` (and no judged notes when `quiet_needs_no_judged`), the phase loop leaves this skill unchanged.
+    pub(super) quiet_guard: Option<i64>,
+    pub(super) quiet_needs_no_judged: bool,
+}
+
+impl LiveSkill {
+    /// Whether a quiet frame at `t` leaves this skill unchanged (see [`Self::refresh_quiet`]).
+    #[inline]
+    pub(super) fn quiet_at(&self, t: i64, judged_empty: bool) -> bool {
+        self.quiet_guard.is_some_and(|g| t < g && (!self.quiet_needs_no_judged || judged_empty))
+    }
+
+    #[inline]
+    pub(super) fn quiet_guard(&self) -> Option<i64> {
+        self.quiet_guard
+    }
+
+    /// Recomputes the quiet-frame guard and whether it needs no judged notes, assuming Gekisou is on.
+    pub(super) fn refresh_quiet(&mut self, rows: &[EffectRow], gk_present: bool) {
+        self.quiet_guard = None;
+        self.quiet_needs_no_judged = false;
+        if self.parent_state != EXECUTING {
+            return;
+        }
+        let (guard, needs_no_judged) = match self.quiet_guard_with(rows, false, gk_present) {
+            Some(guard) => (guard, false),
+            None => match self.quiet_guard_with(rows, true, gk_present) {
+                Some(guard) => (guard, true),
+                None => return,
+            },
+        };
+        self.quiet_guard = Some(guard);
+        self.quiet_needs_no_judged = needs_no_judged;
+    }
+
+    fn quiet_guard_with(&self, rows: &[EffectRow], judged_empty: bool, gk_present: bool) -> Option<i64> {
+        let mut guard = i64::MAX;
+        for e in &self.effects {
+            match e.state.state {
+                STAY => {
+                    // The frame loop resets the trigger before phases; an effect in STAY evaluates its condition
+                    // but ignores the answer, so only a side-effect-free condition is a no-op.
+                    if let Some(c) = &e.condition
+                        && !c.pure_when_trigger_false()
+                    {
+                        return None;
+                    }
+                }
+                EXECUTING => {
+                    if let Some(c) = &e.cumulative
+                        && !c.quiet_for_judged(judged_empty)
+                    {
+                        return None;
+                    }
+                    let release_quiet = match &e.release {
+                        None => Some(false),
+                        Some(c) => c.quiet_answer(judged_empty, true, gk_present),
+                    };
+                    if release_quiet != Some(false) {
+                        return None;
+                    }
+                    let row = &rows[e.row];
+                    if row.applier.observes(EXECUTING) && !matches!(row.effect_type, 2001 | 2003) {
+                        return None;
+                    }
+                    let end = if e.act.is_nan() || e.act <= 0.0 {
+                        i64::MAX
+                    } else {
+                        let dur = e.act * 1000f32 + e.state.extended_ms;
+                        if dur.is_nan() || dur >= i32::MAX as f32 {
+                            i64::MAX
+                        } else {
+                            i64::from(e.state.execute_ms)
+                                .saturating_add(i64::from(crate::num::floor_to_i32(dur)))
+                                .saturating_add(1)
+                        }
+                    };
+                    guard = guard.min(end);
+                }
+                _ => return None,
+            }
+        }
+        Some(guard)
+    }
 }
 
 #[derive(Clone, Debug)]

@@ -152,7 +152,10 @@ pub(super) fn condition_skill(
         } else {
             None
         };
-        rows.push(effect_row(master, &r));
+        let row = effect_row(master, &r);
+        let applier_executing = row.applier.observes(EXECUTING);
+        let effect_type = r.effect_type;
+        rows.push(row);
         effects.push(CondEffect {
             effect_id,
             trigger_type: r.trigger_type,
@@ -164,6 +167,8 @@ pub(super) fn condition_skill(
             reset,
             row: rows.len() - 1,
             cumulative,
+            applier_executing,
+            effect_type,
         });
         release_groups.push(r.release_group);
     }

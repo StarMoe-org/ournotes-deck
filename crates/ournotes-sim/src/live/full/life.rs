@@ -72,9 +72,13 @@ type LifePage = Vec<(u8, LifeCommand)>;
 #[derive(Clone, Debug)]
 pub(crate) struct LifeController {
     initial_life: i32,
+    /// LifeParameter.BaseMaxLife (+0x1c): fixed at construction, base of every UpdateLifeMax recompute.
+    base_max_life: i32,
+    /// LifeParameter.MaxLife / InternalMaxLife (+0x14): recomputed by UpdateLifeMax as BaseMaxLife + sum.
     internal_max_life: i32,
     pub current_life: i32,
     damage: std::sync::Arc<FxHashMap<i64, i64>>,
+    damage_lut: [i32; 8],
     guard_ids: Vec<i32>,
     guard_id_counter: i32,
     reduction_ids: FxHashMap<i32, i32>,
@@ -83,6 +87,7 @@ pub(crate) struct LifeController {
     max_life_id_counter: i32,
     max_frame: i32,
     commands: Vec<Option<std::sync::Arc<LifePage>>>,
+    command_count: u32,
     cached_complete_frame: i32,
     cached_life: i32,
     cached_guard: i32,
@@ -96,11 +101,19 @@ impl LifeController {
             return Err(Error::Game("life command log: negative frame count".into()));
         }
         let pages = (max_frame as usize).div_ceil(1 << LIFE_PAGE_SHIFT);
+        let mut damage_lut = [i32::MIN; 8];
+        for (k, &v) in damage.iter() {
+            if (0..8).contains(k) {
+                damage_lut[*k as usize] = v as i32;
+            }
+        }
         Ok(LifeController {
             initial_life: life,
+            base_max_life: life,
             internal_max_life: life,
             current_life: life,
             damage: std::sync::Arc::new(damage),
+            damage_lut,
             guard_ids: Vec::new(),
             guard_id_counter: 0,
             reduction_ids: FxHashMap::default(),
@@ -109,6 +122,7 @@ impl LifeController {
             max_life_id_counter: 0,
             max_frame,
             commands: vec![None; pages],
+            command_count: 0,
             cached_complete_frame: -1,
             cached_life: 0,
             cached_guard: 0,
@@ -152,6 +166,7 @@ impl LifeController {
             i -= 1;
         }
         list.insert(i, (off, cmd));
+        self.command_count = self.command_count.saturating_add(1);
         if f <= self.cached_complete_frame {
             // Native AddCommand and InvalidateCache reset the entire 16-byte cache
             // at offsets 0x64..0x73: complete frame, life, guard, and reduction.
@@ -168,10 +183,18 @@ impl LifeController {
         if judgement == WAIT || judgement == PASS {
             return Ok(());
         }
-        let d = *self
-            .damage
-            .get(&(judgement as i64))
-            .ok_or_else(|| Error::Game(format!("judgement {judgement} has no damage entry")))? as i32;
+        let d = if (0..8).contains(&judgement) {
+            let d = self.damage_lut[judgement as usize];
+            if d == i32::MIN {
+                return Err(Error::Game(format!("judgement {judgement} has no damage entry")));
+            }
+            d
+        } else {
+            *self
+                .damage
+                .get(&(judgement as i64))
+                .ok_or_else(|| Error::Game(format!("judgement {judgement} has no damage entry")))? as i32
+        };
         if d > 0 {
             self.add_command(LifeCommand {
                 time_ms,
@@ -246,9 +269,10 @@ impl LifeController {
     }
 
     fn update_life_max(&mut self) {
-        // This updates the current maximum, not the initial maximum, and is not a time-stamped command.
+        // Native LiveLifeController.UpdateLifeMax (0x59A293C): MaxLife = BaseMaxLife + sum(active limit values).
+        // Updates the cap directly (not a time-stamped command) and does not invalidate the life cache.
         let sum = self.max_life_limits.values().fold(0i32, |a, &v| a.wrapping_add(v));
-        self.internal_max_life = self.internal_max_life.wrapping_add(sum);
+        self.internal_max_life = self.base_max_life.wrapping_add(sum);
     }
 
     pub(crate) fn enable_guard(&mut self, time_ms: i32) -> Result<i32, Error> {
@@ -303,6 +327,9 @@ impl LifeController {
     /// Life at a music time. Adding a command in a completed frame invalidates the
     /// entire cache, so the next query folds the log again from initial life.
     pub(crate) fn get_life_at_ms(&mut self, ms: i32) -> Result<i32, Error> {
+        if self.command_count == 0 {
+            return Ok(self.initial_life);
+        }
         let f = self.frame_of(ms);
         let c = self.cached_complete_frame;
         let (full, mut life, mut guard, mut reduction, start) = if c < 0 || f <= c {
@@ -313,7 +340,7 @@ impl LifeController {
         let end_k = f.max(start);
         if start < end_k {
             let max_page = self.commands.len();
-            if start >= self.max_frame || end_k - 1 >= self.max_frame {
+            if start >= self.max_frame || end_k > self.max_frame {
                 return Err(Error::Game("life frame out of range".into()));
             }
             let first_page = (start as usize) >> LIFE_PAGE_SHIFT;
@@ -493,21 +520,54 @@ mod tests {
     }
 
     #[test]
-    fn life_limit_updates_accumulate_on_the_current_maximum() {
+    fn life_limit_sums_onto_base_max_life() {
+        // Client 1.3.1 LiveLifeController.UpdateLifeMax (0x59A293C, +0x1c BaseMaxLife -> +0x14 MaxLife).
         let mut c = controller();
         let a = c.add_life_limit(100).unwrap();
         assert_eq!(c.internal_max_life, 1100);
         let b = c.add_life_limit(200).unwrap();
-        assert_eq!(c.internal_max_life, 1400);
+        assert_eq!(c.internal_max_life, 1300);
         c.subtract_life_limit(a);
-        assert_eq!(c.internal_max_life, 1600);
+        assert_eq!(c.internal_max_life, 1200);
         c.subtract_life_limit(b);
         c.subtract_life_limit(b);
-        assert_eq!(c.internal_max_life, 1600);
+        assert_eq!(c.internal_max_life, 1000);
         c.recovery(0, 5000, false).unwrap();
-        assert_eq!(c.get_life_at_ms(0).unwrap(), 1600);
+        assert_eq!(c.get_life_at_ms(0).unwrap(), 1000);
         c.recovery(1, 5000, true).unwrap();
-        assert_eq!(c.get_life_at_ms(1).unwrap(), 3200);
+        assert_eq!(c.get_life_at_ms(1).unwrap(), 2000);
+    }
+
+    /// Native LiveLifeController.UpdateLifeMax (0x59A293C) computes MaxLife (LifeParameter+0x14) as
+    /// BaseMaxLife (+0x1c) + sum of active max-life limit values, never adding onto the current MaxLife.
+    #[test]
+    fn life_limit_uses_base_max_plus_sum_and_expires_back_to_base() {
+        let mut c = controller();
+        let a = c.add_life_limit(100).unwrap();
+        assert_eq!(c.max_life(), 1100);
+        let b = c.add_life_limit(200).unwrap();
+        assert_eq!(c.max_life(), 1300, "two active limits must sum onto base max, not current max");
+        c.subtract_life_limit(a);
+        assert_eq!(c.max_life(), 1200);
+        c.subtract_life_limit(b);
+        assert_eq!(c.max_life(), 1000, "expiring all limits must restore BaseMaxLife");
+    }
+
+    #[test]
+    fn life_limit_expiry_restores_recovery_cap() {
+        let mut c = controller();
+        let id = c.add_life_limit(-400).unwrap();
+        assert_eq!(c.max_life(), 600);
+        c.damage(50, 800, true).unwrap();
+        c.recovery(100, 5000, false).unwrap();
+        assert_eq!(c.get_life_at_ms(120).unwrap(), 600, "while -400 limit is active, heal caps at 600");
+
+        c.subtract_life_limit(id);
+        assert_eq!(c.max_life(), 1000, "after expiry BaseMaxLife cap is restored");
+        c.recovery(200, 5000, false).unwrap();
+        assert_eq!(c.get_life_at_ms(220).unwrap(), 1000, "after expiry recovery reaches 1000, not stuck at 600");
+        c.recovery(400, 5000, true).unwrap();
+        assert_eq!(c.get_life_at_ms(420).unwrap(), 2000, "over-heal cap is twice restored MaxLife");
     }
 
     #[test]

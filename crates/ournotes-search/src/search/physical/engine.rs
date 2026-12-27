@@ -6,6 +6,10 @@ use super::*;
 #[path = "prepared_context_tests.rs"]
 mod prepared_context_tests;
 
+pub(super) type LotteryFreePlanKey = ([ournotes_sim::live::full::Performer; 5], Vec<[usize; 5]>);
+pub(super) type LotteryFreePlanCache =
+    std::collections::HashMap<LotteryFreePlanKey, std::rc::Rc<ournotes_sim::live::full::LotteryFreePlan>>;
+
 pub(super) struct Engine<'a, 'm> {
     /// How the payoffs of a team's performance orders combine into the team's value.
     pub(super) aggregation: Aggregation,
@@ -37,6 +41,8 @@ pub(super) struct Engine<'a, 'm> {
     pub(super) lottery_free: Option<std::sync::Arc<ournotes_sim::live::full::LuckSkills>>,
     /// The same skills for the rotation splice of lottery-free orders when the decks play as they are.
     pub(super) splice_skills: Option<std::sync::Arc<ournotes_sim::live::full::LuckSkills>>,
+    /// Prepared lottery-free rotation plans keyed by performers and requested orders; replay only depends on power.
+    pub(super) lottery_free_plans: LotteryFreePlanCache,
     pub(super) seen: HashSet<PhysicalDeck>,
     pub(super) fifo: VecDeque<PhysicalDeck>,
     pub(super) team_scores: team_scores::TeamScores,

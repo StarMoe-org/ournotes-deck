@@ -342,6 +342,10 @@ impl LiveModel {
                 self.apply(item)?;
             }
         }
+        self.cond_asleep_valid = false;
+        self.cond_quiet_valid = false;
+        self.live_quiet_valid = false;
+        self.quiet_steady_valid = false;
         let gk = self.gk.as_mut().expect("Gekisou checked above");
         let mut handle = Handle { sc: &mut self.scorectl, score: &mut self.score };
         let mut env = Env { random: &mut self.random, handle: &mut handle };

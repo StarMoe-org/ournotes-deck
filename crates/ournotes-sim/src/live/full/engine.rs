@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 use super::conditions::{CheckCtx, Checker, Cumulative};
 use super::gekisou::{Controller, M_ALL};
 use crate::error::Error;
-use crate::num::{FxHashMap, ceil_to_i32};
+use crate::num::{FxHashMap, ceil_to_i32, floor_to_i32};
 
 pub(crate) const STAY: u8 = 0;
 pub(crate) const EXECUTE_FRAME: u8 = 2;
@@ -20,8 +20,10 @@ pub(crate) const END_FRAME: u8 = 4;
 pub(crate) const ONE_SHOT: i64 = 1;
 pub(crate) const SUSTAINED: i64 = 2;
 
-/// Effect updaters per effect.
-const POOL: usize = 5;
+/// Effect updaters per condition effect: native `_supportSkillEffectStateCreateCount = 9` for `SkillType` Support(3),
+/// Gekisou(4) and GekisouSupport(5) (`SkillStatus` `0x59f2840`-`0x59f2888`, `.cctor` `0x59fbf78` loads `(5, 9)`).
+/// `LiveSkill` (`SkillType` Live=1) keeps its separate 5-instance pool in `LivePool`. Aliases `CONDITION_POOL_SIZE`.
+const POOL: usize = super::CONDITION_POOL_SIZE;
 
 /// Shared by the real trigger updater and the LUCK replay's direct 7021 probes.
 pub(crate) fn mission_gate_open(gate: Option<i64>, ctx: &CheckCtx) -> Result<bool, Error> {
@@ -129,6 +131,11 @@ pub(crate) struct UpdateCheckers<'c> {
     pub release: Option<&'c mut Checker>,
 }
 
+#[cold]
+fn invalid_effect_state(s: u8) -> Error {
+    Error::Game(format!("effect state {s} out of range"))
+}
+
 /// One update of an effect state.
 pub(crate) fn effect_update(
     st: &mut EffectState,
@@ -202,7 +209,7 @@ pub(crate) fn effect_update(
             st.state = STAY;
             Ok(true)
         }
-        s => Err(Error::Game(format!("effect state {s} out of range"))),
+        s => Err(invalid_effect_state(s)),
     }
 }
 
@@ -232,6 +239,10 @@ pub(crate) struct CondEffect {
     pub row: usize,
     /// The cumulative condition (each effect updater counts its own).
     pub cumulative: Option<Cumulative>,
+    /// Whether the effect row's applier observes an updater in `EXECUTING` state.
+    pub(super) applier_executing: bool,
+    /// The effect row's effect type (diagnostics only).
+    pub(super) effect_type: i64,
 }
 
 /// An effect updater of a condition skill: its own state, release checker and cumulative counter.
@@ -347,6 +358,16 @@ pub(crate) struct ConditionSkillUpdater {
     /// The gate keeps this frame's triggers closed (or the live finished) and no one-shot instance executes: every
     /// phase of the frame then only clears the trigger cache.
     gated_frame: bool,
+    /// `Some(guard)`: on a frame with no chart events and no Gekisou range state updates whose time is below
+    /// `guard` (and no judged notes when `quiet_needs_no_judged`), [`Self::update_active`] leaves the skill
+    /// unchanged (see `refresh_quiet`).
+    quiet_guard: Option<i64>,
+    /// Whether skipping a quiet frame would skip the `touched_skills` mark of an executing one-shot instance.
+    quiet_touches: bool,
+    /// Whether a quiet frame for this skill also needs no judged notes.
+    quiet_needs_no_judged: bool,
+    /// A timed sustained effect can never satisfy the quiet-frame guard.
+    quiet_never: bool,
 }
 
 impl ConditionSkillUpdater {
@@ -409,7 +430,8 @@ impl ConditionSkillUpdater {
             }
         }
         let n = effects.len();
-        Ok(ConditionSkillUpdater {
+        let quiet_never = sustained.iter().flatten().any(|s| s.timed);
+        let updater = ConditionSkillUpdater {
             effects,
             sorted,
             updaters,
@@ -423,7 +445,149 @@ impl ConditionSkillUpdater {
             idle_plan,
             idle_frame: false,
             gated_frame: false,
-        })
+            quiet_guard: None,
+            quiet_touches: false,
+            quiet_needs_no_judged: false,
+            quiet_never,
+        };
+        Ok(updater)
+    }
+
+    /// The cached quiet-frame guard (see the field).
+    #[inline]
+    pub(crate) fn quiet_guard(&self) -> Option<i64> {
+        self.quiet_guard
+    }
+
+    /// Whether skipping a quiet frame would skip the `touched_skills` mark of an executing one-shot instance.
+    #[inline]
+    pub(crate) fn quiet_touches(&self) -> bool {
+        self.quiet_touches
+    }
+
+    /// Whether a quiet frame for this skill also needs no judged notes.
+    #[inline]
+    pub(crate) fn quiet_needs_no_judged(&self) -> bool {
+        self.quiet_needs_no_judged
+    }
+
+    /// The quiet-frame guard with no judged notes (`judged_empty`) or with arbitrary judged notes; `None` when
+    /// the skill cannot be proved unchanged. Assumes Gekisou is on (the frame loop only consults the guard then).
+    fn quiet_guard_with(&self, judged_empty: bool, gk_present: bool) -> Option<i64> {
+        let quiet = |c: &Option<Checker>| -> Option<bool> {
+            match c {
+                None => Some(false),
+                Some(c) => c.quiet_answer(judged_empty, true, gk_present),
+            }
+        };
+        let mut guard = i64::MAX;
+        for (e, ef) in self.effects.iter().enumerate() {
+            let trigger = quiet(&ef.trigger)?;
+            let reset = quiet(&ef.reset)?;
+            if reset {
+                return None;
+            }
+            if ef.trigger_type == ONE_SHOT {
+                if trigger {
+                    return None;
+                }
+                continue;
+            }
+            if ef.trigger_type != SUSTAINED {
+                return None;
+            }
+            let s = self.sustained[e].as_ref()?;
+            if s.timed || !s.executing.is_empty() {
+                return None;
+            }
+            let cond = match &ef.condition {
+                None => true,
+                Some(Checker::Fixed(b)) => *b,
+                Some(Checker::Not(inner)) => match &**inner {
+                    Checker::Fixed(b) => !*b,
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            if !trigger {
+                // A false trigger ends any running sustained instance; only an inactive effect is a no-op.
+                if s.enabled || s.current.is_some() {
+                    return None;
+                }
+                continue;
+            }
+            // A triggered sustained effect: an enabled effect whose current instance already executes (or whose
+            // constant condition is false) leaves the step unchanged.
+            if !s.enabled {
+                return None;
+            }
+            if let Some(c) = s.current {
+                let u = &self.updaters[c];
+                if u.state.state != EXECUTING || u.cumulative.is_some() {
+                    return None;
+                }
+            } else if cond {
+                return None;
+            }
+        }
+        for &u in &self.executing {
+            let updater = &self.updaters[u];
+            if updater.state.state != EXECUTING {
+                return None;
+            }
+            if let Some(c) = &updater.cumulative
+                && !c.quiet_for_judged(judged_empty)
+            {
+                return None;
+            }
+            let release_quiet = match &updater.release {
+                None => Some(false),
+                Some(c) => c.quiet_answer(judged_empty, true, gk_present),
+            };
+            if release_quiet != Some(false) {
+                return None;
+            }
+            let ef = &self.effects[updater.effect];
+            if ef.applier_executing && !matches!(ef.effect_type, 2001 | 2003) {
+                return None;
+            }
+            let act = self.effects[updater.effect].act;
+            let end = if act.is_nan() || act <= 0.0 {
+                i64::MAX
+            } else {
+                let dur = act * 1000f32 + updater.state.extended_ms;
+                if dur.is_nan() || dur >= i32::MAX as f32 {
+                    i64::MAX
+                } else {
+                    i64::from(updater.state.execute_ms)
+                        .saturating_add(i64::from(floor_to_i32(dur)))
+                        .saturating_add(1)
+                }
+            };
+            guard = guard.min(end);
+        }
+        Some(guard)
+    }
+
+    /// Recomputes [`Self::quiet_guard`], [`Self::quiet_touches`] and [`Self::quiet_needs_no_judged`] from the current
+    /// state, assuming Gekisou is on when `gk_present` (the frame loop only consults the guard on such frames).
+    fn refresh_quiet(&mut self, gk_present: bool) {
+        if self.quiet_never {
+            return;
+        }
+        self.quiet_guard = None;
+        self.quiet_touches = false;
+        self.quiet_needs_no_judged = false;
+        let (guard, needs_no_judged) = match self.quiet_guard_with(false, gk_present) {
+            Some(guard) => (guard, false),
+            None => match self.quiet_guard_with(true, gk_present) {
+                Some(guard) => (guard, true),
+                None => return,
+            },
+        };
+        self.quiet_touches = !self.executing.is_empty();
+        self.quiet_guard = Some(guard);
+        self.quiet_needs_no_judged = needs_no_judged;
     }
 
     /// Whether the Gekisou gate lets the triggers be checked this frame.
@@ -506,6 +670,9 @@ impl ConditionSkillUpdater {
                 found |= super::nominal_expectation::condition_checker(&mut updater.release)?;
             }
         }
+        self.quiet_guard = None;
+        self.quiet_touches = false;
+        self.quiet_needs_no_judged = false;
         Ok(found)
     }
 
@@ -520,6 +687,9 @@ impl ConditionSkillUpdater {
                 condition.fold_life(range);
             }
         }
+        self.quiet_guard = None;
+        self.quiet_touches = false;
+        self.quiet_needs_no_judged = false;
     }
 
     /// Effect metadata stays private so a compiled idle plan cannot be invalidated
@@ -530,6 +700,18 @@ impl ConditionSkillUpdater {
 
     pub(crate) fn gate_mission(&self) -> Option<i64> {
         self.gate
+    }
+
+    /// Whether this skill carries a compiled idle trigger plan (for the frame sleep-mask cache).
+    #[inline]
+    pub(crate) fn has_idle_plan(&self) -> bool {
+        self.idle_plan.is_some()
+    }
+
+    /// Whether a one-shot effect instance of this skill is executing.
+    #[inline]
+    pub(crate) fn is_executing(&self) -> bool {
+        !self.executing.is_empty()
     }
 
     /// Moves the skill from performance position `from` to `map[from]`: effect ids (whose last digit is the position),
@@ -632,7 +814,11 @@ impl ConditionSkillUpdater {
         if self.idle_frame || self.gated_frame {
             return Ok(());
         }
-        self.update_active(phase, inp, ctx, updated)
+        let result = self.update_active(phase, inp, ctx, updated);
+        if result.is_ok() {
+            self.refresh_quiet(ctx.gk.is_some());
+        }
+        result
     }
 
     /// The non-idle part of [`ConditionSkillUpdater::update_into`]; `updated` arrives empty.
@@ -657,8 +843,24 @@ impl ConditionSkillUpdater {
         }
         if !self.trigger_checked {
             self.trigger_checked = true;
-            self.cache.iter_mut().for_each(|c| *c = None);
-            if inp.is_live_finished || !self.gate_open(ctx)? {
+            // `sorted` is a permutation of 0..effects.len() (and cache.len() == effects.len()), so on the
+            // non-early-return path every cache slot is overwritten with Some(tr) below before it is read.
+            // Only the early returns need the all-None cache. `inp.is_live_finished` must short-circuit
+            // `gate_open` exactly as the original `||` did, and a gate_open error must still leave cache all None
+            // and skip finish_update (propagating before it).
+            let gate_ok = if inp.is_live_finished {
+                false
+            } else {
+                match self.gate_open(ctx) {
+                    Ok(open) => open,
+                    Err(e) => {
+                        self.cache.fill(None);
+                        return Err(e);
+                    }
+                }
+            };
+            if !gate_ok {
+                self.cache.fill(None);
                 self.finish_update(done);
                 return Ok(());
             }
@@ -938,6 +1140,8 @@ mod lifecycle_tests {
             reset: None,
             row: 0,
             cumulative: None,
+            applier_executing: false,
+            effect_type: 0,
         };
         ConditionSkillUpdater::new(vec![e], |_| Ok(None), None).unwrap()
     }
@@ -979,12 +1183,43 @@ mod lifecycle_tests {
     }
 
     #[test]
+    fn one_shot_pool_allocates_nine_concurrent_instances_before_skipping() {
+        // Native SkillStatus creates _supportSkillEffectStateCreateCount = 9 SkillEffectState/Updater instances per
+        // effect for SkillType Support(3)/Gekisou(4)/GekisouSupport(5) (0x59f2840-0x59f2888; .cctor 0x59fbf78 loads
+        // (5, 9) from 0x213d460), and ConditionSkillUpdater pushes all of them onto the ONE_SHOT Stack.
+        let e = CondEffect {
+            effect_id: 1,
+            trigger_type: ONE_SHOT,
+            act: 1.0,
+            phase: 2,
+            trigger: Some(Checker::Fixed(true)),
+            condition: None,
+            execute_limit: 0,
+            reset: None,
+            row: 0,
+            cumulative: None,
+            applier_executing: false,
+            effect_type: 0,
+        };
+        let mut u = ConditionSkillUpdater::new(vec![e], |_| Ok(None), None).unwrap();
+        for k in 0..9usize {
+            step(&mut u, k as i32 * 40, false, &[]).unwrap();
+            assert_eq!(u.executing.len(), k + 1, "concurrent one-shot instance {} must allocate from the pool", k + 1);
+        }
+        // All 9 instances are still within their 1000 ms duration: native Stack is empty and skips without Pop,
+        // so the 10th trigger must neither start a new instance nor drop an active one.
+        step(&mut u, 360, false, &[]).unwrap();
+        assert_eq!(u.executing.len(), 9);
+        assert!(u.stacks[0].is_empty());
+    }
+
+    #[test]
     fn timed_sustained_allocates_before_updating_older_instances() {
         let mut u = timed(Some(Checker::Fixed(true)));
-        for i in 0..5 {
+        for i in 0..9 {
             step(&mut u, i * 100, false, &[]).unwrap();
         }
-        assert_eq!(u.sustained[0].as_ref().unwrap().executing.len(), 5);
+        assert_eq!(u.sustained[0].as_ref().unwrap().executing.len(), 9);
         assert!(u.execute_count.is_empty()); // OneShot execute limits do not govern sustained allocation.
         assert!(matches!(step(&mut u, 5000, false, &[]), Err(Error::Game(_))));
     }
@@ -997,15 +1232,19 @@ mod lifecycle_tests {
         u.effects[0].trigger = Some(Checker::Fixed(false));
         assert_eq!(step(&mut u, 200, false, &[]).unwrap(), vec![0, 1]);
         assert_eq!(u.updaters[0].state.state, END_FRAME);
-        assert_eq!(u.sustained[0].as_ref().unwrap().queue.iter().copied().collect::<Vec<_>>(), vec![2, 3, 4, 0, 1]);
+        assert_eq!(
+            u.sustained[0].as_ref().unwrap().queue.iter().copied().collect::<Vec<_>>(),
+            vec![2, 3, 4, 5, 6, 7, 8, 0, 1]
+        );
         u.effects[0].trigger = Some(Checker::Fixed(true));
-        for t in [300, 400, 500] {
-            step(&mut u, t, false, &[]).unwrap();
+        // Dequeue 2..=8 over the first 7 triggers (t=300..540); the 8th trigger at t=580 dequeues instance 0.
+        for k in 0..7 {
+            step(&mut u, 300 + k * 40, false, &[]).unwrap();
         }
-        let changed = step(&mut u, 600, false, &[]).unwrap();
+        let changed = step(&mut u, 580, false, &[]).unwrap();
         assert!(changed.contains(&0));
         assert_eq!(u.updaters[0].state.state, STAY); // Dequeued EndFrame updates to Stay, not ExecuteFrame.
-        assert_eq!(u.sustained[0].as_ref().unwrap().executing, vec![2, 3, 4]);
+        assert_eq!(u.sustained[0].as_ref().unwrap().executing, vec![2, 3, 4, 5, 6, 7, 8]);
     }
 
     #[test]

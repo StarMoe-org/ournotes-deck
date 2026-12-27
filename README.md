@@ -87,7 +87,7 @@ Power/Skip 使用专用规范成员集合搜索。实打 Live/PT 以队伍（队
 - 随机数；
 - 评级与活动点数。
 
-对照时还运行故意改错的版本，以确认比较确实能发现差异。编成五槽求和与各项加成的构建是纯整数代码，按函数移植。整场演出与客户端的逐帧对照方法及复现步骤见[原生对照验证](docs/native-validation.md)；重放客户端参考向量的测试在 `native-fixtures` feature 之后。1.3.1 的 Solo / MultiLive 完成时区间分、条件 5022、Try / Battle / Arena 场景与跳过分数档位由 `client_1_3_1`、`client_1_3_1_search` 等回归覆盖；原生库静态核对与回归范围见该文档。
+对照时还运行故意改错的版本，以确认比较确实能发现差异。编成五槽求和与各项加成的构建是纯整数代码，按函数移植。整场演出与客户端的逐帧对照方法及复现步骤见[原生对照验证](docs/native-validation.md)；重放客户端参考向量的测试在 `native-fixtures` feature 之后。1.3.1 的 Solo / MultiLive 完成时区间分、条件 5022 / 2004 / 7000 / 7005、条件技能池容量 9、`UpdateLifeMax`、`FinishedAllNoteUpdate`、Try / Challenge / Battle / Arena 场景与跳过分数档位由 `client_1_3_1`、`client_1_3_1_search`、`gekisou_rule_tests`、`finished_notes_tests`、`rank_freeze_invariance_tests`、`frozen_rank_bounds` 与 `r3_adversarial_fuzz` 等回归覆盖；原生库静态核对与回归范围见该文档。
 
 **搜索精确。** `Complete` 的搜索结果恰为全部合法编成上的规范 Top-K。剪枝只使用在游戏运算下已证明可采纳的上界（证明见
 [docs/search.md](docs/search.md)）。搜索结果与独立的穷举实现逐项比较，穷举不共用任何上界、分解或 Top-K 代码；含 snap 技能时，

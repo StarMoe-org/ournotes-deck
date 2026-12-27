@@ -574,9 +574,11 @@ impl<'a> SnapLive<'a> {
             let next = gids.len() as u32;
             let mut cg = vec![*gids.entry(Vec::new()).or_insert(next)];
             let mut of = Vec::with_capacity(t.snaps.len());
+            let mut active_refs = Vec::new();
+            let kind5_ablated = ablated(ablate::CLASS_KEY);
             for (j, per) in snap_rows.iter().enumerate() {
+                active_refs.clear();
                 let mut key: ClassKey = Vec::new();
-                let mut rows = Vec::new();
                 let gk_skills = if has_gk { &snap_gk_rows[j][..] } else { &[][..] };
                 for (kind, skill) in per.iter().map(|x| (3, x)).chain(gk_skills.iter().map(|x| (5, x))) {
                     let mut sk = Vec::new();
@@ -585,6 +587,7 @@ impl<'a> SnapLive<'a> {
                         if st != Status::Active {
                             continue;
                         }
+                        active_refs.push((r, can_start, event_bound, kind));
                         let cond = env.group(r.condition, a)?;
                         sk.push(RowSig {
                             trigger_type: r.trigger_type,
@@ -601,15 +604,31 @@ impl<'a> SnapLive<'a> {
                             targets: r.targets.clone(),
                             max_value: if r.gk || r.effect_type == 2001 { r.max_value } else { 0 },
                         });
-                        rows.push(active_row(&env, r, can_start, event_bound)?);
                     }
                     if !(sk.is_empty() || kind == 5 && ablated(ablate::CLASS_KEY)) {
                         key.push((kind, skill.first().map_or(0, |r| r.gate), sk));
                     }
                 }
                 let c = match keys.get(&key) {
-                    Some(&c) => c,
+                    Some(&c) => {
+                        if kind5_ablated {
+                            // Under CLASS_KEY ablation kind-5 active rows do not enter `key`, so an already-known
+                            // class can still carry distinct kind-5 rows whose active_row errors must surface.
+                            for &(r, can_start, event_bound, kind) in &active_refs {
+                                if kind == 5 {
+                                    let _ = active_row(&env, r, can_start, event_bound)?;
+                                }
+                            }
+                        }
+                        c
+                    }
                     None => {
+                        // active_row only feeds cl[c].rows (built once on None and shared by the class).
+                        // Reuse the support_status results gathered in loop 1 (same order, no re-evaluation).
+                        let mut rows = Vec::with_capacity(active_refs.len() + own.len());
+                        for &(r, can_start, event_bound, _) in &active_refs {
+                            rows.push(active_row(&env, r, can_start, event_bound)?);
+                        }
                         rows.extend(own.iter().cloned());
                         cl.push(Class { snaps: Vec::new(), rows });
                         let next = gids.len() as u32;

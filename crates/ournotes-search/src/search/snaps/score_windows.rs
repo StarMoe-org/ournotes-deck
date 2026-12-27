@@ -520,7 +520,13 @@ mod lifetime_command_tests {
         // frames at t=80 and t=120 remain relevant to its floating-point state.
         let exec = Exec::new(&setup, &[40], None, &[0, 0, 40, 0, 120, 160]);
         assert!(exec.over(80, 120) > 0.0);
-        assert_eq!(exec.over(160, 200), 0.0);
+        // Play frames at 160 and 200 still execute score frames beyond note_last: on frame 160 `added` in bucket
+        // 3 makes Call A and Call B each execute score frames 3..=4 (u4 +2), and on frame 200 floor 120 (bucket 3)
+        // gives `u = min(5, 3 - 1) = 2` -> `start = 3` executing 3..=5 (u4 +2 more): u4 executes exactly 4 times.
+        // Clamping the horizon to `note_last` wrongly reported 0.0 for a command in bucket `get_frame(160)`.
+        assert_eq!(exec.over(160, 200), 4.0);
+        // Score frames above every candidate `calculate` call's `to` (`clamp(200) = 5`) never execute at all.
+        assert_eq!(exec.over(600, 640), 0.0);
         // With an unknown floor, the same suffix stays in the certificate.
         let full = Exec::new(&setup, &[40], None, &[]);
         assert!(full.over(160, 200) > 0.0);
@@ -727,11 +733,11 @@ pub(super) fn command_floor_times<'r>(
         .collect()
 }
 
-/// Execution counts through the final possible note rewrite. Command floors,
-/// filed judgements and rank confirmations determine that horizon. Tail factor
-/// frames reached before it remain counted: undoing them can leave binary32
-/// error in the state used to replay an earlier note. Unproved command floors
-/// keep the complete play in the execution domain.
+/// Per-score-frame upper bound on `IncrementalCalculator::execute` calls across the whole play, from
+/// `ournotes_sim::live::full::cursor_exec_envelope`. Covers every play frame's cursor advance and Call A/Call B
+/// at `score_t` (including `max(t, calculation_end_time_ms)` once all notes are Done) and every range's Complete
+/// freeze pair, so command windows after the last note's chart time still get their true execution counts.
+/// Score frames above every candidate `calculate` call's `to` are never executed and have no `e` entry.
 pub(super) struct Exec {
     pub(super) e: Vec<u32>,
     pub(super) max: u32,
@@ -741,15 +747,16 @@ pub(super) struct Exec {
 }
 
 impl Exec {
-    pub(super) fn new(setup: &FullSetup, times: &[i32], gk: Option<&GkFactors>, command_floors: &[i32]) -> Exec {
+    pub(super) fn new(setup: &FullSetup, _times: &[i32], gk: Option<&GkFactors>, command_floors: &[i32]) -> Exec {
         let score_frames = ScoreFrames::new(&setup.params);
         let max_frame = score_frames.last() + 1;
-        let Some(&last_note) = times.last() else {
-            return Exec { e: Vec::new(), max: 2, max_frame, sparse: Vec::new() };
-        };
         let clamp = |t: i32| score_frames.at(t as i64);
-        let note_last = clamp(last_note);
         let notes: HashMap<i32, i32> = setup.notes.iter().map(|n| (n.note_id, n.time_ms)).collect();
+        let score_length = setup
+            .params
+            .score_music_length_ms
+            .filter(|&l| l != 0)
+            .unwrap_or(setup.params.music_length_ms);
         let lower = |i: usize, f: &ournotes_sim::live::full::PlayFrame| {
             let mut lo = command_floors.get(i).copied().map(clamp).unwrap_or(0);
             for j in &f.judged {
@@ -762,42 +769,36 @@ impl Exec {
             }
             lo
         };
-        let mut horizon = last_note;
-        for (i, frame) in setup.play.frames.iter().enumerate() {
-            if lower(i, frame) <= note_last {
-                horizon = horizon.max(frame.time_ms);
+
+        // Rebuild `FinishedAllNoteUpdate` per play frame exactly as `LiveModel` does: distinct chart note ids
+        // appearing in cumulative `judged` entries, compared against all chart notes (`done_note_ids`).
+        let mut done = std::collections::HashSet::new();
+        let mut play_to = Vec::with_capacity(setup.play.frames.len());
+        let mut play_added_lo = Vec::with_capacity(setup.play.frames.len());
+        for (i, f) in setup.play.frames.iter().enumerate() {
+            for j in &f.judged {
+                if notes.contains_key(&j.note_id) {
+                    done.insert(j.note_id);
+                }
             }
+            let finished = !notes.is_empty() && done.len() >= notes.len();
+            let score_t = if finished { f.time_ms.max(score_length) } else { f.time_ms };
+            play_to.push(clamp(score_t));
+            play_added_lo.push(lower(i, f));
         }
-        for &(start, applied) in gk.map_or(&[][..], |g| &g.confirm[..]) {
-            if clamp(start) < note_last {
-                horizon = horizon.max(applied);
-            }
-        }
-        let g_last = clamp(horizon);
-        let mut diff = vec![0i64; g_last as usize + 2];
-        for (i, f) in setup.play.frames.iter().enumerate().filter(|(_, f)| f.time_ms <= horizon) {
-            let to = clamp(f.time_ms);
-            let lo = lower(i, f);
-            let hi = to.min(g_last);
-            if lo <= hi {
-                diff[lo as usize] += 2;
-                diff[hi as usize + 1] -= 2;
-            }
-        }
-        // confirming a rank bonus undoes the score frames after the range start and executes them again
+
+        // Map each `confirm` entry `(range start, frames[f_complete])` to its play frame index(es) so freeze pairs
+        // are attached to the play frame where Complete's two timestamp queries run. `b` is `frames[f_complete]`.
+        let mut freeze_pairs: Vec<(usize, i32, i32)> = Vec::new();
         for &(a, b) in gk.map_or(&[][..], |g| &g.confirm[..]) {
-            let (a, b) = (clamp(a) + 1, clamp(b).min(g_last));
-            if a <= b {
-                diff[a as usize] += 1;
-                diff[b as usize + 1] -= 1;
+            let mut i = setup.play.frames.partition_point(|f| f.time_ms < b);
+            while i < setup.play.frames.len() && setup.play.frames[i].time_ms == b {
+                freeze_pairs.push((i, clamp(a), clamp(b)));
+                i += 1;
             }
         }
-        let mut acc = 0i64;
-        let mut e = Vec::with_capacity(g_last as usize + 1);
-        for d in diff.iter().take(g_last as usize + 1) {
-            acc += d;
-            e.push(acc.max(1) as u32);
-        }
+
+        let e = ournotes_sim::live::full::cursor_exec_envelope(max_frame, &play_to, &play_added_lo, &freeze_pairs);
         let max = e.iter().copied().max().unwrap_or(1).max(2);
         let mut sparse = vec![e.clone()];
         let mut w = 1usize;
@@ -810,19 +811,20 @@ impl Exec {
         Exec { e, max, max_frame, sparse }
     }
 
-    /// Executions of the worst score frame a command in closed chart-time range
-    /// `[a, b]` can occupy (zero beyond the last possible note rewrite).
+    /// Executions of the worst score frame a command in closed chart-time range `[a, b]` can occupy
+    /// (zero only beyond every candidate `calculate` call's `to`, where score frames never execute).
     pub(super) fn over(&self, a: i64, b: i64) -> f64 {
+        if a > b || self.e.is_empty() {
+            return 0.0;
+        }
         let score_frames = ScoreFrames { last: self.max_frame - 1 };
         let clamp = |t: i64| score_frames.at(t) as usize;
-        let (ga, gb) = (clamp(a), clamp(b));
+        let ga = clamp(a);
         if ga >= self.e.len() {
             return 0.0;
         }
-        let hi = gb.min(self.e.len() - 1);
-        if hi < ga {
-            return self.e[ga..=hi].iter().copied().max().unwrap_or(0) as f64;
-        }
+        // Score frames above `e.len() - 1` have zero executions; `at` is monotone and `a <= b`, so `ga <= hi`.
+        let hi = clamp(b).min(self.e.len() - 1);
         let j = (usize::BITS - 1 - (hi - ga + 1).leading_zeros()) as usize;
         self.sparse[j][ga].max(self.sparse[j][hi + 1 - (1 << j)]) as f64
     }

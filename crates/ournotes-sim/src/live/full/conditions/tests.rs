@@ -234,11 +234,39 @@ fn strict_life_comparisons_exclude_the_boundary() {
 }
 
 #[test]
-fn life_change_reports_zero_hit_count_and_keeps_history_on_reset() {
+fn life_change_reports_zero_hit_count_and_resets_previous_to_zero() {
+    // SkillConditionLifeCountChecker (condition 2004): Check 0x59cfa6c (`*hitCount = 0`, `old != new`,
+    // `_currentLife = new`); OnInitialize 0x59cfa40 (`_currentLife = lifeGetter()`); Reset 0x59cfa88
+    // (`str wzr, [x0, #0x20]` -> literal 0, NOT `lifeGetter()` and NOT keeping history).
     let mut changed = Checker::LifeChanged { previous: 1000 };
+    assert!(!changed.count_resettable(), "2004 is not ICountResettableChecker");
     assert_eq!(with_life(900, |c| changed.check(c)).unwrap(), (true, 0));
     with_life(800, |c| changed.reset(c)).unwrap();
-    assert_eq!(with_life(900, |c| changed.check(c)).unwrap(), (false, 0));
+    assert_eq!(with_life(0, |c| changed.check(c)).unwrap(), (false, 0), "after Reset _currentLife is 0");
+
+    // Stale `previous` (and resetting to current life instead of 0) both fail this when previous == life.
+    let mut same = Checker::LifeChanged { previous: 800 };
+    assert_eq!(with_life(800, |c| same.check(c)).unwrap(), (false, 0));
+    with_life(800, |c| same.reset(c)).unwrap();
+    assert_eq!(with_life(800, |c| same.check(c)).unwrap(), (true, 0), "0 != 800 after Reset");
+
+    // ResetCount never touches 2004; composite Reset (And/Not) forwards to inner 2004.
+    assert_eq!(with_life(800, |c| same.check(c)).unwrap(), (false, 0));
+    with_life(300, |c| same.reset_count(c)).unwrap();
+    assert_eq!(with_life(800, |c| same.check(c)).unwrap(), (false, 0), "reset_count must not touch 2004");
+
+    let mut composite = Checker::And {
+        items: vec![Checker::Not(Box::new(Checker::LifeChanged { previous: 800 }))],
+        resettable: vec![false],
+        override_ms: None,
+        override_end_ms: None,
+    };
+    with_life(800, |c| composite.reset(c)).unwrap();
+    assert_eq!(
+        with_life(800, |c| composite.check(c)).unwrap(),
+        (false, 0),
+        "And.Reset forwards to inner 2004 Reset (inner: 0 != 800 -> true, Not -> false)"
+    );
 }
 
 #[test]

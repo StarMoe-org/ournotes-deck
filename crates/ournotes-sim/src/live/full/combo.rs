@@ -1,5 +1,7 @@
 //! The score's combo counter: judgements kept sorted by chart time (then by arrival), with the running combo state.
 
+use std::cell::Cell;
+
 use crate::error::Error;
 
 const WAIT: i32 = 0;
@@ -28,6 +30,8 @@ pub(crate) struct ComboCounter {
     add_order: i32,
     /// The time of every recorded judgement, in recording order.
     judgement_times: Vec<i32>,
+    /// Cached walk of [`Self::timing_combo`]: `(entries.len(), t, last index before t, combo)`.
+    time_cache: Cell<(usize, i32, isize, i32)>,
 }
 
 fn out_of_range() -> Error {
@@ -42,6 +46,7 @@ impl ComboCounter {
             states: Vec::with_capacity(total_note_count),
             add_order: 0,
             judgement_times: Vec::with_capacity(total_note_count),
+            time_cache: Cell::new((0, i32::MIN, -1, 0)),
         }
     }
 
@@ -137,12 +142,42 @@ impl ComboCounter {
         }
     }
 
+    /// The last entry before `t`, walking the cached index forward while `t` only advances and the entries did not
+    /// change (judgements only append entries, which changes their count).
+    fn cached_last_index_before(&self, t: i32) -> Result<isize, Error> {
+        let n = self.entries.len();
+        if n == 0 {
+            return Ok(-1);
+        }
+        let (clen, ct, ci, mut combo) = self.time_cache.get();
+        if clen == n && t >= ct && ci >= -1 {
+            let mut i = ci;
+            while ((i + 1) as usize) < n && self.entries[(i + 1) as usize].time_ms < t {
+                i += 1;
+                combo = self.states[i as usize].combo;
+            }
+            self.time_cache.set((n, t, i, combo));
+            return Ok(i);
+        }
+        let i = self.find_last_index_before(t)?;
+        let combo = if i >= 0 { self.states[i as usize].combo } else { 0 };
+        self.time_cache.set((n, t, i, combo));
+        Ok(i)
+    }
+
+    /// The chart time of the next judgement entry that [`Self::timing_combo`] would include as time advances past
+    /// `t`, or `i32::MAX` when none can change it. Used to keep quiet-frame skipping exact.
+    pub(crate) fn next_change_time(&self, t: i32) -> Result<i32, Error> {
+        let i = self.cached_last_index_before(t)?;
+        Ok(self.entries.get((i + 1) as usize).map_or(i32::MAX, |e| e.time_ms))
+    }
+
     /// The combo the score reads for a note at `t`: the state of the last judgement before `t`.
     pub(crate) fn timing_combo(&self, t: i32) -> Result<i32, Error> {
         if self.entries.is_empty() {
             return Ok(0);
         }
-        let i = self.find_last_index_before(t)?;
+        let i = self.cached_last_index_before(t)?;
         Ok(if i >= 0 { self.states[i as usize].combo } else { 0 })
     }
 }

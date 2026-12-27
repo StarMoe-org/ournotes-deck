@@ -207,7 +207,9 @@ mod tests {
     fn physical_capacity_relaxes_unique_resources_but_keeps_five_members() {
         let members: Vec<_> = [6, 5, 4, 4, 4, 3].map(|n| vec![row(n, 2)]).into();
         assert_eq!(maximum_bonus(&members, &[]), Some(23));
-        assert_eq!(maximum_bonus(&members, &[vec![row(2, 1)]]), Some(73));
+        // Top five sustained rows sum to 23; each member also carries the best Snap's OneShot 12000 row with
+        // up to CONDITION_POOL_SIZE concurrent copies (2 * CONDITION_POOL_SIZE per member).
+        assert_eq!(maximum_bonus(&members, &[vec![row(2, 1)]]), Some(23 + 5 * 2 * CONDITION_POOL_SIZE as i64));
         assert_eq!(maximum_bonus(&[vec![row(-1, 2)]], &[]), None);
         assert_eq!(maximum_bonus(&[vec![row(1 << 24, 2)]], &[]), None);
         let mut direct_addition = row(1, 1);
@@ -390,14 +392,16 @@ mod tests {
                 .unwrap();
             assert_eq!(model.gekisou_ranges()[0].combo, (i + 1) as i32);
         }
-        // Prior combo2 permits phase1's +4; it is backdated to the last good
-        // note80 and recounts that note too. Phase2 still reads old combo2, not
-        // the new count from note120 or from the queued phase1 bonus.
+        // Prior combo2 permits phase1's +4. Native 7005 overrides to reachedNoteTimeMs + 1
+        // (80 + 1 = 81 on frame 80's last-update slice), so the +4 command at ct=81 folds only into
+        // entries after chart time 81 (C#:711) and does NOT boost note80; note120 gains 1 + 4 = 5 on
+        // top of combo2 -> 7. Phase2 still reads old combo2, not the new count from note120 or phase1.
         model.frame_timed(120, &[JudgedNote { note_id: 2, judgement: 6, judgement_time_ms: 120 }], 0.04).unwrap();
-        assert_eq!((model.gekisou_ranges()[0].combo, model.gekisou_ranges()[0].just_count), (11, 3));
-        // The next frame may activate the phase2 Just bonus, even with no new
-        // judgement: the complete controller replays the existing history.
+        assert_eq!((model.gekisou_ranges()[0].combo, model.gekisou_ranges()[0].just_count), (7, 3));
+        // Next frame phase2's +10 Just bonus triggers (combo7 >= 3) with 7005 override 120 + 1 = 121
+        // (frame 120's slice only has note120, before 2 < 3 <= after 7). Native jb fold (C#:729) only
+        // applies ct=121 to notes with chart time > 121; none of 40/80/120 qualify, so recount stays (7, 3).
         model.frame_timed(160, &[], 0.04).unwrap();
-        assert_eq!((model.gekisou_ranges()[0].combo, model.gekisou_ranges()[0].just_count), (11, 13));
+        assert_eq!((model.gekisou_ranges()[0].combo, model.gekisou_ranges()[0].just_count), (7, 3));
     }
 }

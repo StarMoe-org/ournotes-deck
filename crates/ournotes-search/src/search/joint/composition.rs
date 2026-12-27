@@ -44,6 +44,7 @@ impl Envelope {
         }
     }
 }
+#[derive(Clone)]
 struct Layer {
     member: Vec<Envelope>,
     leader: Vec<Envelope>,
@@ -67,6 +68,17 @@ struct SnapBest {
 pub(super) struct CompositionTables {
     layers: Vec<[Layer; 5]>,
     snap_best: Option<SnapBest>,
+    uniform: bool,
+}
+fn sort_int(char_ids: &[(i64, Envelope)], f: fn(&Envelope) -> i64) -> Vec<(i64, u16)> {
+    let mut v: Vec<(i64, u16)> = char_ids.iter().enumerate().map(|(i, (_, e))| (f(e), i as u16)).collect();
+    v.sort_unstable_by_key(|x| std::cmp::Reverse(x.0));
+    v
+}
+fn sort_float<F: Fn(&Envelope) -> f64>(char_ids: &[(i64, Envelope)], f: F) -> Vec<(f64, u16)> {
+    let mut v: Vec<(f64, u16)> = char_ids.iter().enumerate().map(|(i, (_, e))| (f(e), i as u16)).collect();
+    v.sort_by(|a, b| b.0.total_cmp(&a.0));
+    v
 }
 #[inline]
 fn push_top_int(buf: &mut [i64; 5], len: &mut usize, take: usize, x: i64) {
@@ -174,14 +186,66 @@ impl CompositionTables {
             return None;
         }
         let has_points = b.points.is_some();
+        let ns = domain.snaps().len();
+        // When every pair's gain is the same at all five positions (the common case), all five leader-position
+        // layers are identical and the member and leader envelopes are identical: compute one layer and clone it.
+        let uniform_positions = domain.members().iter().all(|&m| {
+            (0..=ns).all(|choice| {
+                let g = b.gains[m][choice];
+                g.iter().all(|&v| v.to_bits() == g[0].to_bits() && v == g[0])
+            })
+        });
         let layers = (0..b.lead.len())
             .map(|profile| {
-                std::array::from_fn(|leader_pos| {
+                if uniform_positions {
+                    let mut member = vec![Envelope::default(); pool.members.len()];
+                    let mut characters = std::collections::BTreeMap::<i64, Envelope>::new();
+                    for &m in domain.members() {
+                        for choice in 0..=ns {
+                            let power = b.a[m] + b.lead[profile][m] + if choice == 0 { 0 } else { b.w[m][choice - 1] };
+                            let bonus = b
+                                .points
+                                .as_ref()
+                                .map_or(0, |pt| pt.member[m] + if choice == 0 { 0 } else { pt.snap[choice - 1] });
+                            let gain = b.gains[m][choice][0];
+                            member[m].merge(Envelope {
+                                power,
+                                gain,
+                                spread: b.spread[m][choice],
+                                bonus,
+                                others: [0; MAX_METRIC_TERMS],
+                                n_others: 0,
+                                weighted: b.correlation_scales.map(|r| add_up(power as f64, (r * gain).next_up())),
+                            });
+                        }
+                        characters.entry(pool.members[m].character_id).or_default().merge(member[m]);
+                    }
+                    let char_count = characters.len();
+                    if char_count >= u16::MAX as usize {
+                        return None;
+                    }
+                    let char_ids: Vec<(i64, Envelope)> = characters.into_iter().collect();
+                    let mut member_char = vec![u16::MAX; pool.members.len()];
+                    for &m in domain.members() {
+                        let cid = pool.members[m].character_id;
+                        member_char[m] = char_ids.binary_search_by_key(&cid, |x| x.0).expect("character listed") as u16;
+                    }
+                    let power = sort_int(&char_ids, |e| e.power);
+                    let bonus = has_points.then(|| sort_int(&char_ids, |e| e.bonus));
+                    let gain = sort_float(&char_ids, |e| e.gain);
+                    let spread = sort_float(&char_ids, |e| e.spread);
+                    let weighted = std::array::from_fn(|k| sort_float(&char_ids, |e| e.weighted[k]));
+                    let leader = member.clone();
+                    let layer =
+                        Layer { member, leader, member_char, char_count, power, bonus, gain, spread, weighted };
+                    return Some(std::array::from_fn(|_| layer.clone()));
+                }
+                let arr: [Option<Layer>; 5] = std::array::from_fn(|leader_pos| {
                     let mut member = vec![Envelope::default(); pool.members.len()];
                     let mut leader = member.clone();
                     let mut characters = std::collections::BTreeMap::<i64, Envelope>::new();
                     for &m in domain.members() {
-                        for choice in 0..=domain.snaps().len() {
+                        for choice in 0..=ns {
                             let power = b.a[m] + b.lead[profile][m] + if choice == 0 { 0 } else { b.w[m][choice - 1] };
                             let bonus = b
                                 .points
@@ -219,32 +283,17 @@ impl CompositionTables {
                         let cid = pool.members[m].character_id;
                         member_char[m] = char_ids.binary_search_by_key(&cid, |x| x.0).expect("character listed") as u16;
                     }
-                    fn sort_int(char_ids: &[(i64, Envelope)], f: fn(&Envelope) -> i64) -> Vec<(i64, u16)> {
-                        let mut v: Vec<(i64, u16)> =
-                            char_ids.iter().enumerate().map(|(i, (_, e))| (f(e), i as u16)).collect();
-                        v.sort_unstable_by(|a, b| b.0.cmp(&a.0));
-                        v
-                    }
-                    fn sort_float<F: Fn(&Envelope) -> f64>(char_ids: &[(i64, Envelope)], f: F) -> Vec<(f64, u16)> {
-                        let mut v: Vec<(f64, u16)> =
-                            char_ids.iter().enumerate().map(|(i, (_, e))| (f(e), i as u16)).collect();
-                        v.sort_by(|a, b| b.0.total_cmp(&a.0));
-                        v
-                    }
                     let power = sort_int(&char_ids, |e| e.power);
                     let bonus = has_points.then(|| sort_int(&char_ids, |e| e.bonus));
                     let gain = sort_float(&char_ids, |e| e.gain);
                     let spread = sort_float(&char_ids, |e| e.spread);
                     let weighted = std::array::from_fn(|k| sort_float(&char_ids, |e| e.weighted[k]));
                     Some(Layer { member, leader, member_char, char_count, power, bonus, gain, spread, weighted })
-                })
-            })
-            .map(|arr| {
+                });
                 let [l0, l1, l2, l3, l4] = arr;
                 Some([l0?, l1?, l2?, l3?, l4?])
             })
             .collect::<Option<Vec<[Layer; 5]>>>()?;
-        let ns = domain.snaps().len();
         let uniform_gains = ns <= 128
             && b.points.as_ref().is_none_or(|pt| pt.others.is_empty())
             && domain.members().iter().all(|&m| {
@@ -280,12 +329,12 @@ impl CompositionTables {
             let bonus = b.points.as_ref().map(|pt| {
                 let mut v: Vec<(i64, u32)> =
                     pt.snap.iter().enumerate().map(|(j, &val)| (val, j as u32)).collect();
-                v.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+                v.sort_unstable_by_key(|x| std::cmp::Reverse(x.0));
                 v
             });
             SnapBest { members, bonus }
         });
-        Some(Self { layers, snap_best })
+        Some(Self { layers, snap_best, uniform: uniform_gains })
     }
     fn envelope(
         &self,
@@ -583,6 +632,99 @@ impl JointBounds {
         (base + extra, out)
     }
 
+    /// The largest power of the team `p` with its `SLOTS[..snap_depth]` Snaps fixed and the remaining slots filled
+    /// by distinct unused domain Snaps (None reusable). Same value as [`Self::layout_power`].0, without constructing
+    /// the binding: each remaining row only needs its top `rem` unused choices by pigeonhole, enumerated directly.
+    fn layout_power_max(&self, domain: &CandidateDomain, p: &PhysicalDeck, snap_depth: usize) -> i64 {
+        let profile = self.profile[p.members[2]];
+        let ns = domain.snaps().len();
+        let use_mask = ns <= 128 && !self.snap_index.is_empty();
+        let mut used_mask = 0u128;
+        let mut base = 0i64;
+        for (depth, &slot) in SLOTS.iter().enumerate() {
+            let m = p.members[slot];
+            base += self.a[m] + self.lead[profile][m];
+            if depth < snap_depth
+                && let Some(s) = p.snaps[slot]
+            {
+                if !use_mask {
+                    return self.layout_power(domain, p, snap_depth).0;
+                }
+                let j = self.snap_pos(domain, s);
+                used_mask |= 1u128 << j;
+                base += self.w[m][j];
+            }
+        }
+        if snap_depth == 5 {
+            return base;
+        }
+        if !use_mask || self.w_sorted.is_empty() {
+            return self.layout_power(domain, p, snap_depth).0;
+        }
+        let rem = 5 - snap_depth;
+        if rem == 5 {
+            return self.layout_power(domain, p, snap_depth).0;
+        }
+        let mut cand_vals = [[0i64; 6]; 5];
+        let mut cand_ids = [[0u32; 6]; 5];
+        let mut cand_len = [0usize; 5];
+        for r in 0..rem {
+            let m = p.members[SLOTS[r + snap_depth]];
+            let mut n = 0usize;
+            for &(val, j) in &self.w_sorted[m] {
+                if (used_mask >> j) & 1 != 0 {
+                    continue;
+                }
+                cand_vals[r][n] = val;
+                cand_ids[r][n] = j;
+                n += 1;
+                if n == rem {
+                    break;
+                }
+            }
+            if n < rem {
+                cand_vals[r][n] = 0;
+                cand_ids[r][n] = u32::MAX;
+                n += 1;
+            } else if cand_vals[r][n - 1] < 0 {
+                cand_vals[r][n - 1] = 0;
+                cand_ids[r][n - 1] = u32::MAX;
+            }
+            cand_len[r] = n;
+        }
+        fn dfs(
+            r: usize,
+            rem: usize,
+            used: u128,
+            cand_vals: &[[i64; 6]; 5],
+            cand_ids: &[[u32; 6]; 5],
+            cand_len: &[usize; 5],
+        ) -> i64 {
+            if r == rem {
+                return 0;
+            }
+            let mut best = i64::MIN / 4;
+            for k in 0..cand_len[r] {
+                let id = cand_ids[r][k];
+                let sub = if id == u32::MAX {
+                    dfs(r + 1, rem, used, cand_vals, cand_ids, cand_len)
+                } else {
+                    let bit = 1u128 << id;
+                    if used & bit != 0 {
+                        continue;
+                    }
+                    dfs(r + 1, rem, used | bit, cand_vals, cand_ids, cand_len)
+                };
+                let v = cand_vals[r][k] + sub;
+                if v > best {
+                    best = v;
+                }
+            }
+            best
+        }
+        base + dfs(0, rem, used_mask, &cand_vals, &cand_ids, &cand_len)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn composition_upper_at(
         &self,
@@ -775,12 +917,53 @@ impl JointBounds {
         free_order: bool,
         orders: &[([usize; 5], u128)],
     ) -> Result<(i128, i64), Error> {
-        let power_cap = (member_depth == 5).then(|| self.layout_power(domain, p, snap_depth).0);
+        let power_cap = (member_depth == 5).then(|| self.layout_power_max(domain, p, snap_depth));
+        self.composition_expected_upper_with_power(
+            pool,
+            domain,
+            p,
+            member_depth,
+            snap_depth,
+            free_order,
+            orders,
+            power_cap,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn composition_expected_upper_with_power(
+        &self,
+        pool: &Pool,
+        domain: &CandidateDomain,
+        p: &PhysicalDeck,
+        member_depth: usize,
+        snap_depth: usize,
+        free_order: bool,
+        orders: &[([usize; 5], u128)],
+        power_cap: Option<i64>,
+    ) -> Result<(i128, i64), Error> {
         // The fold is non-decreasing in every recovery: with none it bounds no team below the least final life, and
         // with the largest at every position it bounds every order of every team.
         let life = self
             .node_life(pool, domain, p, member_depth, snap_depth, free_order)
             .filter(|&(fine, least, _)| fine.final_life_reach([0; 5]) < least);
+        // Position-mean gains make every order's cap identical: evaluate one order and multiply by the total mass.
+        if life.is_none() && self.composition.as_ref().is_some_and(|c| c.uniform) {
+            let Some((positions, _)) = orders.first() else { return Ok((0, 0)) };
+            let (cap, power) =
+                self.composition_upper_at(pool, domain, p, member_depth, snap_depth, free_order, positions, power_cap);
+            if cap == 0 {
+                return Ok((0, power));
+            }
+            let mut mass = 0u128;
+            for &(_, weight) in orders {
+                mass = mass.checked_add(weight).ok_or_else(|| unavailable("composition mass overflow"))?;
+            }
+            let total = cap
+                .checked_mul(i128::try_from(mass).map_err(|_| unavailable("composition mass overflow"))?)
+                .ok_or_else(|| unavailable("composition product overflow"))?;
+            return Ok((total, power));
+        }
         if let Some((fine, least, recovery)) = life
             && fine.final_life_reach([recovery.into_iter().max().unwrap_or(0); 5]) < least
             && let Some((positions, _)) = orders.last()
