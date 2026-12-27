@@ -238,3 +238,43 @@ fn same_frame_completions_with_zero_percent_apply_one_fixed_score_per_play_frame
         }
     }
 }
+
+#[test]
+fn late_external_confirmation_matches_unranked_plus_bonus_without_rewind_loss() {
+    // Regression for `can_advance_quiet`: when range 0 completes before any rank confirmation arrives,
+    // `score.fixed` is still empty after Complete(7)'s rewind to `r.end_ms`. Subsequent frames must still
+    // re-execute already-filed notes/factors above the rewound cursor instead of skipping them.
+    let fevers = [(400, 1200), (400, 1240), (400, 1280)];
+    let note_times: Vec<i32> = (0..32).map(|i| 100 + i * 100).collect();
+    let frames = schedule_frames(4200, &note_times, &[16]);
+    let late_frame = frames.iter().position(|&(t, _, _)| t >= 3300).expect("late frame after all completions");
+
+    let mut unranked = ext_model(&fevers, &note_times, 4200);
+    let mut ranked = ext_model(&fevers, &note_times, 4200);
+    ranked
+        .set_rank_confirmation_timeline(&[
+            RankConfirmation { frame: late_frame, range: 0, rank: 1, percent: 100 },
+            RankConfirmation { frame: late_frame, range: 1, rank: 2, percent: 100 },
+            RankConfirmation { frame: late_frame, range: 2, rank: 3, percent: 100 },
+        ])
+        .unwrap();
+
+    for &(t, ref hits, dt) in &frames {
+        unranked.frame_timed(t, hits, dt).unwrap();
+        ranked.frame_timed(t, hits, dt).unwrap();
+    }
+
+    let unranked_ranges = unranked.gekisou_ranges();
+    let ranked_ranges = ranked.gekisou_ranges();
+    assert_eq!(unranked_ranges.len(), 3);
+    for idx in 0..3 {
+        assert_eq!(
+            unranked_ranges[idx].start_score, ranked_ranges[0].start_score,
+            "range {idx} unranked start_score must match frozen baseline without double-undo"
+        );
+        assert!(unranked_ranges[idx].start_score > 0);
+    }
+    assert_eq!(ranked.gekisou_rank_bonuses().len(), 3);
+    let bonus_sum: i32 = ranked.gekisou_rank_bonuses().iter().fold(0i32, |acc, b| acc.wrapping_add(b.2));
+    assert_eq!(ranked.score(), unranked.score().wrapping_add(bonus_sum));
+}

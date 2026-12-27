@@ -146,6 +146,9 @@ pub(crate) struct IncrementalCalculator {
     frame_count: usize,
     pages: Vec<Option<std::sync::Arc<ScorePage>>>,
     prev: i32,
+    /// Highest score frame index that has ever received a note, factor, or filed fixed score.
+    /// Never decreases on rewind, so quiet-advance fast paths only skip frames strictly above it.
+    max_filed_frame: i32,
     /// Tests only: number of `execute` calls per score frame (never compiled into normal builds).
     #[cfg(test)]
     pub(crate) exec_counts: Vec<u32>,
@@ -201,6 +204,7 @@ impl IncrementalCalculator {
             frame_count: n,
             pages: vec![None; n.div_ceil(SCORE_PAGE_SIZE)],
             prev: -1,
+            max_filed_frame: -1,
             #[cfg(test)]
             exec_counts: vec![0; n],
             added: -1,
@@ -265,6 +269,7 @@ impl IncrementalCalculator {
             f = self.max_frame - 1;
         }
         self.added = if self.added < 0 { f } else { self.added.min(f) };
+        self.max_filed_frame = self.max_filed_frame.max(f);
         f as usize
     }
 
@@ -451,6 +456,24 @@ impl IncrementalCalculator {
         self.fixed.iter().find(|x| x.0 == f).map(|x| x.1)
     }
 
+    #[inline]
+    fn clamp_frame(&self, t: i32) -> i32 {
+        let g = get_frame(t);
+        if g < 0 {
+            0
+        } else if self.max_frame <= g {
+            self.max_frame - 1
+        } else {
+            g
+        }
+    }
+
+    /// Whether advancing to `t` moves forward (never rewinds below `self.prev`).
+    #[inline]
+    pub(super) fn is_forward_from(&self, t: i32) -> bool {
+        self.clamp_frame(t) >= self.prev
+    }
+
     /// Whether the calculator has no pending work that a per-frame `calculate` would observe or file: clean cursor
     /// state, no pending fixed score and no bounds trace. A score program records only executed notes, factors and
     /// fixed scores, so a quiet frame advances the cursor without changing the program.
@@ -459,10 +482,12 @@ impl IncrementalCalculator {
     }
 
     /// Whether a quiet frame may be folded while the lightweight deterministic bounds recorder is active: clean
-    /// cursor, no pending fixed score, no program, and a `det_fast` recorder without probes or luck.
+    /// cursor at or past every filed command, no pending fixed score, no program, and a `det_fast` recorder without
+    /// probes or luck.
     pub(super) fn quiet_recording_skip(&self) -> bool {
         self.added < 0
             && self.pending_fixed.is_none()
+            && self.prev >= self.max_filed_frame
             && self.program.is_none()
             && self.bounds_trace.as_ref().is_some_and(|trace| {
                 trace.det_fast && trace.probes.is_empty() && !trace.has_luck
@@ -473,15 +498,10 @@ impl IncrementalCalculator {
     /// calls would emit and advances the cursor to the frame of `t`. The frame has no notes, factors, pending fixed
     /// score or bounds trace combo changes, so both calls are pure cursor advances plus a `Query` push.
     pub(super) fn skip_quiet_recording(&mut self, t: i32) {
-        debug_assert!(self.added < 0 && self.pending_fixed.is_none());
-        let g = get_frame(t);
-        let to = if g < 0 {
-            0
-        } else if self.max_frame <= g {
-            self.max_frame - 1
-        } else {
-            g
-        };
+        let to = self.clamp_frame(t);
+        debug_assert!(
+            self.added < 0 && self.pending_fixed.is_none() && self.prev >= self.max_filed_frame && to >= self.prev
+        );
         if let Some(trace) = &mut self.bounds_trace {
             trace.events.push(BoundsEvent::Query { time_ms: t, to });
             trace.queries += 1;
@@ -494,27 +514,23 @@ impl IncrementalCalculator {
         self.added = -1;
     }
 
-    /// Whether a quiet run end can advance the cursor without executing frames: clean cursor, no pending fixed
-    /// score, no bounds trace and no filed fixed score in any frame. A score program records only executed notes,
-    /// factors and fixed scores, and a quiet frame has none of them, so an active program does not block the advance.
-    pub(super) fn can_advance_quiet(&self) -> bool {
+    /// Whether advancing the cursor to `t` cannot skip any execution or undo: clean cursor at or past every filed
+    /// command (`max_filed_frame`), forward target frame, no pending fixed score, no bounds trace and no filed fixed
+    /// score in any frame. A score program records only executed notes, factors and fixed scores, and frames above
+    /// `max_filed_frame` contain none of them, so an active program does not block the advance.
+    pub(super) fn can_advance_quiet_to(&self, t: i32) -> bool {
         self.added < 0
             && self.pending_fixed.is_none()
             && self.bounds_trace.is_none()
             && self.fixed.is_empty()
+            && self.prev >= self.max_filed_frame
+            && self.clamp_frame(t) >= self.prev
     }
 
-    /// Advances the clean cursor to the clamped frame of `t` (see [`Self::can_advance_quiet`]).
+    /// Advances the clean cursor to the clamped frame of `t` (see [`Self::can_advance_quiet_to`]).
     pub(super) fn advance_quiet(&mut self, t: i32) {
-        debug_assert!(self.can_advance_quiet());
-        let g = get_frame(t);
-        self.prev = if g < 0 {
-            0
-        } else if self.max_frame <= g {
-            self.max_frame - 1
-        } else {
-            g
-        };
+        debug_assert!(self.can_advance_quiet_to(t));
+        self.prev = self.clamp_frame(t);
         self.added = -1;
     }
 
@@ -525,9 +541,7 @@ impl IncrementalCalculator {
         if self.added >= 0 || self.pending_fixed.is_some() || self.bounds_trace.is_some() {
             return false;
         }
-        let g = get_frame(t);
-        let to = if g < 0 { 0 } else if self.max_frame <= g { self.max_frame - 1 } else { g };
-        to == self.prev
+        self.clamp_frame(t) == self.prev
     }
 
     /// Brings the score to the frame of `t`, undoing first down to the earliest frame that received a command.
@@ -560,6 +574,7 @@ impl IncrementalCalculator {
                 return Err(Error::Game("two fixed scores in one frame".into()));
             }
             self.fixed.push((ff, fs));
+            self.max_filed_frame = self.max_filed_frame.max(ff);
             self.score = self.score.wrapping_add(fs);
             if let Some(program) = &mut self.program {
                 program.file_fixed(ff)?;
@@ -1292,5 +1307,43 @@ mod cursor_envelope_tests {
             }
         }
         assert!(plays_with_freezes > 500, "expected Gekisou freeze coverage, got {plays_with_freezes}");
+    }
+
+    #[test]
+    fn can_advance_quiet_rejects_rewind_over_filed_commands_and_backward_targets() {
+        let mut combo = ComboCounter::new(8);
+        combo.add_judgement(400, 5).unwrap();
+        combo.add_judgement(1000, 5).unwrap();
+
+        let mut inc = IncrementalCalculator::new(base_calc(), 2000);
+        assert!(inc.can_advance_quiet_to(0));
+        inc.add_note(NoteCommand::new(400, 1000, 1, 1, 5));
+        inc.add_note(NoteCommand::new(1000, 1000, 2, 1, 5));
+        inc.add_factor(FactorCommand { time_ms: 920, owner_id: 1, note_mill: 10000, ..Default::default() });
+        let full_score = inc.calculate(1200, &combo, None).unwrap();
+        assert!(inc.can_advance_quiet_to(1200));
+        assert!(inc.can_advance_quiet_to(1600));
+        assert!(!inc.can_advance_quiet_to(400), "backward target must not skip undo");
+
+        // Rewinding clears `added` to -1 while leaving filed commands in frames above `prev`.
+        let _ = inc.calculate(400, &combo, None).unwrap();
+        assert_eq!(inc.added, -1);
+        assert!(!inc.can_advance_quiet_to(1200), "must re-execute filed commands above rewound cursor");
+        let replayed_score = inc.calculate(1200, &combo, None).unwrap();
+        assert_eq!(replayed_score, full_score);
+        assert!(inc.can_advance_quiet_to(1200));
+        assert!(inc.can_advance_quiet_to(1600));
+
+        // Same invariant holds for `quiet_recording_skip` under `det_fast`.
+        let mut det = IncrementalCalculator::new(base_calc(), 2000);
+        det.begin_bounds_det();
+        det.add_note(NoteCommand::new(400, 1000, 1, 1, 5));
+        det.add_note(NoteCommand::new(1000, 1000, 2, 1, 5));
+        det.calculate(1200, &combo, None).unwrap();
+        assert!(det.quiet_recording_skip());
+        assert!(det.is_forward_from(1200));
+        assert!(!det.is_forward_from(400));
+        det.calculate(400, &combo, None).unwrap();
+        assert!(!det.quiet_recording_skip(), "det_fast skip must not jump past filed commands after rewind");
     }
 }

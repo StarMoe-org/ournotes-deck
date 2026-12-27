@@ -510,6 +510,8 @@ fn fuzz_external_overlapping_fevers_confirmation_schedules() {
     let master = fuzz_master();
     let mut rng = Rng::new(0x5EED_9999_ABCD_0001);
     let pcts = [-50i64, 0, 1, 25, 50, 100, 175, 400];
+    let mut ok_cases = 0usize;
+    let mut solo_ok_cases = 0usize;
 
     for case_idx in 0..80 {
         let n_fevers = if case_idx % 2 == 0 { 3 } else { 2 };
@@ -557,6 +559,15 @@ fn fuzz_external_overlapping_fevers_confirmation_schedules() {
         direct.set_rank_confirmation_timeline(&confs).unwrap();
         let direct_res = direct.run_with_random(&c.play, &c.delta, LiveRandom::new(0));
 
+        // Independent unranked baseline (skills 11..=15 are pure 2000 score-up with no rank dependency).
+        // Catches quiet-advance / rewind bugs that corrupt both `direct` and `OrderedLive` identically when
+        // `score.fixed` is still empty.
+        let mut unranked =
+            LiveModel::new_gekisou_external(&master, &deck, &c.notes, &c.events, c.params, &c.setup).unwrap();
+        let unranked_score = unranked
+            .run_with_random(&c.play, &c.delta, LiveRandom::new(0))
+            .unwrap_or_else(|e| panic!("case {case_idx}: unranked baseline failed: {e:?}"));
+
         // Reversed input order must sort identically inside set_rank_confirmation_timeline (access.rs).
         let mut reversed_confs = confs.clone();
         reversed_confs.reverse();
@@ -588,12 +599,34 @@ fn fuzz_external_overlapping_fevers_confirmation_schedules() {
             lottery_free: None,
         };
         let ol_model = without_trace(|| ol.simulate(&master, &[0, 1, 2, 3, 4], LiveRandom::new(0)));
-        let ol_res = ol_model.as_ref().map(|m| m.score()).map_err(|e| format!("{e:?}"));
+        let ol_res = ol_model.as_ref().map(|m| m.score());
 
         match (&direct_res, &ol_res) {
             (Ok(ds), Ok(os)) => {
+                ok_cases += 1;
                 assert_eq!(ds, os, "case {case_idx}: external timeline vs OrderedLive mismatch");
                 assert_eq!(direct.score(), *ds);
+                let bonuses = direct.gekisou_rank_bonuses();
+                let apps = direct.rank_confirmation_applications();
+                assert_eq!(bonuses.len(), apps.len(), "case {case_idx}: bonus/application count mismatch");
+                let total_frames = c.play.frames.len();
+                // `add_fixed` runs in `gekisou_after` before `frames_played += 1` (0-based `app_frame`) and files on
+                // the next `calculate()`; a confirmation on the final frame (`app_frame + 1 == total_frames`) stays pending.
+                let flushed_bonus_sum: i32 = bonuses
+                    .iter()
+                    .zip(apps)
+                    .filter(|&(&(b_idx, _, _, _), &(app_frame, a_idx))| {
+                        assert_eq!(b_idx, a_idx, "case {case_idx}: bonus/application range mismatch");
+                        app_frame + 1 < total_frames
+                    })
+                    .fold(0i32, |acc, (&(_, _, bonus, _), _)| acc.wrapping_add(bonus));
+                assert_eq!(
+                    *ds,
+                    unranked_score.wrapping_add(flushed_bonus_sum),
+                    "case {case_idx}: ranked score must equal unranked baseline + sum(flushed bonuses) \
+                     (unranked={unranked_score}, flushed_bonus_sum={flushed_bonus_sum}, frames={total_frames}, \
+                     confs={confs:?}, bonuses={bonuses:?}, apps={apps:?})"
+                );
                 if let Ok(olm) = &ol_model {
                     assert_eq!(
                         direct.gekisou_rank_bonuses(),
@@ -608,9 +641,15 @@ fn fuzz_external_overlapping_fevers_confirmation_schedules() {
                     "case {case_idx}: bonus applied to unconfirmed range (missing confirmation must not add bonus)"
                 );
             }
-            (Err(_), Err(_)) => {}
+            (Err(de), Err(oe)) => {
+                assert_eq!(
+                    std::mem::discriminant(de),
+                    std::mem::discriminant(*oe),
+                    "case {case_idx}: error kind mismatch: direct={de:?}, ol={oe:?}"
+                );
+            }
             other => panic!("case {case_idx}: direct vs OrderedLive error disagreement: {}", match other {
-                (Ok(_), Err(e)) => format!("direct Ok, ol Err {e}"),
+                (Ok(_), Err(e)) => format!("direct Ok, ol Err {e:?}"),
                 (Err(e), Ok(_)) => format!("direct Err {e:?}, ol Ok"),
                 _ => "unreachable".into(),
             }),
@@ -618,28 +657,35 @@ fn fuzz_external_overlapping_fevers_confirmation_schedules() {
 
         // Solo reporting controller adapter (`new_gekisou_ranked`, _soloScoreController semantics):
         // self-consistency under input permutation and bonus range containment.
-        if let Ok(mut solo) =
-            LiveModel::new_gekisou_ranked(&master, &deck, &c.notes, &c.events, c.params, &c.setup)
-            && solo.set_rank_confirmation_timeline(&confs).is_ok()
-        {
-            let solo_res = solo.run_with_random(&c.play, &c.delta, LiveRandom::new(0));
-            let mut solo_rev =
-                LiveModel::new_gekisou_ranked(&master, &deck, &c.notes, &c.events, c.params, &c.setup).unwrap();
-            solo_rev.set_rank_confirmation_timeline(&reversed_confs).unwrap();
-            let solo_rev_res = solo_rev.run_with_random(&c.play, &c.delta, LiveRandom::new(0));
-            match (&solo_res, &solo_rev_res) {
-                (Ok(sa), Ok(sb)) => {
-                    assert_eq!(sa, sb, "case {case_idx}: Solo adapter changed score on input permutation");
-                    assert_eq!(solo.gekisou_rank_bonuses(), solo_rev.gekisou_rank_bonuses());
-                    let bonus_ranges: BTreeSet<usize> =
-                        solo.gekisou_rank_bonuses().iter().map(|b| b.0).collect();
-                    let confirmed_ranges: BTreeSet<usize> = confs.iter().map(|c| c.range).collect();
-                    assert!(bonus_ranges.is_subset(&confirmed_ranges));
-                }
-                _ => assert!(solo_res.is_err() && solo_rev_res.is_err(), "Solo Ok/Err permutation mismatch"),
+        let mut solo =
+            LiveModel::new_gekisou_ranked(&master, &deck, &c.notes, &c.events, c.params, &c.setup).unwrap();
+        solo.set_rank_confirmation_timeline(&confs).unwrap();
+        let solo_res = solo.run_with_random(&c.play, &c.delta, LiveRandom::new(0));
+        let mut solo_rev =
+            LiveModel::new_gekisou_ranked(&master, &deck, &c.notes, &c.events, c.params, &c.setup).unwrap();
+        solo_rev.set_rank_confirmation_timeline(&reversed_confs).unwrap();
+        let solo_rev_res = solo_rev.run_with_random(&c.play, &c.delta, LiveRandom::new(0));
+        match (&solo_res, &solo_rev_res) {
+            (Ok(sa), Ok(sb)) => {
+                solo_ok_cases += 1;
+                assert_eq!(sa, sb, "case {case_idx}: Solo adapter changed score on input permutation");
+                assert_eq!(solo.gekisou_rank_bonuses(), solo_rev.gekisou_rank_bonuses());
+                let bonus_ranges: BTreeSet<usize> = solo.gekisou_rank_bonuses().iter().map(|b| b.0).collect();
+                let confirmed_ranges: BTreeSet<usize> = confs.iter().map(|c| c.range).collect();
+                assert!(bonus_ranges.is_subset(&confirmed_ranges));
             }
+            (Err(ea), Err(eb)) => {
+                assert_eq!(
+                    std::mem::discriminant(ea),
+                    std::mem::discriminant(eb),
+                    "case {case_idx}: Solo error kind mismatch: a={ea:?}, b={eb:?}"
+                );
+            }
+            _ => panic!("case {case_idx}: Solo Ok/Err permutation mismatch"),
         }
     }
+    assert!(ok_cases >= 40, "expected substantial MultiLive Ok coverage, got {ok_cases}");
+    assert!(solo_ok_cases >= 40, "expected substantial Solo Ok coverage, got {solo_ok_cases}");
 }
 
 #[test]

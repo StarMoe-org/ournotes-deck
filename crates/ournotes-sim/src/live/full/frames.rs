@@ -230,6 +230,9 @@ impl LiveModel {
         if !first.judged.is_empty() || first_t < self.frame_time || next_rank_frame <= start {
             return Ok(None);
         }
+        if self.score.quiet_recording_skip() && !self.score.is_forward_from(first_t) {
+            return Ok(None);
+        }
         if let Some(gk) = self.gk.as_ref()
             && (!gk.fever.quiet_at(first_t) || !gk.ctrl.quiet_frame_at(first_t))
         {
@@ -337,7 +340,7 @@ impl LiveModel {
         }
         self.life.sync_current_life(t_last)?;
         if !recording {
-            if self.score.can_advance_quiet() {
+            if self.score.can_advance_quiet_to(t_last) {
                 self.score.advance_quiet(t_last);
             } else {
                 let info = self.gk.as_ref().map(|g| &g.ctrl as &dyn GekisouComboInfo);
@@ -398,7 +401,6 @@ impl LiveModel {
                 "raw window runtime requires complete raw results, not a judgement stream".into(),
             ));
         }
-        self.quiet_steady_valid = false;
         self.begin_frame_internal(t, dt)?;
         // judgement conversion and the combo counter, note by note
         let mut results = std::mem::take(&mut self.scratch.results);
@@ -496,6 +498,7 @@ impl LiveModel {
     }
 
     pub(super) fn begin_frame_internal(&mut self, t: i32, dt: f32) -> Result<(), Error> {
+        self.quiet_steady_valid = false;
         while let Some(c) = self.rank_timeline.get(self.next_rank_confirmation) {
             if c.frame > self.frames_played() {
                 break;
@@ -559,7 +562,7 @@ impl LiveModel {
         if self.score.is_clean_at(score_t) {
             return Ok(());
         }
-        if self.score.can_advance_quiet() {
+        if self.score.can_advance_quiet_to(score_t) {
             self.score.advance_quiet(score_t);
             Ok(())
         } else {
