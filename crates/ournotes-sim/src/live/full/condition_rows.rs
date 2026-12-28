@@ -169,6 +169,7 @@ pub(super) fn condition_skill(
             cumulative,
             applier_executing,
             effect_type,
+            is_gekisou_skill: matches!(skill_type, SKILL_TYPE_GEKISOU | SKILL_TYPE_GEKISOU_SUPPORT),
         });
         release_groups.push(r.release_group);
     }
@@ -249,9 +250,10 @@ pub(super) fn lottery_conditions(
     master: &Master,
     deck: &[Performer],
     skill_target_music_type: i64,
+    music_band_ids: MusicBandIds,
     lottery: &LuckSkills,
 ) -> Result<(Vec<CondSkill>, Vec<EffectRow>), Error> {
-    let (cond, rows, _) = lottery_conditions_read(master, deck, skill_target_music_type, lottery)?;
+    let (cond, rows, _) = lottery_conditions_read(master, deck, skill_target_music_type, music_band_ids, lottery)?;
     Ok((cond, rows))
 }
 
@@ -261,6 +263,7 @@ pub(super) fn lottery_conditions_read(
     master: &Master,
     deck: &[Performer],
     skill_target_music_type: i64,
+    music_band_ids: MusicBandIds,
     lottery: &LuckSkills,
 ) -> Result<(Vec<CondSkill>, Vec<EffectRow>, bool), Error> {
     if deck.iter().any(|p| p.live_skill.is_some() || !p.support_skills.is_empty()) {
@@ -269,7 +272,7 @@ pub(super) fn lottery_conditions_read(
         ));
     }
     let (initial_life, _) = life::life_settings(master)?;
-    let factory = Factory::new(master, deck, initial_life, 0, skill_target_music_type);
+    let factory = Factory::with_music_band_ids(master, deck, initial_life, 0, skill_target_music_type, music_band_ids);
     let phase_of = effect_phases(master);
     let phase = |t: i64| phase_of.get(&t).copied().unwrap_or(1);
     let (mut cond, mut rows) = (Vec::new(), Vec::new());

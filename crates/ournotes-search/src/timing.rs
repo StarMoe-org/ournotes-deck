@@ -7,9 +7,7 @@
 //! score gain is verified directly against `ournotes-sim`'s `LiveModel`.
 
 use crate::recommendation::play::CumulativeTimingMode;
-use crate::recommendation::{
-    GekisoGuide, GekisoGuideAction, OrderTiming, Team, TimingStep, TimingWindow,
-};
+use crate::recommendation::{GekisoGuide, GekisoGuideAction, OrderTiming, Team, TimingStep, TimingWindow};
 use crate::search::expectation::{self, FiniteSeedContext, PhysicalDeck};
 use ournotes_sim::Error;
 use ournotes_sim::live::full::{JudgedNote, LiveNote, LivePlay, PlayFrame};
@@ -30,18 +28,14 @@ fn judgement_windows(master: &Master) -> BTreeMap<(i32, i32), (i32, i32)> {
 }
 
 fn note_window(windows: &BTreeMap<(i32, i32), (i32, i32)>, jtype: i32, judgement: i32) -> (i32, i32) {
-    windows
-        .get(&(jtype, judgement))
-        .or_else(|| windows.get(&(1, judgement)))
-        .copied()
-        .unwrap_or(match judgement {
-            6 => (2, 2),
-            5 => (50, 50),
-            4 => (83, 83),
-            3 => (100, 100),
-            2 => (125, 125),
-            _ => (130, 130),
-        })
+    windows.get(&(jtype, judgement)).or_else(|| windows.get(&(1, judgement))).copied().unwrap_or(match judgement {
+        6 => (2, 2),
+        5 => (50, 50),
+        4 => (83, 83),
+        3 => (100, 100),
+        2 => (125, 125),
+        _ => (130, 130),
+    })
 }
 
 /// Rebuild a `LivePlay` + `delta_times` with selected notes shifted to new legal delivery times (`note_id -> target_ms`).
@@ -64,11 +58,7 @@ fn build_shifted_play(
         for &j in &frame.judged {
             let target_t = shifts.get(&j.note_id).copied().unwrap_or(j.judgement_time_ms);
             // Snap delivery frame to the earliest frame >= target_t (or exact target_t).
-            let frame_t = if shifts.contains_key(&j.note_id) {
-                target_t.max(0)
-            } else {
-                frame.time_ms
-            };
+            let frame_t = if shifts.contains_key(&j.note_id) { target_t.max(0) } else { frame.time_ms };
             events_by_frame.entry(frame_t).or_default().push(JudgedNote {
                 note_id: j.note_id,
                 judgement: j.judgement,
@@ -77,10 +67,8 @@ fn build_shifted_play(
         }
     }
     let _ = frame_step_ms;
-    let frames: Vec<PlayFrame> = events_by_frame
-        .into_iter()
-        .map(|(time_ms, judged)| PlayFrame { time_ms, judged })
-        .collect();
+    let frames: Vec<PlayFrame> =
+        events_by_frame.into_iter().map(|(time_ms, judged)| PlayFrame { time_ms, judged }).collect();
     let dts = vec![dt; frames.len()];
     (LivePlay { frames, base_seed: base_play.base_seed }, dts)
 }
@@ -150,16 +138,10 @@ pub(crate) fn analyze_normal_timing(
         let phys_slot = order_slots[ev_idx];
         let member_id = layout_members[phys_slot];
         let Some((sid, lv)) = ctx.performers[phys_slot].live_skill else { continue };
-        let effects: Vec<_> = master
-            .live_skill_effects
-            .iter()
-            .filter(|r| r.live_skill_id == sid && r.level == lv)
-            .collect();
-        let max_act_ms = effects
-            .iter()
-            .map(|r| (f64::from(r.activation_time_second) * 1000.0).round() as i32)
-            .max()
-            .unwrap_or(0);
+        let effects: Vec<_> =
+            master.live_skill_effects.iter().filter(|r| r.live_skill_id == sid && r.level == lv).collect();
+        let max_act_ms =
+            effects.iter().map(|r| (f64::from(r.activation_time_second) * 1000.0).round() as i32).max().unwrap_or(0);
         if max_act_ms <= 0 {
             continue;
         }
@@ -442,11 +424,8 @@ pub(crate) fn enrich_teams_timing(
         if team.aggregate.is_some() {
             continue;
         }
-        let best_members = team
-            .best_order
-            .as_ref()
-            .map(|b| b.order)
-            .or_else(|| team.orders.as_ref().map(|o| o.best.order));
+        let best_members =
+            team.best_order.as_ref().map(|b| b.order).or_else(|| team.orders.as_ref().map(|o| o.best.order));
         let Some(order_members) = best_members else { continue };
         let Some(order_slots) = member_order_to_slots(&team.layout.members, &order_members) else {
             continue;
@@ -462,7 +441,8 @@ pub(crate) fn enrich_teams_timing(
             if let Ok(guide) = analyze_gekisou_timing(built.pool.master, &ctx, &team.layout.members, order_slots, fps) {
                 team.gekiso_guide = guide;
             }
-        } else if let Ok(timing) = analyze_normal_timing(built.pool.master, &ctx, &team.layout.members, order_slots, fps)
+        } else if let Ok(timing) =
+            analyze_normal_timing(built.pool.master, &ctx, &team.layout.members, order_slots, fps)
         {
             if let Some(mode) = cumulative_mode {
                 let chosen = match mode {
@@ -471,10 +451,7 @@ pub(crate) fn enrich_teams_timing(
                 };
                 if let Some(val) = team.value.as_mut() {
                     val.score = chosen;
-                    val.exact = Some(crate::types::Fraction {
-                        numerator: chosen.to_string(),
-                        denominator: "1".into(),
-                    });
+                    val.exact = Some(crate::types::Fraction { numerator: chosen.to_string(), denominator: "1".into() });
                 }
                 if let Some(bo) = team.best_order.as_mut() {
                     bo.score = chosen;

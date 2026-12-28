@@ -13,6 +13,7 @@ fn model(mission: i64, force: bool) -> LiveModel {
     let note = LiveNote { note_id: 1, time_ms: 150, note_operate_type: 1, judgement_type: 5 };
     let params = LiveParams {
         skill_target_music_type: 0,
+        music_band_ids: Default::default(),
         total_power: 200000,
         music_level: 25,
         converted_note_count: 1,

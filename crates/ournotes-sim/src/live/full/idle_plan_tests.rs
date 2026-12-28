@@ -18,6 +18,7 @@ fn effect(id: i64, phase: i64, trigger: Checker) -> CondEffect {
         cumulative: Some(Cumulative::ElapsedTime { period: 10, elapsed: 0, previous: 0, count: 0, max: 1000 }),
         applier_executing: false,
         effect_type: 0,
+        is_gekisou_skill: false,
     }
 }
 
@@ -138,6 +139,7 @@ fn composite_reset_and_sustained_observers_are_not_admitted() {
         resettable: vec![false, false],
         override_ms: None,
         override_end_ms: None,
+        frame_execute_count: 1,
     };
     assert!(IdleTriggerPlan::compile(&[effect(1, 2, composite)]).is_none());
     assert!(IdleTriggerPlan::compile(&[effect(1, 2, Checker::Not(Box::new(Checker::Fixed(true))))]).is_none());

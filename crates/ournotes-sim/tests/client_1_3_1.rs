@@ -233,6 +233,7 @@ fn gekisou_7020_sustained_and_7013_release_end_at_range_end_plus_one() {
         music_length_ms: 2000,
         score_music_length_ms: None,
         skill_target_music_type: 1,
+        music_band_ids: Default::default(),
         assist_factor: 1.0,
     };
     let setup = GekisouSetup { fevers: vec![(100, 500)], missions: vec![1, 1, 1] };
@@ -306,6 +307,7 @@ fn sustained_2001_updates_cumulative_count_dynamically_in_1_3_1() {
         music_length_ms: 1000,
         score_music_length_ms: None,
         skill_target_music_type: 1,
+        music_band_ids: Default::default(),
         assist_factor: 1.0,
     };
     let base_deck = [Performer::default()];
@@ -394,6 +396,7 @@ fn luck_dp_and_score_bounds_match_native_7021_s_end_boundary_cases() {
             music_length_ms,
             score_music_length_ms: Some(1200),
             skill_target_music_type: 1,
+            music_band_ids: Default::default(),
             assist_factor: 1.0,
         };
         let frame_times = [0, 100, 200, 300, 400, end_frame_t, 560, 800, 1100, 1400, 1700];
@@ -592,6 +595,7 @@ fn frozen_rank_combo_fixture() -> (Master, Vec<LiveNote>, LiveParams, GekisouSet
         music_length_ms: 2000,
         score_music_length_ms: None,
         skill_target_music_type: 1,
+        music_band_ids: Default::default(),
         assist_factor: 1.0,
     };
     let setup = GekisouSetup { fevers: vec![(100, 300)], missions: vec![3; 3] };
@@ -697,6 +701,7 @@ fn fixed_rank_scores_do_not_rewind_dense_late_judgements() {
         music_length_ms: 2000,
         score_music_length_ms: None,
         skill_target_music_type: 1,
+        music_band_ids: Default::default(),
         assist_factor: 1.0,
     };
     let setup = GekisouSetup { fevers: vec![(100, 300)], missions: vec![3; 3] };
@@ -778,6 +783,7 @@ fn completed_rank_score_stays_frozen_after_release_delays_skill_expiry() {
         music_length_ms: 2000,
         score_music_length_ms: None,
         skill_target_music_type: 1,
+        music_band_ids: Default::default(),
         assist_factor: 1.0,
     };
     let setup = GekisouSetup { fevers: vec![(100, 300)], missions: vec![3; 3] };
@@ -839,6 +845,7 @@ fn completed_rank_score_stays_frozen_at_the_binary32_duration_boundary() {
         music_length_ms: 17_000_000,
         score_music_length_ms: None,
         skill_target_music_type: 1,
+        music_band_ids: Default::default(),
         assist_factor: 1.0,
     };
     let setup = GekisouSetup { fevers: vec![(100, END)], missions: vec![3; 3] };
@@ -891,6 +898,7 @@ fn multilive_completes_all_overlapping_ranges_and_recounts_retroactive_scores() 
         music_length_ms: 1000,
         score_music_length_ms: None,
         skill_target_music_type: 1,
+        music_band_ids: Default::default(),
         assist_factor: 1.0,
     };
     let frames = vec![
@@ -1033,6 +1041,7 @@ fn condition_5022_runtime_override_expiry_extension_phase_and_orders() {
         music_length_ms: 1000,
         score_music_length_ms: None,
         skill_target_music_type: 1,
+        music_band_ids: Default::default(),
         assist_factor: 1.0,
     };
     let frames = vec![

@@ -276,10 +276,8 @@ impl NormalizedBuilder<'_> {
 
     fn expression(&mut self, expression: LinearExpression) -> ValueId {
         // Combine equal note bit patterns before emitting anything, so canceled duplicate notes disappear too.
-        let mut coefficients = FxHashMap::<AtomKey, (u32, ValueId)>::with_capacity_and_hasher(
-            expression.atoms.len(),
-            Default::default(),
-        );
+        let mut coefficients =
+            FxHashMap::<AtomKey, (u32, ValueId)>::with_capacity_and_hasher(expression.atoms.len(), Default::default());
         for (id, coefficient) in expression.atoms {
             let key = match &self.source[id] {
                 Node::Note(kernel) => AtomKey::Note(kernel.bits()),
@@ -759,7 +757,12 @@ impl Recorder {
             self.score = self.push(Node::Add(self.score, *value));
         }
     }
-    fn normalize_nodes(nodes: Vec<Node>, result: ValueId, origin_power: i32, origin_score: i32) -> Result<ScoreProgram, Error> {
+    fn normalize_nodes(
+        nodes: Vec<Node>,
+        result: ValueId,
+        origin_power: i32,
+        origin_score: i32,
+    ) -> Result<ScoreProgram, Error> {
         let source = ScoreProgram { nodes, result, origin_power, origin_score };
         let program = source.normalized_additive();
         if program.evaluate(origin_power) != origin_score {
@@ -1137,6 +1140,7 @@ mod tests {
             music_length_ms: 2000,
             score_music_length_ms: None,
             skill_target_music_type: 0,
+            music_band_ids: Default::default(),
             assist_factor: 0.73,
         };
         let deck = [Performer {

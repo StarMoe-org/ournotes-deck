@@ -46,6 +46,7 @@ fn model(note_times: &[i32], score_length: i32, music_length: i32) -> LiveModel 
         music_length_ms: music_length,
         score_music_length_ms: Some(score_length),
         skill_target_music_type: 0,
+        music_band_ids: Default::default(),
         assist_factor: 1.0,
     };
     LiveModel::new(&master, &deck, &notes, &[], params).unwrap()

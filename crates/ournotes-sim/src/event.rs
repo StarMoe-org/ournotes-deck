@@ -889,7 +889,8 @@ pub fn preview_client_event_items(
             };
             Ok(bonus)
         };
-        let is_boost_played = matches!(request.route, EventResultRoute::NormalPlayed | EventResultRoute::TryPlayed { .. });
+        let is_boost_played =
+            matches!(request.route, EventResultRoute::NormalPlayed | EventResultRoute::TryPlayed { .. });
         let early_bonus = if is_boost_played { Some(bonus_for()?) } else { None };
         let Some(row) = rows.iter().find(|r| r.id == choice.reward_id) else {
             if is_boost_played {

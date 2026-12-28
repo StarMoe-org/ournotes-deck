@@ -473,6 +473,7 @@ mod lifetime_command_tests {
             },
             params: LiveParams {
                 skill_target_music_type: 0,
+                music_band_ids: Default::default(),
                 total_power: 1000,
                 music_level: 1,
                 converted_note_count: 1,
@@ -501,6 +502,7 @@ mod lifetime_command_tests {
     fn a_settled_suffix_keeps_earlier_tail_roundoff_in_the_certificate() {
         let params = LiveParams {
             skill_target_music_type: 0,
+            music_band_ids: Default::default(),
             total_power: 1000,
             music_level: 1,
             converted_note_count: 1,
@@ -536,6 +538,7 @@ mod lifetime_command_tests {
     fn execution_counts_include_factor_roundoff_after_the_last_note() {
         let params = LiveParams {
             skill_target_music_type: 0,
+            music_band_ids: Default::default(),
             total_power: 1000,
             music_level: 1,
             converted_note_count: 1,
@@ -586,6 +589,7 @@ mod lifetime_command_tests {
         for (score_music_length_ms, length) in [(None, 1000), (Some(0), 1000), (Some(200), 200)] {
             let params = LiveParams {
                 skill_target_music_type: 0,
+                music_band_ids: Default::default(),
                 total_power: 1,
                 music_level: 1,
                 converted_note_count: 1,
@@ -752,11 +756,8 @@ impl Exec {
         let max_frame = score_frames.last() + 1;
         let clamp = |t: i32| score_frames.at(t as i64);
         let notes: HashMap<i32, i32> = setup.notes.iter().map(|n| (n.note_id, n.time_ms)).collect();
-        let score_length = setup
-            .params
-            .score_music_length_ms
-            .filter(|&l| l != 0)
-            .unwrap_or(setup.params.music_length_ms);
+        let score_length =
+            setup.params.score_music_length_ms.filter(|&l| l != 0).unwrap_or(setup.params.music_length_ms);
         let lower = |i: usize, f: &ournotes_sim::live::full::PlayFrame| {
             let mut lo = command_floors.get(i).copied().map(clamp).unwrap_or(0);
             for j in &f.judged {

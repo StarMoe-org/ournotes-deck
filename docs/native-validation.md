@@ -52,6 +52,15 @@ OURNOTES_FIXTURES=/path/to/fixtures cargo test --release --features native-fixtu
 
 排名奖励使用完成时冻结的区间分；之后音符被迟到判定或技能结束命令重算，奖励基数仍不变。`AddFixedScore` 只设置待处理槽，下一次计分先按普通命令执行撤销与重算，再登记固定分；收到 packet 本身不按区间终点新增一次重算。
 
+本地静态核对的 1.4.0 B 服（`com.bilibili.sirius.official`，versionCode 132）APK MD5 为 `e38def0606f8bbea3bc887f4730b8fe1`，解密后 `libil2cpp.so` MD5 为 `2c0e181741c2246f81f03e1e6d5d2cb9`，`global-metadata.dat` MD5 为 `40179669eaa905a674245f99d15e22d6`；`IFix.WrappersManagerImpl$$IsPatched` 为 `0x6812F44` / `0xB54C168`（相对 1.3.1 零钩子集合变化）。与 1.3.1 相比仅确认以下 4 项模拟语义变化（其余战力/评分/生命/连击/激奏控制器与 `CONDITION_POOL_SIZE = 9`、`SkillEffectType` 均核验不变）：
+
+| 1.4.0 行为 | 原生入口或指令位置 |
+|---|---|
+| 条件 `4013`（`PlayTargetBandMusic` / `MusicBand = 12`） | `SkillConditionUtility.ConvertCheckerType` `0x5AAE094`（掩码 `0x1f87` → `0x3f87`）；`CreateMusicBandChecker` `0x5AAEBC8`；`PlayTargetBandMusicChecker.IsTargetMusic` `0x5AAAD44`；`MasterLiveMusic.get_MusicBandIds` `0x5DF88CC` |
+| 单帧多次执行 `FrameExecuteCount` | `GekisouLuckLotResultChecker` `.ctor` `0x5AA7C38` / `Check` `0x5AA7D14` / `Reset` `0x5AA809C`；`SkillConditionCheckers` `0x5AAFBF0`；`ConditionSkillUpdater.Update` `0x5AD856C` / `TryExecuteOneShot` `0x5AD9650` |
+| 执行帧即时解除 `CheckReleaseOnExecute` | `SkillEffectUpdater.CheckReleaseOnExecute` `0x5ADBA38`（仅 `SkillType` 4 / 5）；`Stay` `0x5ADAFA4`；`UpdateStay` `0x5ADB0F4`；`UpdateExecuteFrame` `0x5ADB2B0` |
+| `RangeEndFrame (5)` 兜底检查 | `GekisouRangeCompleteChecker.Check` `0x5AA860C`（当帧更新列表无匹配时回退检查 `CurrentPlayingGekisouRangeIndex`） |
+
 本地静态核对的 1.3.1 B 服原生库 MD5 为 `df2683fe37e70edd110beaadb22d2a5a`。以下地址为该文件的 RVA，文件偏移比 RVA 少 `0x4000`：
 
 | 行为 | 原生入口或指令位置 |

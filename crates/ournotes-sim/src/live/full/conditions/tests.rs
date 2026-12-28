@@ -81,6 +81,7 @@ fn failed_not_preserves_other_and_counters_and_or_hit_count() {
             resettable: vec![true, true],
             override_ms: None,
             override_end_ms: None,
+            frame_execute_count: 1,
         };
         assert_eq!(c.check(ctx).unwrap(), (false, 0));
         if let Checker::And { items, .. } = c {
@@ -90,6 +91,7 @@ fn failed_not_preserves_other_and_counters_and_or_hit_count() {
             items: vec![Checker::Not(Box::new(Checker::Fixed(true))), Checker::Probability(2.0)],
             override_ms: None,
             override_end_ms: None,
+            frame_execute_count: 1,
         };
         assert_eq!(c.check(ctx).unwrap(), (true, 1));
         assert_eq!(c.override_time(), None);
@@ -109,6 +111,7 @@ fn a_combination_captures_max_override_time_of_its_items() {
             resettable: vec![false, false],
             override_ms: None,
             override_end_ms: None,
+            frame_execute_count: 1,
         };
         assert_eq!(and.check(ctx).unwrap(), (true, 1));
         assert_eq!(and.override_time(), Some(300));
@@ -116,6 +119,7 @@ fn a_combination_captures_max_override_time_of_its_items() {
             items: vec![judged(), Checker::Fixed(false)],
             override_ms: None,
             override_end_ms: None,
+            frame_execute_count: 1,
         };
         assert_eq!(or.check(ctx).unwrap(), (true, 1));
         assert_eq!(or.override_time(), Some(300));
@@ -260,6 +264,7 @@ fn life_change_reports_zero_hit_count_and_resets_previous_to_zero() {
         resettable: vec![false],
         override_ms: None,
         override_end_ms: None,
+        frame_execute_count: 1,
     };
     with_life(800, |c| composite.reset(c)).unwrap();
     assert_eq!(
@@ -301,6 +306,7 @@ fn failed_and_resets_life_delta_to_the_current_life() {
         resettable: vec![true, false],
         override_ms: None,
         override_end_ms: None,
+        frame_execute_count: 1,
     };
     // The counting check fails first, so the remainder survives.
     assert_eq!(with_life(1040, |ctx| c.check(ctx)).unwrap(), (false, 0));
@@ -428,21 +434,11 @@ fn condition_5022_snap_member_live_skill_effecting_exact_semantics() {
     let mut c = Factory::new(&master, &[], 1000, 0, 0).one(1, 1).unwrap().unwrap();
     assert!(!c.count_resettable());
 
-    const EXACT_BOUNDARY: [LiveEffectSnapshot; 1] = [LiveEffectSnapshot {
-        member: 1,
-        state: EXECUTING,
-        act: 1.0,
-        execute_ms: 100,
-        extended_ms: 0.0,
-    }];
+    const EXACT_BOUNDARY: [LiveEffectSnapshot; 1] =
+        [LiveEffectSnapshot { member: 1, state: EXECUTING, act: 1.0, execute_ms: 100, extended_ms: 0.0 }];
     const EXTENDED: [LiveEffectSnapshot; 1] = [LiveEffectSnapshot { extended_ms: 500.0, ..EXACT_BOUNDARY[0] }];
-    const NON_EXPIRING: [LiveEffectSnapshot; 1] = [LiveEffectSnapshot {
-        member: 1,
-        state: EXECUTE_FRAME,
-        act: 0.0,
-        execute_ms: 100,
-        extended_ms: 0.0,
-    }];
+    const NON_EXPIRING: [LiveEffectSnapshot; 1] =
+        [LiveEffectSnapshot { member: 1, state: EXECUTE_FRAME, act: 0.0, execute_ms: 100, extended_ms: 0.0 }];
     const IGNORED: [LiveEffectSnapshot; 3] = [
         LiveEffectSnapshot { state: STAY, ..NON_EXPIRING[0] },
         LiveEffectSnapshot { state: END_FRAME, ..NON_EXPIRING[0] },

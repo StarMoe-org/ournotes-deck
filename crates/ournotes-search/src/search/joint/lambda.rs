@@ -171,10 +171,7 @@ impl LambdaTables {
                     })
                     .collect();
                 order.sort_by(|a, c| {
-                    b.gains[m][c.0][0]
-                        .total_cmp(&b.gains[m][a.0][0])
-                        .then(c.1.total_cmp(&a.1))
-                        .then(a.0.cmp(&c.0))
+                    b.gains[m][c.0][0].total_cmp(&b.gains[m][a.0][0]).then(c.1.total_cmp(&a.1)).then(a.0.cmp(&c.0))
                 });
                 order
             })

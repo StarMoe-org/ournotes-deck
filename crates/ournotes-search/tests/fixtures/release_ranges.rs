@@ -159,14 +159,96 @@ fn range_start_release_timers_keep_exact_rankings_and_order_caps() {
             audit(&data, &roster, &wire, &oracle);
             outcomes.push(oracle);
         }
-        // A release in the frame at 100 holds the factor over the note at 80 that an ordinary 4 ms timer ends before.
+        // In 1.4.0, `CheckReleaseOnExecute` runs during `STAY -> EXECUTE_FRAME` at frame 60 (for SkillType 4/5):
+        // `ALWAYS` fires immediately with `max(60, 50) = 60`, ending on frame 80 with finish_ms = 60 — earlier than
+        // the ordinary 4 ms timer which ends on frame 80 with finish_ms = 80 (still covering the note at 80).
         if act == 0.004 {
-            assert!(holds_longer(&outcomes[2], &outcomes[0]));
+            assert!(holds_longer(&outcomes[0], &outcomes[2]));
         }
-        // In 1.3.1 a 1030 release carries OverrideTimeMs = note.time_ms (155), NOT frame time 160, so the
-        // buff ends at 155 instead of covering the note at 155 (scoring equal to the 100 ms timer ending at 150).
+        // In 1.4.0, `ONE_PERFECT` also sees the Perfect note at 60 during `CheckReleaseOnExecute` at frame 60, so
+        // `finish_ms = max(60, 50) = 60` ends on frame 80 instead of waiting for the 100 ms timer to finish at 150.
         if act == 0.1 {
-            assert_eq!(outcomes[3].results, outcomes[0].results);
+            assert!(holds_longer(&outcomes[0], &outcomes[3]));
         }
     }
+}
+
+#[test]
+fn range_end_7013_trigger_on_sustained_s_end_frames_matches_exhaustive() {
+    let mut synth = synthetic_master(6, 1, 5);
+    set_column(&mut synth, "MasterMemberCard", &mut |row| row["_gekisouSkillID"] = json!(1));
+    set_column(&mut synth, "MasterSupportCard", &mut |row| {
+        row["_supportSkillId01"] = json!(0);
+        row["_supportSkillId02"] = json!(0);
+        row["_gekisouSupportSkillId01"] = json!(2);
+        row["_gekisouSupportSkillId02"] = json!(0);
+    });
+    set_column(&mut synth, "MasterSupportCardRank", &mut |row| row["_gekisouSupportSkill01Level"] = json!(1));
+    set_column(&mut synth, "MasterLiveMusic", &mut |row| {
+        for key in ["_gekisouMission1", "_gekisouMission2", "_gekisouMission3"] {
+            row[key] = json!(1);
+        }
+    });
+    set_column(&mut synth, "MasterLiveMusicScore", &mut |row| row["_fullComboCount"] = json!(10));
+    replace_table(&mut synth, "MasterGekisouSkill", json!([{"_id":1,"_gekisouMissionType":1}]));
+    replace_table(&mut synth, "MasterGekisouSupportSkill", json!([{"_id":2,"_gekisouMissionType":1}]));
+    extend_table(
+        &mut synth,
+        "MasterSkillTarget",
+        vec![json!({"_id":9001,"_skillTargetType":5,"_gekisouMissionType":1})],
+    );
+    extend_table(
+        &mut synth,
+        "MasterSkillCondition",
+        vec![json!({"_id":9003,"_conditionType":7013,"_conditionValues":[],"_isPositive":true,
+            "_conditionTargetIDs":[9001]})],
+    );
+    extend_table(&mut synth, "MasterSkillConditionSet", vec![json!({"_id":9003,"_group":9003,"_conditionIds":[9003]})]);
+    for table in [
+        "MasterLiveSkillEffect",
+        "MasterSupportSkillEffect",
+        "MasterGekisouSkillEffect",
+        "MasterGekisouSupportSkillEffect",
+    ] {
+        replace_table(&mut synth, table, json!([]));
+    }
+    // Triggered by 7013 (S_END): under 1.4.0 it fires on every frame where current_playing_index remains in S_END,
+    // not only on the transition frame into S_END.
+    replace_table(
+        &mut synth,
+        "MasterGekisouSupportSkillEffect",
+        json!([{"_id":9001,"_gekisouSupportSkillID":2,"_level":1,"_skillTriggerType":1,
+            "_skillTriggerConditionGroup":9003,"_skillConditionGroup":0,"_skillReleaseConditionGroup":0,
+            "_skillTargetIDs":[],"_skillEffectType":2000,"_activationTimeSecond":0.5,
+            "_effectValue":10000,"_maxEffectValue":0,"_effectLimitCount":0,"_skillCumulativeConditionID":0,
+            "_effectExecuteLimitCount":0,"_effectExecuteLimitResetConditionGroup":0}]),
+    );
+    let mut document = data_document(&synth, 6, 1, 5);
+    let notes = [
+        (60, 3, 5),
+        (120, 6, 5),
+        (160, 8, 5),
+        (200, 10, 5),
+        (240, 12, 5),
+        (300, 15, 5),
+        (400, 20, 5),
+        (500, 25, 5),
+        (600, 30, 5),
+        (700, 35, 5),
+    ];
+    document["charts"][0]["notes"] = json!({"id":(1..=10).collect::<Vec<_>>(),"op":vec![1;10],
+        "judgementType":vec![1;10],"timeMs":notes.iter().map(|n| n.0).collect::<Vec<_>>()});
+    document["charts"][0]["fevers"] = json!({"startMs":[50],"endMs":[90]});
+    document["charts"][0]["skillEvents"]["timeMs"] = json!([0, 20, 40, 60, 80]);
+    let data = DeckData::from_json(&document.to_string()).unwrap();
+    let roster = Roster::from_json(&roster_document(6, 1, 5).to_string()).unwrap();
+    let mut wire = joint_request_json("mission", true, json!({"kind":"score"}));
+    wire["k"] = json!(12);
+    wire["execution"]["play"] = json!({"kind":"stream","stream":{
+        "frames":(0..=1000).step_by(20).collect::<Vec<_>>(),
+        "judged":notes.iter().enumerate().map(|(i, n)| json!([n.1, i + 1, n.2, n.0])).collect::<Vec<_>>()}});
+    let oracle = compare(&data, &roster, &wire);
+    #[cfg(feature = "search-diagnostics")]
+    audit(&data, &roster, &wire, &oracle);
+    let _ = oracle;
 }

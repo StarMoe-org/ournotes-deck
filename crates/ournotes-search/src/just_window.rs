@@ -29,10 +29,8 @@ pub(crate) fn base_just_window(master: &Master) -> (i64, i64) {
     {
         return (row.before_ms, row.after_ms);
     }
-    if let Some(row) = master
-        .live_judgement_timings
-        .iter()
-        .find(|r| r.assist_level == 0 && r.note_simulate_judgement == 6)
+    if let Some(row) =
+        master.live_judgement_timings.iter().find(|r| r.assist_level == 0 && r.note_simulate_judgement == 6)
     {
         return (row.before_ms, row.after_ms);
     }
@@ -106,9 +104,7 @@ fn effect_widens_just(master: &Master, effect_type: i64, target_ids: &[i64]) -> 
                 })
             }
         }
-        4003 => target_ids
-            .iter()
-            .any(|&tid| master.skill_target(tid).is_some_and(|t| t.judgement >= 6)),
+        4003 => target_ids.iter().any(|&tid| master.skill_target(tid).is_some_and(|t| t.judgement >= 6)),
         _ => false,
     }
 }
@@ -193,7 +189,12 @@ pub(crate) fn evaluate_team_just_window(
 
     let Some(gekisou) = &ctx.gekisou else {
         let meets = constraint.is_none_or(|c| (base_before.min(base_after) as f64) + 1e-9 >= c.minimum_ms);
-        return Ok(TeamJustWindow { before_ms: base_before, after_ms: base_after, meets_target: meets, coverage: None });
+        return Ok(TeamJustWindow {
+            before_ms: base_before,
+            after_ms: base_after,
+            meets_target: meets,
+            coverage: None,
+        });
     };
 
     // Identify JUST-mission ranges `(range_idx, start_ms, end_ms)`.
@@ -216,7 +217,8 @@ pub(crate) fn evaluate_team_just_window(
         .collect();
 
     let all_orders = uniform::all_orders();
-    let orders_to_run: &[[usize; 5]] = if deck_just_depends_on_order(master, ctx) { &all_orders[..] } else { &all_orders[..1] };
+    let orders_to_run: &[[usize; 5]] =
+        if deck_just_depends_on_order(master, ctx) { &all_orders[..] } else { &all_orders[..1] };
     let n_plays = orders_to_run.len();
 
     let mut min_before_observed = i64::MAX;
@@ -254,7 +256,9 @@ pub(crate) fn evaluate_team_just_window(
     for &order in orders_to_run {
         let performers = order.map(|slot| ctx.performers[slot].clone());
         let mut model = match &ctx.rank_confirmations {
-            Some(_) => LiveModel::new_gekisou_external(master, &performers, &ctx.notes, &ctx.events, ctx.params, gekisou)?,
+            Some(_) => {
+                LiveModel::new_gekisou_external(master, &performers, &ctx.notes, &ctx.events, ctx.params, gekisou)?
+            }
             None => LiveModel::new_gekisou(master, &performers, &ctx.notes, &ctx.events, ctx.params, gekisou)?,
         };
         if let Some(confirmations) = &ctx.rank_confirmations {
@@ -401,11 +405,8 @@ pub(crate) fn evaluate_team_just_window(
         }
     };
 
-    let coverage = (!ranges_stats.is_empty()).then_some(JustWindowCoverage {
-        target_ms,
-        plays: n_plays,
-        ranges: ranges_stats,
-    });
+    let coverage =
+        (!ranges_stats.is_empty()).then_some(JustWindowCoverage { target_ms, plays: n_plays, ranges: ranges_stats });
 
     Ok(TeamJustWindow { before_ms: eff_before, after_ms: eff_after, meets_target, coverage })
 }
@@ -430,9 +431,7 @@ pub(crate) fn deck_meets_just_constraint(
     snaps: [Option<i64>; 5],
     constraint: JustWindowConstraint,
 ) -> bool {
-    evaluate_built_just_window(built, members, snaps, Some(constraint))
-        .map(|jw| jw.meets_target)
-        .unwrap_or(false)
+    evaluate_built_just_window(built, members, snaps, Some(constraint)).map(|jw| jw.meets_target).unwrap_or(false)
 }
 
 /// Filtered single-song search when `justWindow` / `minJustWindowMs` exceeds the base JUST window.
@@ -620,8 +619,7 @@ pub(crate) fn run_filtered_search(
         // 4) Local search around matched teams (or swap wideners into best proposals).
         let member_ids: Vec<i64> = domain.members().iter().map(|&i| built.pool.members[i].id).collect();
         let snap_ids: Vec<i64> = domain.snaps().iter().map(|&i| built.pool.snaps[i].id).collect();
-        let frontier: Vec<crate::recommendation::Layout> =
-            matched.iter().take(3).map(|t| t.layout.clone()).collect();
+        let frontier: Vec<crate::recommendation::Layout> = matched.iter().take(3).map(|t| t.layout.clone()).collect();
         for base in frontier {
             for slot in [0, 1, 3, 4] {
                 if expired() {

@@ -107,15 +107,7 @@ impl GoalKind {
                 "accuracy",
                 "play",
             ],
-            GoalKind::FreeLive => &[
-                "musicId",
-                "musicIds",
-                "multiSong",
-                "songRules",
-                "difficulty",
-                "accuracy",
-                "play",
-            ],
+            GoalKind::FreeLive => &["musicId", "musicIds", "multiSong", "songRules", "difficulty", "accuracy", "play"],
             GoalKind::ArenaLive => &[
                 "musicId",
                 "musicIds",
@@ -132,24 +124,12 @@ impl GoalKind {
                 "accuracy",
                 "play",
             ],
-            GoalKind::ChallengeLive => &[
-                "challengeMusicId",
-                "challengeMusicIds",
-                "multiSong",
-                "songRules",
-                "difficulty",
-                "accuracy",
-                "play",
-            ],
-            GoalKind::TryLive => &[
-                "tryMusicId",
-                "tryMusicIds",
-                "multiSong",
-                "songRules",
-                "difficulty",
-                "accuracy",
-                "play",
-            ],
+            GoalKind::ChallengeLive => {
+                &["challengeMusicId", "challengeMusicIds", "multiSong", "songRules", "difficulty", "accuracy", "play"]
+            }
+            GoalKind::TryLive => {
+                &["tryMusicId", "tryMusicIds", "multiSong", "songRules", "difficulty", "accuracy", "play"]
+            }
             GoalKind::Skip => &[
                 "musicId",
                 "musicIds",

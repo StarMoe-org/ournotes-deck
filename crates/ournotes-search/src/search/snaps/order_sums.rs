@@ -438,6 +438,7 @@ mod tests {
     fn params() -> LiveParams {
         LiveParams {
             skill_target_music_type: 0,
+            music_band_ids: Default::default(),
             total_power: 0,
             music_level: 0,
             converted_note_count: 0,

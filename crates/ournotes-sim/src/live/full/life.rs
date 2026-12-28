@@ -156,10 +156,8 @@ impl LifeController {
         }
         let page_idx = (f as usize) >> LIFE_PAGE_SHIFT;
         let off = ((f as usize) & LIFE_PAGE_MASK) as u8;
-        let page = self
-            .commands
-            .get_mut(page_idx)
-            .ok_or_else(|| Error::Game("life command frame out of range".into()))?;
+        let page =
+            self.commands.get_mut(page_idx).ok_or_else(|| Error::Game("life command frame out of range".into()))?;
         let list = std::sync::Arc::make_mut(page.get_or_insert_with(|| std::sync::Arc::new(Vec::new())));
         let mut i = list.len();
         while i >= 1 && (off, cmd.time_ms) < (list[i - 1].0, list[i - 1].1.time_ms) {

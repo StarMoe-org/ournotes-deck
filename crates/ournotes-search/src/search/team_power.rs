@@ -70,10 +70,7 @@ type SnapColumns = ([Option<Option<usize>>; 5], Vec<usize>);
 
 /// Resolves `domain`'s Snap bindings and required Snaps into column indices of `domain.snaps()` for `members`.
 /// Returns `None` if a required or bound Snap is absent from `domain.snaps()`.
-pub(crate) fn snap_constraints_for_layout(
-    domain: &CandidateDomain,
-    members: &[usize; 5],
-) -> Option<SnapColumns> {
+pub(crate) fn snap_constraints_for_layout(domain: &CandidateDomain, members: &[usize; 5]) -> Option<SnapColumns> {
     let mut fixed = [None; 5];
     for (slot, &m) in members.iter().enumerate() {
         if let Some(req) = domain.bound_snap_of(m) {

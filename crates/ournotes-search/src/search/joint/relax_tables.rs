@@ -526,13 +526,7 @@ impl ForcedTable {
     }
 
     /// The forced slot's (power, gain, bonus) maxima over free characters and free choices, each at least 0.
-    pub(super) fn best(
-        &self,
-        profile: usize,
-        position: usize,
-        points: bool,
-        taken: &Taken,
-    ) -> (i64, f64, i64) {
+    pub(super) fn best(&self, profile: usize, position: usize, points: bool, taken: &Taken) -> (i64, f64, i64) {
         let choice_taken = |choice: u32| choice > 0 && taken.snap_taken(choice as usize - 1);
         let (mut fp, mut fg, mut fb) = (0i64, 0.0f64, 0i64);
         for c in (0..taken.char_len()).filter(|&c| !taken.char_taken(c)) {

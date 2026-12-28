@@ -148,6 +148,7 @@ fn params(notes: &[LiveNote]) -> LiveParams {
         score_music_length_ms: None,
         assist_factor: 1.0,
         skill_target_music_type: 0,
+        music_band_ids: Default::default(),
     }
 }
 

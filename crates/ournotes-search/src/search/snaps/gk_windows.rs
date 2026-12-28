@@ -188,6 +188,11 @@ impl GkFrames {
             if let Some(g) = c.and_then(|r| gate.get_mut((sc.ranges[r].mission - 1) as usize)) {
                 g[f] = true;
             }
+            // Client 1.4.0: `GekisouRangeCompleteChecker` (7013, `S_END = 5`) also hits on frames without a state
+            // update while `current_playing_index` stays in `S_END`.
+            if c.is_some_and(|r| st(f, r) == RS_END) {
+                range_end[f] = true;
+            }
         }
         let mut wlo = vec![i64::MIN; nf];
         for f in 0..nf {
@@ -236,13 +241,13 @@ impl GkFrames {
         }
     }
 
-    /// Latest effective end timestamp a command filed in frame `f` can carry in 1.3.1:
-    /// either `times[f]`, or `r.end + 1` for a range transitioning into `RS_END` at frame `f`
-    /// (`7013`, `7020`, `7021` `OverrideEndTimeMs`).
+    /// Latest effective end timestamp a command filed in frame `f` can carry in 1.4.0:
+    /// either `times[f]`, or `r.end + 1` for a range transitioning into or remaining in `RS_END` at frame `f`
+    /// (`7013` `S_END` fallback, `7020`, `7021` `OverrideEndTimeMs`).
     pub(super) fn end_time_at(&self, f: usize) -> i64 {
         let mut t = self.times[f] as i64;
-        for r in &self.ranges {
-            if r.f_end == Some(f) {
+        for (ri, r) in self.ranges.iter().enumerate() {
+            if r.f_end == Some(f) || self.states[f].get(ri) == Some(&RS_END) {
                 t = t.max(r.end as i64 + 1);
             }
         }
@@ -500,7 +505,8 @@ impl GkFrames {
         (s, p)
     }
 
-    /// The first frame from `f` on in which some range turns End (1.3.1 7013 release state).
+    /// The first frame from `f` on in which some range is in End (1.4.0 7013 release state, including sustained
+    /// `RS_END` frames where `current_playing_index` remains in `RS_END`).
     pub(super) fn end_from(&self, f: usize) -> Option<usize> {
         self.next_end.get(f).copied().flatten()
     }
@@ -559,7 +565,8 @@ impl GkFrames {
             (release_frame_end(&self.times, self.times[f], f, r.act), release_register_end(&self.times, f, r.act))
         };
         if r.release != 0 && Self::released_on_complete(env, r) {
-            // the release is asked from the second frame after the start on; in 1.3.1 7013 release fires on RS_END
+            // Release is queried from the second frame after start on; in 1.4.0 7013 fires on RS_END transitions and
+            // while `current_playing_index` stays in RS_END. (1.4.0 `CheckReleaseOnExecute` can only finish earlier.)
             let rel = at(self.end_from(f + 2));
             return (timed.0.min(rel.0), timed.1.min(rel.1));
         }
@@ -737,7 +744,7 @@ pub(super) fn frame_timed(env: &Env, group: i64) -> bool {
             if c.is_positive
                 && !matches!(
                     c.condition_type,
-                    0 | 2000..=2006 | 3000..=3005 | 4000..=4012 | 5000 | 7011 | 7012 | 7021 | 8000
+                    0 | 2000..=2006 | 3000..=3005 | 4000..=4013 | 5000 | 7011 | 7012 | 7021 | 8000
                 )
             {
                 return false;
@@ -1199,5 +1206,40 @@ mod count_hit_tests {
         assert_eq!(g.count_trigger_hits(&env, 6, MISSION_COMBO), Some(1));
         // the range condition after the counter does not restart it in the frames the counter fails
         assert_eq!(g.count_trigger_hits(&env, 7, MISSION_COMBO), Some(2));
+    }
+
+    #[test]
+    fn range_end_marks_sustained_s_end_frames_for_7013_bounds() {
+        let frames = [0, 40, 80, 120, 160, 200];
+        let schedule = Schedule {
+            states: vec![
+                vec![RS_START],
+                vec![RS_PLAYING],
+                vec![RS_END],
+                vec![RS_END],
+                vec![RS_END + 1],
+                vec![RS_COMPLETE],
+            ],
+            ranges: vec![RangeFacts {
+                start: 0,
+                end: 80,
+                mission: MISSION_COMBO,
+                pct: 0,
+                f_start: Some(0),
+                f_end: Some(2),
+                f_complete: Some(5),
+                f_finish: None,
+            }],
+        };
+        let g = GkFrames::new(&schedule, &frames, &[]);
+        assert_eq!(g.range_end, vec![false, false, true, true, false, false]);
+        assert_eq!(g.end_from(3), Some(3));
+        assert_eq!(g.end_from(4), None);
+
+        // Same-ms duplicate frame staying in RS_END still carries r.end + 1 = 81.
+        let dup_frames = [0, 40, 80, 80, 120, 160];
+        let gd = GkFrames::new(&schedule, &dup_frames, &[]);
+        assert_eq!(gd.end_time_at(2), 81);
+        assert_eq!(gd.end_time_at(3), 81);
     }
 }

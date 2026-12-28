@@ -108,9 +108,8 @@ fn build_plays(master: &Master, q: &ParkingQuery, consumptions: &[i64]) -> Vec<P
             music_score_event_point(master, ev.live_event_point_group, rank).unwrap_or(0)
         }
     };
-    let base_cp = |rank: i64| -> i64 {
-        if q.is_challenge { 0 } else { music_score_challenge_point(master, rank).unwrap_or(0) }
-    };
+    let base_cp =
+        |rank: i64| -> i64 { if q.is_challenge { 0 } else { music_score_challenge_point(master, rank).unwrap_or(0) } };
 
     if q.is_skip {
         let Ok(resolved) = resolve_skip_score_rank(master, q.skip_score_rank) else {

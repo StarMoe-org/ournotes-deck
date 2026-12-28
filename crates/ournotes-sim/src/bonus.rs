@@ -144,6 +144,10 @@ fn check_formation_condition(
                     && (mu.music_type == crate::calc::MUSIC_TYPE_ALL || t.live_music_type == mu.music_type)
             }),
         },
+        4013 => match music {
+            None => false,
+            Some(mu) => ts.iter().any(|t| t.band_id >= 1 && mu.band_ids.contains(&t.band_id)),
+        },
         3001 => members.iter().all(|m| matches_any_target(m, Some(ts))),
         _ => true,
     }

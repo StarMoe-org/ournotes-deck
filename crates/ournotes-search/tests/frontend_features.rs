@@ -1067,10 +1067,7 @@ fn arena_sections_priority_search() {
     let placed_res = placed_ans.result.as_ref().unwrap();
     assert_eq!(placed_res.goal["rank"], json!(1));
     assert!(placed_res.goal.get("ranks").is_none());
-    assert_eq!(
-        serde_json::to_value(&placed_res.teams).unwrap(),
-        serde_json::to_value(&res.teams).unwrap()
-    );
+    assert_eq!(serde_json::to_value(&placed_res.teams).unwrap(), serde_json::to_value(&res.teams).unwrap());
 
     // Ignored placements are not validated either: out-of-range declared ranks still normalize to 1.
     let mut out_of_range = req.clone();

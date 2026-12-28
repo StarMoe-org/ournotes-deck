@@ -55,6 +55,7 @@ fn ext_model(fevers: &[(i32, i32)], note_times: &[i32], score_length: i32) -> Li
         music_length_ms: score_length,
         score_music_length_ms: Some(score_length),
         skill_target_music_type: 0,
+        music_band_ids: Default::default(),
         assist_factor: 1.0,
     };
     let setup = GekisouSetup { fevers: fevers.to_vec(), missions: vec![1, 1, 1] };
@@ -101,12 +102,7 @@ fn post_freeze_backdated_disable_keeps_frozen_range_score_and_fixed_bonus() {
 
     // File a positive note-score factor at t=20 (score frame 1) before any range note so it is active on every
     // range note when range 0 freezes at Complete(7).
-    model.score.add_factor(FactorCommand {
-        time_ms: 20,
-        owner_id: 777,
-        note_mill: 150_000,
-        ..Default::default()
-    });
+    model.score.add_factor(FactorCommand { time_ms: 20, owner_id: 777, note_mill: 150_000, ..Default::default() });
 
     let mut next_frame = 0usize;
     let mut judged_before_freeze = std::collections::HashSet::new();
@@ -141,11 +137,8 @@ fn post_freeze_backdated_disable_keeps_frozen_range_score_and_fixed_bonus() {
     assert_eq!(b0, ((i128::from(frozen_range_score) * i128::from(p0)) / 100) as i32);
 
     // Choose a target note inside `(start_ms, end_ms]` that was already judged before the freeze frame.
-    let target_nt = note_times
-        .iter()
-        .copied()
-        .find(|&nt| nt > 60 && nt <= fevers[0].1 - 40)
-        .expect("target note inside range 0");
+    let target_nt =
+        note_times.iter().copied().find(|&nt| nt > 60 && nt <= fevers[0].1 - 40).expect("target note inside range 0");
     let target_id = (note_times.iter().position(|&x| x == target_nt).unwrap() + 1) as i32;
     assert!(judged_before_freeze.contains(&target_id), "target note must be in the frozen snapshot already");
     assert!(target_nt > 20, "positive factor start must precede target note");

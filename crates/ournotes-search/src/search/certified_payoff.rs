@@ -235,11 +235,7 @@ mod tests {
                 {"_id":70,"_eventId":7,"_liveMusicId":10,"_musicType":1}
             ]),
         );
-        replace_table(
-            &mut data,
-            "MasterArenaLeagueRegulation",
-            json!([{"_id":80,"_leagueId":1,"_liveMusicType":1}]),
-        );
+        replace_table(&mut data, "MasterArenaLeagueRegulation", json!([{"_id":80,"_leagueId":1,"_liveMusicType":1}]));
         replace_table(
             &mut data,
             "MasterEvent",

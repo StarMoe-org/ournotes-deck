@@ -79,13 +79,9 @@ fn fuzz_master() -> Master {
         "_effectValue": -1200, "_activationTimeSecond": -0.0, "_skillConditionGroup": 0, "_skillTargetIDs": []
     }));
     // Life effects 3000..=3004 on skills 30..34.
-    for (skill, et, value, act) in [
-        (30, 3000, 600, 0.12),
-        (31, 3001, 250, 0.2),
-        (32, 3002, 90, 0.32),
-        (33, 3003, 0, 0.08),
-        (34, 3004, 4000, 0.15),
-    ] {
+    for (skill, et, value, act) in
+        [(30, 3000, 600, 0.12), (31, 3001, 250, 0.2), (32, 3002, 90, 0.32), (33, 3003, 0, 0.08), (34, 3004, 4000, 0.15)]
+    {
         live_effects.push(json!({
             "_id": skill * 10, "_liveSkillID": skill, "_level": 1, "_skillEffectType": et,
             "_effectValue": value, "_activationTimeSecond": act, "_skillConditionGroup": 0, "_skillTargetIDs": []
@@ -140,12 +136,8 @@ fn fuzz_master() -> Master {
         "MasterGekisouSkill": [{"_id": 1, "_gekisouMissionType": 1}],
         "MasterGekisouSkillEffect": []
     });
-    let texts: Vec<(String, String)> = tables
-        .as_object()
-        .unwrap()
-        .iter()
-        .map(|(k, v)| (k.clone(), json!({ "_allData": v }).to_string()))
-        .collect();
+    let texts: Vec<(String, String)> =
+        tables.as_object().unwrap().iter().map(|(k, v)| (k.clone(), json!({ "_allData": v }).to_string())).collect();
     Master::from_json_tables(|name| texts.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())).unwrap()
 }
 
@@ -174,6 +166,7 @@ fn make_case(rng: &mut Rng, n_fevers: usize, non_luck_only: bool) -> Case {
         .collect();
     let params = LiveParams {
         skill_target_music_type: 0,
+        music_band_ids: Default::default(),
         total_power: 120_000,
         music_level: 25,
         converted_note_count: notes.len() as i32,
@@ -216,11 +209,8 @@ fn make_case(rng: &mut Rng, n_fevers: usize, non_luck_only: bool) -> Case {
             let lag = 5 + (i % 4) as i32 * 14;
             let already = frames.iter().any(|f: &PlayFrame| f.judged.iter().any(|j| j.note_id == n.note_id));
             if !already && t >= n.time_ms + lag {
-                let judgement = if non_luck_only {
-                    if rng.below(5) == 0 { 6 } else { 5 }
-                } else {
-                    [5, 5, 6, 4, 5][rng.below(5)]
-                };
+                let judgement =
+                    if non_luck_only { if rng.below(5) == 0 { 6 } else { 5 } } else { [5, 5, 6, 4, 5][rng.below(5)] };
                 judged.push(JudgedNote { note_id: n.note_id, judgement, judgement_time_ms: n.time_ms });
             }
         }
@@ -267,12 +257,7 @@ fn native_scores_ordered_live(master: &Master, deck: &[Performer], c: &Case, ord
         delta_times: c.delta.clone(),
         lottery_free: None,
     };
-    without_trace(|| {
-        orders
-            .iter()
-            .map(|o| ol.simulate(master, o, LiveRandom::new(0)).unwrap().score())
-            .collect()
-    })
+    without_trace(|| orders.iter().map(|o| ol.simulate(master, o, LiveRandom::new(0)).unwrap().score()).collect())
 }
 
 fn native_scores_fresh_model(master: &Master, deck: &[Performer], c: &Case, orders: &[[usize; 5]]) -> Vec<i32> {
@@ -477,7 +462,11 @@ fn fuzz_score_program_and_plan_toggles_match_native() {
                 );
                 assert_eq!(prog.origin_score(), rec_score, "case {case_idx}: program origin_score mismatch");
                 if let Ok(s_native) = &s0 {
-                    assert_eq!(prog.evaluate(c.params.total_power), *s_native, "case {case_idx}: program native mismatch");
+                    assert_eq!(
+                        prog.evaluate(c.params.total_power),
+                        *s_native,
+                        "case {case_idx}: program native mismatch"
+                    );
                 }
                 prog_checked += 1;
                 if case_idx % 3 == 0 {
@@ -492,7 +481,11 @@ fn fuzz_score_program_and_plan_toggles_match_native() {
                     )
                     .unwrap();
                     if let Ok(native2) = m2.run_with_random(&c.play, &c.delta, LiveRandom::new(42)) {
-                        assert_eq!(prog.evaluate(p2), native2, "case {case_idx}: program power-parameter mismatch at {p2}");
+                        assert_eq!(
+                            prog.evaluate(p2),
+                            native2,
+                            "case {case_idx}: program power-parameter mismatch at {p2}"
+                        );
                         prog_power_checked += 1;
                     }
                 }
@@ -517,9 +510,8 @@ fn fuzz_external_overlapping_fevers_confirmation_schedules() {
         let n_fevers = if case_idx % 2 == 0 { 3 } else { 2 };
         let mut c = make_case(&mut rng, n_fevers, true);
         c.setup.missions = (0..3).map(|_| if case_idx % 4 == 0 { 3 } else { 1 }).collect();
-        let deck: Vec<Performer> = (0..5)
-            .map(|m| Performer { live_skill: Some((11 + m as i64, 1)), ..Default::default() })
-            .collect();
+        let deck: Vec<Performer> =
+            (0..5).map(|m| Performer { live_skill: Some((11 + m as i64, 1)), ..Default::default() }).collect();
 
         let mut confs = Vec::<RankConfirmation>::new();
         for range in 0..n_fevers {
@@ -544,18 +536,21 @@ fn fuzz_external_overlapping_fevers_confirmation_schedules() {
         if confs.len() >= 2 {
             let mut bad_dup = confs.clone();
             bad_dup[1].range = bad_dup[0].range;
-            let mut m = LiveModel::new_gekisou_external(&master, &deck, &c.notes, &c.events, c.params, &c.setup).unwrap();
+            let mut m =
+                LiveModel::new_gekisou_external(&master, &deck, &c.notes, &c.events, c.params, &c.setup).unwrap();
             assert!(m.set_rank_confirmation_timeline(&bad_dup).is_err(), "duplicate range must be rejected");
         }
         {
             let bad_rank = [RankConfirmation { frame: 0, range: 0, rank: 0, percent: 10 }];
-            let mut m = LiveModel::new_gekisou_external(&master, &deck, &c.notes, &c.events, c.params, &c.setup).unwrap();
+            let mut m =
+                LiveModel::new_gekisou_external(&master, &deck, &c.notes, &c.events, c.params, &c.setup).unwrap();
             assert!(m.set_rank_confirmation_timeline(&bad_rank).is_err(), "rank 0 must be rejected");
             let bad_rank6 = [RankConfirmation { frame: 0, range: 0, rank: 6, percent: 10 }];
             assert!(m.set_rank_confirmation_timeline(&bad_rank6).is_err(), "rank 6 must be rejected");
         }
 
-        let mut direct = LiveModel::new_gekisou_external(&master, &deck, &c.notes, &c.events, c.params, &c.setup).unwrap();
+        let mut direct =
+            LiveModel::new_gekisou_external(&master, &deck, &c.notes, &c.events, c.params, &c.setup).unwrap();
         direct.set_rank_confirmation_timeline(&confs).unwrap();
         let direct_res = direct.run_with_random(&c.play, &c.delta, LiveRandom::new(0));
 
@@ -648,17 +643,19 @@ fn fuzz_external_overlapping_fevers_confirmation_schedules() {
                     "case {case_idx}: error kind mismatch: direct={de:?}, ol={oe:?}"
                 );
             }
-            other => panic!("case {case_idx}: direct vs OrderedLive error disagreement: {}", match other {
-                (Ok(_), Err(e)) => format!("direct Ok, ol Err {e:?}"),
-                (Err(e), Ok(_)) => format!("direct Err {e:?}, ol Ok"),
-                _ => "unreachable".into(),
-            }),
+            other => panic!(
+                "case {case_idx}: direct vs OrderedLive error disagreement: {}",
+                match other {
+                    (Ok(_), Err(e)) => format!("direct Ok, ol Err {e:?}"),
+                    (Err(e), Ok(_)) => format!("direct Err {e:?}, ol Ok"),
+                    _ => "unreachable".into(),
+                }
+            ),
         }
 
         // Solo reporting controller adapter (`new_gekisou_ranked`, _soloScoreController semantics):
         // self-consistency under input permutation and bonus range containment.
-        let mut solo =
-            LiveModel::new_gekisou_ranked(&master, &deck, &c.notes, &c.events, c.params, &c.setup).unwrap();
+        let mut solo = LiveModel::new_gekisou_ranked(&master, &deck, &c.notes, &c.events, c.params, &c.setup).unwrap();
         solo.set_rank_confirmation_timeline(&confs).unwrap();
         let solo_res = solo.run_with_random(&c.play, &c.delta, LiveRandom::new(0));
         let mut solo_rev =

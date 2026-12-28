@@ -16,8 +16,7 @@ fn native_position_reference(
 ) -> (i32, i32, Vec<(i32, i32, i32)>) {
     assert!(matches!(r.mode, ReplayMode::Normal) && r.raw_runtime.is_none());
     let chart = data.charts.iter().find(|c| c.score_id == r.score_id).unwrap();
-    let deck: Vec<Performer> =
-        r.skill_order.iter().map(|&member| Performer::from(&r.performers[member])).collect();
+    let deck: Vec<Performer> = r.skill_order.iter().map(|&member| Performer::from(&r.performers[member])).collect();
     let notes: Vec<LiveNote> = chart
         .notes
         .iter()
@@ -35,6 +34,7 @@ fn native_position_reference(
     let c = chart.chart(&LiveScoreSettings::from_master(&data.master).unwrap()).unwrap();
     let params = LiveParams {
         skill_target_music_type: scene.skill_target_music_type,
+        music_band_ids: Default::default(),
         total_power: r.power,
         // `data_with_tables` sets `MasterLiveMusicScore._musicScoreLevel` to 25.
         music_level: 25,
@@ -51,11 +51,7 @@ fn native_position_reference(
         let judged: Vec<JudgedNote> = f
             .judgements
             .iter()
-            .map(|j| JudgedNote {
-                note_id: j.note_id,
-                judgement: j.judgement,
-                judgement_time_ms: j.judgement_time_ms,
-            })
+            .map(|j| JudgedNote { note_id: j.note_id, judgement: j.judgement, judgement_time_ms: j.judgement_time_ms })
             .collect();
         model.frame_timed(f.time_ms, &judged, f.delta_seconds).unwrap();
         trace.push((model.score(), model.current_life(), model.current_combo()));
@@ -155,8 +151,7 @@ fn non_identity_skill_order_matches_native_position_model_for_factors_conditions
 
         let (ref_score, ref_life, ref_trace) = native_position_reference(&d, &session, &r);
         let result = session.run(&r).unwrap();
-        let got_trace: Vec<(i32, i32, i32)> =
-            result.frames.iter().map(|f| (f.score, f.life, f.combo)).collect();
+        let got_trace: Vec<(i32, i32, i32)> = result.frames.iter().map(|f| (f.score, f.life, f.combo)).collect();
         assert_eq!(
             (result.score, result.life),
             (ref_score, ref_life),

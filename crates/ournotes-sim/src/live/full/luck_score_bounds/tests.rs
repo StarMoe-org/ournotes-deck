@@ -78,6 +78,7 @@ fn recorder_refuses_hidden_random_checks() {
         resettable: vec![false, false],
         override_ms: None,
         override_end_ms: None,
+        frame_execute_count: 1,
     };
     assert!(!deterministic(&condition));
     assert!(!deterministic(&Checker::LuckRushPlaying { rush: false, override_end_ms: None }));
@@ -118,6 +119,7 @@ pub(super) fn fixture() -> (Master, Vec<LiveNote>, LiveParams, GekisouSetup, Liv
         .collect();
     let params = LiveParams {
         skill_target_music_type: 0,
+        music_band_ids: Default::default(),
         total_power: 1000,
         music_level: 20,
         converted_note_count: notes.len() as i32,
@@ -1094,8 +1096,5 @@ fn conditioned_recorder_rejects_condition_5022_while_unconditioned_admits_it() {
     let model = LiveModel::new_gekisou(&master, &deck, &notes, &[], params, &setup).unwrap();
     let skills = luck_skills(&master).unwrap();
     assert!(super::recorder_checks::check_recorder(&model, &skills).is_ok());
-    assert!(matches!(
-        super::recorder_checks::check_conditioned_recorder(&model, &skills),
-        Err(Error::Unsupported(_))
-    ));
+    assert!(matches!(super::recorder_checks::check_conditioned_recorder(&model, &skills), Err(Error::Unsupported(_))));
 }

@@ -5,11 +5,11 @@ BanG Dream! Our Notes 的综合力、跳过分数与演出分数计算，以及�
 [English](README.en.md) · [路线图](docs/roadmap.md)
 
 > [!NOTE]
-> **当前适配客户端 1.3.1（versionCode 115）。**
+> **当前适配客户端 1.4.0（versionCode 132）。**
 >
-> 本仓库已按客户端 1.3.1 的 master 表、综合力、活动点数、技能条件、场景与演出规则更新，支持 Free / Mission / Battle / Arena / Challenge / Try Live、Skip 与 Power 目标，以及 Solo 与 MultiLive 的 1.3.1 撃奏区间计分。`Complete` 搜索返回所声明模型与输入上的精确 Top-K；达到时间上限时返回 `TimedOut`，其中结果合法且数值精确，但不保证排名。
+> 本仓库已按客户端 1.4.0（兼容 1.3.1）的 master 表、综合力、活动点数、技能条件、场景与演出规则更新，支持 Free / Mission / Battle / Arena / Challenge / Try Live、Skip 与 Power 目标，以及 Solo 与 MultiLive 的 1.4.0 撃奏区间计分。`Complete` 搜索返回所声明模型与输入上的精确 Top-K；达到时间上限时返回 `TimedOut`，其中结果合法且数值精确，但不保证排名。
 >
-> 以上结论只覆盖核对过的版本、资源与输入；游戏更新、未建模的规则和超出声明范围的结果都不在保证之内。1.3.1 的原生静态核对与回归范围见[原生对照验证](docs/native-validation.md)。
+> 以上结论只覆盖核对过的版本、资源与输入；游戏更新、未建模的规则和超出声明范围的结果都不在保证之内。1.4.0 与 1.3.1 的原生静态核对与回归范围见[原生对照验证](docs/native-validation.md)。
 
 ## 仓库布局
 

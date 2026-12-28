@@ -79,6 +79,8 @@ pub struct ResolvedScenario {
     pub calc_event_parameter: bool,
     /// Skill condition 4012 (`PlayTargetMusicType`) resolved music type.
     pub skill_target_music_type: i64,
+    /// The base song's `MasterLiveMusic._bandIDs` (skill condition 4013 `PlayTargetBandMusic`).
+    pub music_band_ids: Vec<i64>,
     /// The three resolved mission slots, before selecting the chart's fever ranges.
     pub gekisou_missions: [i64; 3],
 }
@@ -183,6 +185,7 @@ impl Scenario {
             power_music,
             calc_event_parameter,
             skill_target_music_type,
+            music_band_ids: base.band_ids.clone(),
             gekisou_missions: missions,
         })
     }
@@ -540,10 +543,8 @@ impl ResolvedContext {
             }
         }
         if let Scenario::Try(id) = self.scenario {
-            let selected = master
-                .try_music(id)
-                .ok_or_else(|| Error::Master(format!("unknown try music {id}")))?
-                .event_id;
+            let selected =
+                master.try_music(id).ok_or_else(|| Error::Master(format!("unknown try music {id}")))?.event_id;
             if selected != target_event_id {
                 return Err(Error::Input(format!(
                     "try music {id} belongs to event {selected}, not target event {target_event_id}"
@@ -595,7 +596,9 @@ impl ResolvedContext {
                 Scenario::Free(_) | Scenario::Battle(_) | Scenario::Arena { .. } | Scenario::ArenaCustom { .. }
             )
         {
-            return Err(Error::Input("battle reward room mode is only supported on Free, Battle and Arena lives".into()));
+            return Err(Error::Input(
+                "battle reward room mode is only supported on Free, Battle and Arena lives".into(),
+            ));
         }
         let multiplayer = self.uses_multiplayer_score_rank(input)
             && !matches!(

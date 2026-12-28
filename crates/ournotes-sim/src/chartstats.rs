@@ -35,7 +35,7 @@ pub use luck::{MODEL as LUCK_TABLE_MODEL, diagnostic_luck_table};
 
 use crate::data::{DataChart, DeckData};
 use crate::error::Error;
-use crate::live::full::{self, GekisouSetup, LiveNote, LiveParams, LivePlay, Performer};
+use crate::live::full::{self, GekisouSetup, LiveNote, LiveParams, LivePlay, MusicBandIds, Performer};
 use crate::live::model::{JudgementStream, JustRule};
 use crate::live::score::{ComboTable, LiveScoreSettings, get_frame};
 use crate::live::seeds::published_seeds;
@@ -767,6 +767,7 @@ fn chart_stats_impl(
     let measure = Live::master_with(master, &unit);
     let params = LiveParams {
         skill_target_music_type: resolved.skill_target_music_type,
+        music_band_ids: MusicBandIds::try_from_slice(&resolved.music_band_ids)?,
         total_power: POWER,
         music_level: level,
         converted_note_count: c.converted_note_count,

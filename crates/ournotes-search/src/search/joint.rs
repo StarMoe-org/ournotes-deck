@@ -523,7 +523,8 @@ impl JointBounds {
                     let table = if let Some(cached) = self.forced_cache.get(mask) {
                         std::sync::Arc::clone(cached)
                     } else {
-                        let built = std::sync::Arc::new(relax_tables::ForcedTable::compile(self, pool, domain, t, mask));
+                        let built =
+                            std::sync::Arc::new(relax_tables::ForcedTable::compile(self, pool, domain, t, mask));
                         self.forced_cache.insert(mask.clone(), std::sync::Arc::clone(&built));
                         built
                     };

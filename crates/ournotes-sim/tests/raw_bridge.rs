@@ -27,6 +27,7 @@ fn build_with_note_type(skills: &[i64], gekisou: bool, note_operate_type: i32) -
     let events: Vec<_> = skills.iter().enumerate().map(|(i, _)| (i as i32, 0)).collect();
     let params = LiveParams {
         skill_target_music_type: 0,
+        music_band_ids: Default::default(),
         total_power: 200000,
         music_level: 25,
         converted_note_count: 1,

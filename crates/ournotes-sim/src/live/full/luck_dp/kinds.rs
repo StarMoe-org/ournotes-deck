@@ -474,9 +474,14 @@ impl<'m> LotteryKinds<'m> {
     /// The contribution of the last performer of `deck`, after blank performers.
     fn contribution(&mut self, live: &LotteryLive<'_>, deck: &[Performer]) -> Result<Contribution, LotteryBreak> {
         let unsupported = |error: Error| LotteryBreak::Unsupported(error.to_string());
-        let (mut cond, rows, formation) =
-            lottery_conditions_read(self.master, deck, live.params.skill_target_music_type, live.skills)
-                .map_err(unsupported)?;
+        let (mut cond, rows, formation) = lottery_conditions_read(
+            self.master,
+            deck,
+            live.params.skill_target_music_type,
+            live.params.music_band_ids,
+            live.skills,
+        )
+        .map_err(unsupported)?;
         if formation {
             return Err(LotteryBreak::ReadsFormation);
         }

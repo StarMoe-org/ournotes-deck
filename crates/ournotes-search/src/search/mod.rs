@@ -49,6 +49,7 @@ use serde::{Deserialize, Serialize};
 
 use ournotes_sim::cards::SongView;
 use ournotes_sim::error::Error;
+use ournotes_sim::live::full::MusicBandIds;
 use ournotes_sim::live::model::{JudgementStream, JustRule, LiveModel, Play};
 use ournotes_sim::live::score::{ComboTable, LiveScoreSettings, get_music_score_level_factor};
 use ournotes_sim::live::skip::{Chart, SkipEvaluator, skip_score};
@@ -475,14 +476,18 @@ pub(crate) fn full_setup(pool: &Pool, o: &Objective) -> Result<Option<FullSetup>
     let row =
         pool.master.live_music_score(*score_id).ok_or_else(|| Error::Input(format!("unknown chart {score_id}")))?;
     let mut setup = FullSetup::new(pool.master, row.music_score_level as i32, chart, stream, judgement_types)?;
-    setup.params.skill_target_music_type = match o.context() {
-        Some(context) => context.resolved.skill_target_music_type,
+    let (target_music_type, music_band_ids) = match o.context() {
+        Some(context) => {
+            (context.resolved.skill_target_music_type, MusicBandIds::try_from_slice(&context.resolved.music_band_ids)?)
+        }
         None => {
-            ournotes_sim::scenario::Scenario::Free(music_of_score(pool.master, *score_id)?)
-                .resolve(pool.master)?
-                .skill_target_music_type
+            let resolved =
+                ournotes_sim::scenario::Scenario::Free(music_of_score(pool.master, *score_id)?).resolve(pool.master)?;
+            (resolved.skill_target_music_type, MusicBandIds::try_from_slice(&resolved.music_band_ids)?)
         }
     };
+    setup.params.skill_target_music_type = target_music_type;
+    setup.params.music_band_ids = music_band_ids;
     if let Some(g) = gekisou {
         let gs = if let Some(context) = o.context() {
             if context.gekisou.fevers != g.fevers {

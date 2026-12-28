@@ -309,7 +309,8 @@ pub(super) fn prepare_recording<M: Mass>(
 ) -> Result<PreparedRecording<M>, Error> {
     check_recording(master, skills, play, delta_times, probes, deck)?;
     let reduced = reduced_deck(deck);
-    let (mut cond, rows) = lottery_conditions(master, &reduced, params.skill_target_music_type, skills)?;
+    let (mut cond, rows) =
+        lottery_conditions(master, &reduced, params.skill_target_music_type, params.music_band_ids, skills)?;
     let converts = luck_play_converts(master, deck, notes, play);
     fold_life_conditions(&mut cond, &rows, || if converts { None } else { life_range(master, deck, play) });
     let plan = compile::<M>(master, &cond, &rows, skills, probes, collect_moments)?;
@@ -566,11 +567,7 @@ fn record_frame(
     }
     let start =
         updates.iter().find_map(|&range| (ranges[range].2 == M_LUCK && states(range) == S_START).then_some(range));
-    let end_ms = updates
-        .iter()
-        .rev()
-        .find(|&&i| ranges[i].2 == M_LUCK && states(i) == S_END)
-        .map(|&i| ranges[i].1);
+    let end_ms = updates.iter().rev().find(|&&i| ranges[i].2 == M_LUCK && states(i) == S_END).map(|&i| ranges[i].1);
     let end = end_ms.is_some();
     let probe_ms = match end_ms {
         Some(end_ms) if !current_luck_active => {
@@ -669,7 +666,9 @@ pub(super) fn file_hits<M: Mass>(
                     Action::StartMinimum { result, .. } if frame.start.is_some() => {
                         out.actions.push(Action::StartMinimum { result, chance })
                     }
-                    Action::MissGauge { value } if frame.current_luck_active => out.actions.push(Action::MissGauge { value }),
+                    Action::MissGauge { value } if frame.current_luck_active => {
+                        out.actions.push(Action::MissGauge { value })
+                    }
                     Action::CriticalPoints { value, .. } if frame.current_luck_active => {
                         out.actions.push(Action::CriticalPoints { value, chance })
                     }

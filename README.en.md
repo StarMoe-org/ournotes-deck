@@ -5,11 +5,11 @@ Deck power, skip score and live score for BanG Dream! Our Notes, and an exact To
 [中文](README.md) · [Roadmap](docs/roadmap.en.md)
 
 > [!NOTE]
-> **Current client: 1.3.1 (versionCode 115).**
+> **Current client: 1.4.0 (versionCode 132).**
 >
-> This repository is updated for client 1.3.1's master tables, deck power, event points, skill conditions, scenarios and live rules. It supports the Free, Mission, Battle, Arena, Challenge and Try Live goals, Skip and Power, and both Solo and MultiLive 1.3.1 Gekisou range scoring. A `Complete` search returns the exact Top-K over the declared model and inputs; a search that reaches its time limit returns `TimedOut` with legal, exactly evaluated decks but no ranking claim.
+> This repository is updated for client 1.4.0's (1.3.1-compatible) master tables, deck power, event points, skill conditions, scenarios and live rules. It supports the Free, Mission, Battle, Arena, Challenge and Try Live goals, Skip and Power, and both Solo and MultiLive 1.4.0 Gekisou range scoring. A `Complete` search returns the exact Top-K over the declared model and inputs; a search that reaches its time limit returns `TimedOut` with legal, exactly evaluated decks but no ranking claim.
 >
-> These statements cover only the checked version, resources and inputs; game updates, unmodelled rules and results outside the declared range are not guaranteed. See [native validation](docs/native-validation.en.md) for the 1.3.1 native inspection and regression scope.
+> These statements cover only the checked version, resources and inputs; game updates, unmodelled rules and results outside the declared range are not guaranteed. See [native validation](docs/native-validation.en.md) for the 1.4.0 and 1.3.1 native inspection and regression scope.
 
 ## Repository layout
 

@@ -459,6 +459,7 @@ mod tests {
             music_length_ms: 200,
             score_music_length_ms: None,
             skill_target_music_type: 0,
+            music_band_ids: Default::default(),
             assist_factor: 1.0,
         };
         let play = LivePlay {

@@ -83,7 +83,9 @@ fn recorded_predicate(checker: &Checker, conditioned: bool) -> bool {
         // Under conditioned branching a probabilistic score-only LiveSkill can change its ExecuteFrame/Executing
         // lifetime across branches, which would let a 5022-gated non-score skill diverge from the shared DP law.
         Checker::SnapMemberLiveSkillEffecting { .. } => !conditioned,
-        Checker::And { items, .. } | Checker::Or { items, .. } => items.iter().all(|c| recorded_predicate(c, conditioned)),
+        Checker::And { items, .. } | Checker::Or { items, .. } => {
+            items.iter().all(|c| recorded_predicate(c, conditioned))
+        }
         Checker::Not(inner) => recorded_predicate(inner, conditioned),
         _ => deterministic(checker),
     }

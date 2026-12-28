@@ -241,8 +241,7 @@ impl<'a> SnapLive<'a> {
                             )));
                         }
                         let table = &master.gekisou_skill_effects;
-                        let built =
-                            gekisou_rows(&env, table, RowSource::Gekisou, k.0, k.1, row.gekisou_mission_type)?;
+                        let built = gekisou_rows(&env, table, RowSource::Gekisou, k.0, k.1, row.gekisou_mission_type)?;
                         cache.member_gk.insert(k, built.clone());
                         built
                     }
@@ -251,10 +250,7 @@ impl<'a> SnapLive<'a> {
                         .gekisou_skill(k.0)
                         .ok_or_else(|| Error::Master(format!("unknown Gekisou skill {}", k.0)))?;
                     if !(1..=3).contains(&row.gekisou_mission_type) {
-                        return Err(Error::Unsupported(format!(
-                            "Gekisou mission type {}",
-                            row.gekisou_mission_type
-                        )));
+                        return Err(Error::Unsupported(format!("Gekisou mission type {}", row.gekisou_mission_type)));
                     }
                     let table = &master.gekisou_skill_effects;
                     gekisou_rows(&env, table, RowSource::Gekisou, k.0, k.1, row.gekisou_mission_type)?

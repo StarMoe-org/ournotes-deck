@@ -46,9 +46,11 @@ fn triggers_at_combo_opening(master: &Master, group: i64) -> bool {
                 7010 | 7020 => {
                     cond.condition_target_ids.is_empty()
                         || cond.condition_target_ids.iter().any(|&tid| {
-                            master
-                                .skill_target(tid)
-                                .is_some_and(|t| t.gekisou_mission_type == 0 || t.gekisou_mission_type == 1 || t.gekisou_mission_type == 4)
+                            master.skill_target(tid).is_some_and(|t| {
+                                t.gekisou_mission_type == 0
+                                    || t.gekisou_mission_type == 1
+                                    || t.gekisou_mission_type == 4
+                            })
                         })
                 }
                 _ => false,
@@ -100,9 +102,7 @@ impl CandidateDomain {
         }
         let mut required_snaps = Vec::new();
         for &sid in &constraints.include_snaps {
-            let si = pool
-                .snap_index(sid)
-                .ok_or_else(|| Error::Input(format!("snap {sid} is not in the roster")))?;
+            let si = pool.snap_index(sid).ok_or_else(|| Error::Input(format!("snap {sid} is not in the roster")))?;
             if constraints.no_snaps {
                 return Err(Error::Input(format!("snap {sid} cannot be required when noSnaps is true")));
             }
@@ -122,9 +122,8 @@ impl CandidateDomain {
             let si_opt = match sid_opt {
                 None => None,
                 Some(sid) => {
-                    let si = pool
-                        .snap_index(sid)
-                        .ok_or_else(|| Error::Input(format!("snap {sid} is not in the roster")))?;
+                    let si =
+                        pool.snap_index(sid).ok_or_else(|| Error::Input(format!("snap {sid} is not in the roster")))?;
                     if constraints.no_snaps {
                         return Err(Error::Input(format!("binding snap {sid} conflicts with noSnaps")));
                     }
@@ -336,7 +335,13 @@ impl CandidateDomain {
         let missing = self.required_snaps.iter().filter(|&&rs| !placed_snaps.contains(&Some(rs))).count();
         missing <= remaining_slots
     }
-    pub fn can_complete_members(&self, pool: &Pool, placed: &[usize], remaining_slots: usize, available: &[usize]) -> bool {
+    pub fn can_complete_members(
+        &self,
+        pool: &Pool,
+        placed: &[usize],
+        remaining_slots: usize,
+        available: &[usize],
+    ) -> bool {
         if self.min_mission_members != [0, 0, 0] {
             let mut have = [0usize; 3];
             for &m in placed {

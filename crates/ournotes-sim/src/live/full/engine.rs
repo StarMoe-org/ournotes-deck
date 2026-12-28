@@ -60,6 +60,8 @@ pub(crate) struct EffectState {
     /// The cumulative condition's unit and maximum count (0 without one).
     pub cumulative_unit: i64,
     pub cumulative_max: i64,
+    /// Client 1.4.0 `SkillEffectUpdater._isReleasedOnExecute` + `_releasedOnExecuteFinishTimeMs`.
+    pub released_on_execute: Option<i32>,
 }
 
 impl Default for EffectState {
@@ -74,6 +76,7 @@ impl Default for EffectState {
             cumulative_count: 0,
             cumulative_unit: 0,
             cumulative_max: 0,
+            released_on_execute: None,
         }
     }
 }
@@ -104,14 +107,23 @@ pub(crate) struct FrameInput {
     pub is_live_finished: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct TriggerResult {
     pub is_trigger: bool,
     pub time_ms: i32,
     pub end_time_ms: Option<i32>,
+    /// Client 1.4.0 `SkillExecuteTriggerResult.FrameExecuteCount` (default `1`).
+    pub frame_execute_count: i32,
 }
 
-const NO_TRIGGER: TriggerResult = TriggerResult { is_trigger: false, time_ms: 0, end_time_ms: None };
+impl Default for TriggerResult {
+    fn default() -> Self {
+        NO_TRIGGER
+    }
+}
+
+const NO_TRIGGER: TriggerResult =
+    TriggerResult { is_trigger: false, time_ms: 0, end_time_ms: None, frame_execute_count: 1 };
 
 #[inline]
 pub(super) fn clamp_music(time_ms: i32, music_length_ms: i32) -> i32 {
@@ -163,6 +175,10 @@ pub(crate) fn effect_update(
             if finish_frame {
                 st.state = END_FRAME;
                 st.finish_ms = finish_frame_time_ms(inp, trigger);
+            } else if let Some(finish_ms) = st.released_on_execute {
+                // Client 1.4.0 `UpdateExecuteFrame`: immediate finish when release fired during `UpdateStay`.
+                st.state = END_FRAME;
+                st.finish_ms = finish_ms;
             } else if checkers.release.is_some() {
                 st.state = EXECUTING;
             } else {
@@ -207,6 +223,7 @@ pub(crate) fn effect_update(
         }
         END_FRAME => {
             st.state = STAY;
+            st.released_on_execute = None;
             Ok(true)
         }
         s => Err(invalid_effect_state(s)),
@@ -243,6 +260,8 @@ pub(crate) struct CondEffect {
     pub(super) applier_executing: bool,
     /// The effect row's effect type (diagnostics only).
     pub(super) effect_type: i64,
+    /// Client 1.4.0 `CheckReleaseOnExecute` applies only to `SkillType` Gekisou (4) and GekisouSupport (5).
+    pub(super) is_gekisou_skill: bool,
 }
 
 /// An effect updater of a condition skill: its own state, release checker and cumulative counter.
@@ -254,6 +273,7 @@ pub(crate) struct EffectUpdater {
     pub(super) release: Option<Checker>,
     phase: i64,
     cumulative: Option<Cumulative>,
+    is_gekisou_skill: bool,
 }
 
 impl EffectUpdater {
@@ -268,12 +288,22 @@ impl EffectUpdater {
         let s0 = self.state.state;
         let checkers = UpdateCheckers { condition: None, release: self.release.as_mut() };
         let r = effect_update(&mut self.state, act, inp, trigger, checkers, finish_frame, ctx)?;
+        let s1 = self.state.state;
         if let Some(c) = self.cumulative.as_mut() {
-            let s1 = self.state.state;
             if (s0 == STAY && s1 == EXECUTE_FRAME) || s0 == EXECUTE_FRAME || (s0 == EXECUTING && s1 == EXECUTING) {
                 self.state.cumulative_count = c.update_count(ctx)?;
             } else if s0 == END_FRAME {
                 c.reset();
+            }
+        }
+        // Client 1.4.0 `SkillEffectUpdater.UpdateStay` -> `CheckReleaseOnExecute(input, executeTimeMs)`.
+        if s0 == STAY && s1 == EXECUTE_FRAME && self.is_gekisou_skill {
+            if let Some(rel) = self.release.as_mut() {
+                let (released, _) = rel.check(ctx)?;
+                self.state.released_on_execute =
+                    released.then(|| rel.override_time().unwrap_or(inp.time_ms).max(self.state.execute_ms));
+            } else {
+                self.state.released_on_execute = None;
             }
         }
         Ok(r)
@@ -415,6 +445,7 @@ impl ConditionSkillUpdater {
                     release: release(e)?,
                     phase: ef.phase,
                     cumulative: ef.cumulative.clone(),
+                    is_gekisou_skill: ef.is_gekisou_skill,
                 });
             }
             if ef.trigger_type == ONE_SHOT {
@@ -559,9 +590,7 @@ impl ConditionSkillUpdater {
                 if dur.is_nan() || dur >= i32::MAX as f32 {
                     i64::MAX
                 } else {
-                    i64::from(updater.state.execute_ms)
-                        .saturating_add(i64::from(floor_to_i32(dur)))
-                        .saturating_add(1)
+                    i64::from(updater.state.execute_ms).saturating_add(i64::from(floor_to_i32(dur))).saturating_add(1)
                 }
             };
             guard = guard.min(end);
@@ -788,7 +817,12 @@ impl ConditionSkillUpdater {
                         return Err(e);
                     }
                 };
-            self.cache.fill(open.then_some(TriggerResult { is_trigger: false, time_ms: inp.time_ms, end_time_ms: None }));
+            self.cache.fill(open.then_some(TriggerResult {
+                is_trigger: false,
+                time_ms: inp.time_ms,
+                end_time_ms: None,
+                frame_execute_count: 1,
+            }));
             self.idle_frame = true;
         } else if !self.trigger_checked && self.executing.is_empty() {
             let closed = inp.is_live_finished
@@ -880,6 +914,7 @@ impl ConditionSkillUpdater {
                             is_trigger: hit,
                             time_ms: c.override_time().unwrap_or(inp.time_ms),
                             end_time_ms: if hit { None } else { c.override_end_time() },
+                            frame_execute_count: if hit { c.frame_execute_count().max(1) } else { 1 },
                         }
                     }
                 };
@@ -904,29 +939,41 @@ impl ConditionSkillUpdater {
             if !tr.is_trigger {
                 continue;
             }
-            let Some(&top) = self.stacks[e].last() else { continue };
-            if phase >= 1 && self.updaters[top].phase != phase {
-                continue;
-            }
-            let ef = &mut self.effects[e];
-            if ef.execute_limit > 0
-                && let Some(&n) = self.execute_count.get(&ef.effect_id)
-                && ef.execute_limit <= n
-            {
-                continue;
-            }
-            if let Some(c) = ef.condition.as_mut()
-                && !c.check(ctx)?.0
-            {
-                continue;
-            }
-            let (limited, eid) = (ef.execute_limit > 0, ef.effect_id);
-            let u = self.stacks[e].pop().expect("non-empty stack");
-            self.update_one(u, inp, TriggerResult { is_trigger: true, time_ms: tr.time_ms, end_time_ms: None }, false, ctx)?;
-            self.executing.push(u);
-            updated.push(u);
-            if limited {
-                *self.execute_count.entry(eid).or_insert(0) += 1;
+            // Client 1.4.0: `ConditionSkillUpdater.Update` invokes `TryExecuteOneShot` `max(1, FrameExecuteCount)`
+            // times, checking the per-effect condition gate only on the first execution (`k == 1`).
+            let max_exec = tr.frame_execute_count.max(1);
+            for k in 1..=max_exec {
+                let Some(&top) = self.stacks[e].last() else { break };
+                if phase >= 1 && self.updaters[top].phase != phase {
+                    break;
+                }
+                let ef = &mut self.effects[e];
+                if ef.execute_limit > 0
+                    && let Some(&n) = self.execute_count.get(&ef.effect_id)
+                    && ef.execute_limit <= n
+                {
+                    break;
+                }
+                if k == 1
+                    && let Some(c) = ef.condition.as_mut()
+                    && !c.check(ctx)?.0
+                {
+                    break;
+                }
+                let (limited, eid) = (ef.execute_limit > 0, ef.effect_id);
+                let u = self.stacks[e].pop().expect("non-empty stack");
+                self.update_one(
+                    u,
+                    inp,
+                    TriggerResult { is_trigger: true, time_ms: tr.time_ms, end_time_ms: None, frame_execute_count: 1 },
+                    false,
+                    ctx,
+                )?;
+                self.executing.push(u);
+                updated.push(u);
+                if limited {
+                    *self.execute_count.entry(eid).or_insert(0) += 1;
+                }
             }
         }
         self.finish_update(done);
@@ -996,6 +1043,7 @@ impl ConditionSkillUpdater {
                     is_trigger: fresh == Some(u),
                     time_ms: if fresh == Some(u) { tr.time_ms } else { inp.time_ms },
                     end_time_ms: None,
+                    frame_execute_count: 1,
                 };
                 if self.update_one(u, inp, trigger, false, ctx)? {
                     updated.push(u);
@@ -1063,7 +1111,12 @@ impl ConditionSkillUpdater {
                     if self.update_one(
                         c,
                         inp,
-                        TriggerResult { is_trigger: true, time_ms: execute_ms, end_time_ms: None },
+                        TriggerResult {
+                            is_trigger: true,
+                            time_ms: execute_ms,
+                            end_time_ms: None,
+                            frame_execute_count: 1,
+                        },
                         false,
                         ctx,
                     )? {
@@ -1142,6 +1195,7 @@ mod lifecycle_tests {
             cumulative: None,
             applier_executing: false,
             effect_type: 0,
+            is_gekisou_skill: false,
         };
         ConditionSkillUpdater::new(vec![e], |_| Ok(None), None).unwrap()
     }
@@ -1200,6 +1254,7 @@ mod lifecycle_tests {
             cumulative: None,
             applier_executing: false,
             effect_type: 0,
+            is_gekisou_skill: false,
         };
         let mut u = ConditionSkillUpdater::new(vec![e], |_| Ok(None), None).unwrap();
         for k in 0..9usize {
@@ -1278,6 +1333,105 @@ mod lifecycle_tests {
         assert_eq!(u.updaters[0].state.state, EXECUTE_FRAME);
         assert_eq!(step(&mut u, 200, false, &[]).unwrap(), vec![0]);
         assert_eq!(u.updaters[0].state.state, END_FRAME);
+    }
+
+    #[test]
+    fn frame_execute_count_fires_multiple_one_shots_and_gates_condition_on_first_only() {
+        let e = CondEffect {
+            effect_id: 7,
+            trigger_type: ONE_SHOT,
+            act: 1.0,
+            phase: 2,
+            trigger: Some(Checker::LuckLotResult { target: 3, override_ms: None, frame_execute_count: 1 }),
+            // Condition checker that succeeds only on the first call (`k == 1`) via LifeChanged from 0 -> 1000.
+            condition: Some(Checker::LifeChanged { previous: 0 }),
+            execute_limit: 2,
+            reset: None,
+            row: 0,
+            cumulative: None,
+            applier_executing: false,
+            effect_type: 0,
+            is_gekisou_skill: true,
+        };
+        let mut ctrl = super::super::gekisou::Controller::new(
+            vec![(0, 2000, super::super::gekisou::M_LUCK)],
+            std::iter::empty(),
+            &crate::master::Master::default(),
+            100,
+            100,
+            0,
+            0,
+        )
+        .unwrap();
+        ctrl.current_playing_index = 0;
+        ctrl.states[0].state = super::super::gekisou::S_PLAYING;
+        let gk = super::super::conditions::GkView { ctrl: &ctrl, prev_lots: &[3, 3, 3], prev_lot_ms: 120 };
+        let mut u = ConditionSkillUpdater::new(vec![e], |_| Ok(None), None).unwrap();
+        let mut life = LifeController::new(1000, FxHashMap::default(), 10_000).unwrap();
+        let mut random = LiveRandom::new(1);
+        let mut ctx = CheckCtx {
+            life: &mut life,
+            random: &mut random,
+            frame_time: 200,
+            judged: &[],
+            events: &[],
+            live_effects: &[],
+            gk: Some(gk),
+            prev_confirmed_rank: None,
+            current_combo: 0,
+        };
+        u.begin_frame();
+        let upd = u
+            .update(2, FrameInput { time_ms: 200, music_length_ms: 10_000, is_live_finished: false }, &mut ctx)
+            .unwrap();
+        // Stopped at execute_limit = 2 even though frame_execute_count = 3, and LifeChanged only gated k == 1.
+        assert_eq!(upd.len(), 2);
+        assert_eq!(u.executing.len(), 2);
+        assert_eq!(u.execute_count.get(&7), Some(&2));
+    }
+
+    #[test]
+    fn released_on_execute_ends_gekisou_effect_on_next_frame_only_for_types_4_and_5() {
+        let make = |is_gekisou_skill: bool| {
+            let e = CondEffect {
+                effect_id: 1,
+                trigger_type: ONE_SHOT,
+                act: 5.0,
+                phase: 2,
+                trigger: Some(Checker::Fixed(true)),
+                condition: None,
+                execute_limit: 1,
+                reset: None,
+                row: 0,
+                cumulative: None,
+                applier_executing: false,
+                effect_type: 0,
+                is_gekisou_skill,
+            };
+            ConditionSkillUpdater::new(
+                vec![e],
+                |_| Ok(Some(Checker::NoteJudgementMatch { kind: 1000, targets: vec![5], override_ms: None })),
+                None,
+            )
+            .unwrap()
+        };
+        // SkillType 4/5: release fires during STAY -> EXECUTE_FRAME at 100 ms (override 90 -> max(90, 100) = 100).
+        // ONE_SHOT pool pops index 8 first (LIFO).
+        let mut gk = make(true);
+        assert_eq!(step(&mut gk, 100, false, &[(1, 5, 90)]).unwrap(), vec![8]);
+        assert_eq!(gk.updaters[8].state.state, EXECUTE_FRAME);
+        assert_eq!(gk.updaters[8].state.released_on_execute, Some(100));
+        assert_eq!(step(&mut gk, 140, false, &[]).unwrap(), vec![8]);
+        assert_eq!(gk.updaters[8].state.state, END_FRAME);
+        assert_eq!(gk.updaters[8].state.finish_ms, 100);
+
+        // SkillType 3 (Support): no CheckReleaseOnExecute; transitions to EXECUTING instead of END_FRAME.
+        let mut sup = make(false);
+        assert_eq!(step(&mut sup, 100, false, &[(1, 5, 90)]).unwrap(), vec![8]);
+        assert_eq!(sup.updaters[8].state.state, EXECUTE_FRAME);
+        assert_eq!(sup.updaters[8].state.released_on_execute, None);
+        assert_eq!(step(&mut sup, 140, false, &[]).unwrap(), vec![8]);
+        assert_eq!(sup.updaters[8].state.state, EXECUTING);
     }
 }
 
