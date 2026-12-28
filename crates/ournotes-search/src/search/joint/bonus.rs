@@ -134,8 +134,7 @@ impl JointBounds {
         for &slot in &SLOTS[..depth] {
             let m = p.members[slot];
             excluded.push(pool.members[m].character_id);
-            let choice =
-                p.snaps[slot].map_or(0, |s| self.snap_pos(domain, s) + 1);
+            let choice = p.snaps[slot].map_or(0, |s| self.snap_pos(domain, s) + 1);
             let power = self.a[m] + self.lead[profile][m] + if choice == 0 { 0 } else { self.w[m][choice - 1] };
             let gain = self.gains[m][choice][positions[slot]];
             fixed = fixed.plus(Row {

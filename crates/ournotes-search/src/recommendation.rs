@@ -444,9 +444,12 @@ fn recommend_started_with_seed(
         Ok(mut result) => {
             if parsed.kind.live() {
                 if parsed.kind.gekisou() {
-                    let has_just_range = built.context.request.objective.context().is_some_and(|c| {
-                        c.gekisou.missions.iter().take(c.gekisou.fevers.len()).any(|&m| m == 3)
-                    });
+                    let has_just_range = built
+                        .context
+                        .request
+                        .objective
+                        .context()
+                        .is_some_and(|c| c.gekisou.missions.iter().take(c.gekisou.fevers.len()).any(|&m| m == 3));
                     if has_just_range || parsed.just_window_constraint.is_some() {
                         for team in &mut result.teams {
                             if team.just_window.is_none() {

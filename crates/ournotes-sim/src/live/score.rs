@@ -463,14 +463,8 @@ impl LiveScoreCalculator {
         score_type: i32,
         gekisou: Option<&dyn GekisouComboInfo>,
     ) -> Result<(i32, f32), Error> {
-        let (score, score_up, _, _, _, _) = self.note_score_with_factors(
-            current_combo,
-            current_life,
-            time_ms,
-            note_operate_type,
-            score_type,
-            gekisou,
-        )?;
+        let (score, score_up, _, _, _, _) =
+            self.note_score_with_factors(current_combo, current_life, time_ms, note_operate_type, score_type, gekisou)?;
         Ok((score, score_up))
     }
 
@@ -506,7 +500,14 @@ impl LiveScoreCalculator {
     ) -> Result<i32, Error> {
         let note_pct = self.note_pct(note_operate_type)?;
         let judge_pct = self.judge_pct(score_type)?;
-        Ok(self.note_score_from_pcts(current_life, note_pct, judge_pct, combo_bonus_factor, score_up_factor, luck_factor))
+        Ok(self.note_score_from_pcts(
+            current_life,
+            note_pct,
+            judge_pct,
+            combo_bonus_factor,
+            score_up_factor,
+            luck_factor,
+        ))
     }
 
     #[inline]

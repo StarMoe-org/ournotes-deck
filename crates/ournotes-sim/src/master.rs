@@ -502,11 +502,7 @@ row!(
 impl LiveMusicRow {
     /// Whether this song belongs to `band_id` (prefers `_bandIDs` when non-empty, falling back to `_bandID`).
     pub fn matches_band(&self, band_id: i64) -> bool {
-        if !self.band_ids.is_empty() {
-            self.band_ids.contains(&band_id)
-        } else {
-            self.band_id == band_id
-        }
+        if !self.band_ids.is_empty() { self.band_ids.contains(&band_id) } else { self.band_id == band_id }
     }
 
     /// Whether the song carries any explicit band ownership metadata.
@@ -963,10 +959,7 @@ pub const TABLES: &[&str] = &[
 
 /// Additional 1.3.1 master tables that [`Master::from_json_tables`] reads when present,
 /// while keeping `nnnotes.deck-data/1` bundles without them backward compatible.
-pub const OPTIONAL_TABLES: &[&str] = &[
-    "MasterGekisouLiveRankingEventPoint",
-    "MasterMissionLiveStage",
-];
+pub const OPTIONAL_TABLES: &[&str] = &["MasterGekisouLiveRankingEventPoint", "MasterMissionLiveStage"];
 
 fn parse_table<T: DeserializeOwned>(name: &str, text: Option<&str>) -> Result<Vec<T>, Error> {
     let Some(text) = text else { return Ok(Vec::new()) };
@@ -1020,10 +1013,7 @@ impl Master {
             live_skill_effects: parse_table("MasterLiveSkillEffect", get("MasterLiveSkillEffect"))?,
             live_musics: parse_table("MasterLiveMusic", get("MasterLiveMusic"))?,
             challenge_musics: parse_table("MasterChallengeMusic", get("MasterChallengeMusic"))?,
-            arena_league_regulations: parse_table(
-                "MasterArenaLeagueRegulation",
-                get("MasterArenaLeagueRegulation"),
-            )?,
+            arena_league_regulations: parse_table("MasterArenaLeagueRegulation", get("MasterArenaLeagueRegulation"))?,
             try_musics: parse_table("MasterTryMusic", get("MasterTryMusic"))?,
             try_missions: parse_table("MasterTryMission", get("MasterTryMission"))?,
             live_music_scores: parse_table("MasterLiveMusicScore", get("MasterLiveMusicScore"))?,
@@ -1133,11 +1123,7 @@ impl Master {
             gekisou_support_skill: index_by("MasterGekisouSupportSkill", &self.gekisou_support_skills, |r| r.id)?,
             live_music: index_by("MasterLiveMusic", &self.live_musics, |r| r.id)?,
             challenge_music: index_by("MasterChallengeMusic", &self.challenge_musics, |r| r.id)?,
-            arena_league_regulation: index_by(
-                "MasterArenaLeagueRegulation",
-                &self.arena_league_regulations,
-                |r| r.id,
-            )?,
+            arena_league_regulation: index_by("MasterArenaLeagueRegulation", &self.arena_league_regulations, |r| r.id)?,
             try_music: index_by("MasterTryMusic", &self.try_musics, |r| r.id)?,
             try_mission: index_by("MasterTryMission", &self.try_missions, |r| r.id)?,
             mission_live_stage: index_by("MasterMissionLiveStage", &self.mission_live_stages, |r| r.id)?,

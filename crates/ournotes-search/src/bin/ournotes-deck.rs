@@ -194,9 +194,7 @@ fn run(args: &[String]) -> Result<serde_json::Value, String> {
             "--roster" => roster = Some(val()?),
             "--scenario" => scenario_name = Some(val()?),
             "--scenario-music" => scenario_music = Some(val()?.parse::<i64>().map_err(|e| e.to_string())?),
-            "--scenario-regulation" => {
-                scenario_regulation = Some(val()?.parse::<i64>().map_err(|e| e.to_string())?)
-            }
+            "--scenario-regulation" => scenario_regulation = Some(val()?.parse::<i64>().map_err(|e| e.to_string())?),
             "--context" => context_file = Some(val()?),
             "--score" => score = Some(val()?.parse::<i64>().map_err(|e| e.to_string())?),
             "--play" => play = Some(val()?),
@@ -291,20 +289,21 @@ fn run(args: &[String]) -> Result<serde_json::Value, String> {
     let explicit_scenario = scenario_name.is_some();
     let selected_scenario = match scenario_name.as_deref() {
         Some(name) => {
-            let id = scenario_music
-                .ok_or("--scenario requires --scenario-music ID (special-table ID for challenge/try)")?;
+            let id =
+                scenario_music.ok_or("--scenario requires --scenario-music ID (special-table ID for challenge/try)")?;
             Some(match name {
                 "free" => Scenario::Free(id),
                 "mission" => Scenario::Mission(id),
                 "battle" => Scenario::Battle(id),
                 "arena" => Scenario::Arena {
                     live_music_id: id,
-                    regulation_id: scenario_regulation
-                        .ok_or("--scenario arena requires --scenario-regulation ID")?,
+                    regulation_id: scenario_regulation.ok_or("--scenario arena requires --scenario-regulation ID")?,
                 },
                 "challenge" => Scenario::Challenge(id),
                 "try" => Scenario::Try(id),
-                _ => return Err(format!("unknown scenario {name:?}; expected free|mission|battle|arena|challenge|try")),
+                _ => {
+                    return Err(format!("unknown scenario {name:?}; expected free|mission|battle|arena|challenge|try"));
+                }
             })
         }
         None if cmd != "power" => Some(Scenario::Free(

@@ -236,8 +236,7 @@ impl CompositionTables {
                     let spread = sort_float(&char_ids, |e| e.spread);
                     let weighted = std::array::from_fn(|k| sort_float(&char_ids, |e| e.weighted[k]));
                     let leader = member.clone();
-                    let layer =
-                        Layer { member, leader, member_char, char_count, power, bonus, gain, spread, weighted };
+                    let layer = Layer { member, leader, member_char, char_count, power, bonus, gain, spread, weighted };
                     return Some(std::array::from_fn(|_| layer.clone()));
                 }
                 let arr: [Option<Layer>; 5] = std::array::from_fn(|leader_pos| {
@@ -296,9 +295,7 @@ impl CompositionTables {
             .collect::<Option<Vec<[Layer; 5]>>>()?;
         let uniform_gains = ns <= 128
             && b.points.as_ref().is_none_or(|pt| pt.others.is_empty())
-            && domain.members().iter().all(|&m| {
-                b.gains[m].iter().all(|row| row.iter().all(|&g| g == row[0]))
-            });
+            && domain.members().iter().all(|&m| b.gains[m].iter().all(|row| row.iter().all(|&g| g == row[0])));
         let snap_best = uniform_gains.then(|| {
             let members = (0..pool.members.len())
                 .map(|m| {
@@ -309,11 +306,9 @@ impl CompositionTables {
                             weighted: [Vec::new(), Vec::new(), Vec::new()],
                         };
                     }
-                    let mut gain: Vec<(f64, u32)> =
-                        (0..ns).map(|j| (b.gains[m][j + 1][0], j as u32)).collect();
+                    let mut gain: Vec<(f64, u32)> = (0..ns).map(|j| (b.gains[m][j + 1][0], j as u32)).collect();
                     gain.sort_by(|a, b| b.0.total_cmp(&a.0));
-                    let mut spread: Vec<(f64, u32)> =
-                        (0..ns).map(|j| (b.spread[m][j + 1], j as u32)).collect();
+                    let mut spread: Vec<(f64, u32)> = (0..ns).map(|j| (b.spread[m][j + 1], j as u32)).collect();
                     spread.sort_by(|a, b| b.0.total_cmp(&a.0));
                     let weighted = std::array::from_fn(|k| {
                         let r = b.correlation_scales[k];
@@ -327,8 +322,7 @@ impl CompositionTables {
                 })
                 .collect();
             let bonus = b.points.as_ref().map(|pt| {
-                let mut v: Vec<(i64, u32)> =
-                    pt.snap.iter().enumerate().map(|(j, &val)| (val, j as u32)).collect();
+                let mut v: Vec<(i64, u32)> = pt.snap.iter().enumerate().map(|(j, &val)| (val, j as u32)).collect();
                 v.sort_unstable_by_key(|x| std::cmp::Reverse(x.0));
                 v
             });
@@ -600,9 +594,8 @@ impl JointBounds {
             }
             return (base + extra, out);
         }
-        let available: Vec<_> = (0..ns)
-            .filter(|&j| if use_mask { (used_mask >> j) & 1 == 0 } else { !used_vec[j] })
-            .collect();
+        let available: Vec<_> =
+            (0..ns).filter(|&j| if use_mask { (used_mask >> j) & 1 == 0 } else { !used_vec[j] }).collect();
         if snap_depth >= 3 {
             let weights: Vec<Vec<i64>> = SLOTS[snap_depth..]
                 .iter()
@@ -761,11 +754,14 @@ impl JointBounds {
             && let Some(sb) = self.composition.as_ref().and_then(|c| c.snap_best.as_ref())
         {
             let mut total = Envelope::default();
-            let first_int = |list: &[(i64, u32)]| list.iter().find(|&&(_, j)| (used_mask >> j) & 1 == 0).map(|&(v, _)| v);
-            let first_f64 = |list: &[(f64, u32)]| list.iter().find(|&&(_, j)| (used_mask >> j) & 1 == 0).map(|&(v, _)| v);
-            let best_bonus = self.points.as_ref().map(|_| {
-                sb.bonus.as_ref().and_then(|list| first_int(list)).map_or(0, |v| v.max(0))
-            });
+            let first_int =
+                |list: &[(i64, u32)]| list.iter().find(|&&(_, j)| (used_mask >> j) & 1 == 0).map(|&(v, _)| v);
+            let first_f64 =
+                |list: &[(f64, u32)]| list.iter().find(|&&(_, j)| (used_mask >> j) & 1 == 0).map(|&(v, _)| v);
+            let best_bonus = self
+                .points
+                .as_ref()
+                .map(|_| sb.bonus.as_ref().and_then(|list| first_int(list)).map_or(0, |v| v.max(0)));
             for (depth, &slot) in SLOTS.iter().enumerate() {
                 let m = p.members[slot];
                 let base_p = self.a[m] + self.lead[profile][m];

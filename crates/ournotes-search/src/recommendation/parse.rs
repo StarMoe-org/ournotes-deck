@@ -245,8 +245,13 @@ pub(crate) fn build_network_confirmations(
     if chart.fevers.len() > 3 {
         return Err(Error::Game("native network ranking has at most three Gekisou ranges".into()));
     }
-    let mut ctx =
-        ournotes_sim::scenario::ResolvedContext::resolve(&data.master, scene, Some(score_id), &chart.fevers, Vec::new())?;
+    let mut ctx = ournotes_sim::scenario::ResolvedContext::resolve(
+        &data.master,
+        scene,
+        Some(score_id),
+        &chart.fevers,
+        Vec::new(),
+    )?;
     if let Some(rules) = song_rules {
         ctx.apply_song_rules(rules, true)?;
     }
@@ -394,11 +399,7 @@ pub(crate) fn parse_request(data: &DeckData, w: RequestWire, issues: &mut Issues
     let validated_arena: Option<&ArenaRuleWire> = if let Some(ar) = &g.arena {
         let mut ok = true;
         if g.arena_league_regulation_id.is_some() {
-            issues.add(
-                "goal.arena",
-                "input",
-                "goal.arena and goal.arenaLeagueRegulationId are mutually exclusive",
-            );
+            issues.add("goal.arena", "input", "goal.arena and goal.arenaLeagueRegulationId are mutually exclusive");
             ok = false;
         }
         if !(1..=5).contains(&ar.band_id) {
@@ -467,8 +468,7 @@ pub(crate) fn parse_request(data: &DeckData, w: RequestWire, issues: &mut Issues
         issues.add("goal.songs", "input", "goal.songs requires goal.arena");
     }
 
-    let challenge_skip =
-        kind == GoalKind::Skip && (g.challenge_music_id.is_some() || g.challenge_music_ids.is_some());
+    let challenge_skip = kind == GoalKind::Skip && (g.challenge_music_id.is_some() || g.challenge_music_ids.is_some());
     let try_skip = kind == GoalKind::Skip && (g.try_music_id.is_some() || g.try_music_ids.is_some());
     if kind == GoalKind::Skip
         && usize::from(g.music_id.is_some() || g.music_ids.is_some())
@@ -749,8 +749,7 @@ pub(crate) fn parse_request(data: &DeckData, w: RequestWire, issues: &mut Issues
             }
             GoalKind::ChallengeLive | GoalKind::Skip if kind == GoalKind::ChallengeLive || challenge_skip => {
                 let row = g.challenge_music_id.and_then(|id| master.challenge_music(id));
-                let id =
-                    id_of(issues, "goal.challengeMusicId", g.challenge_music_id, row.is_some(), "challenge music");
+                let id = id_of(issues, "goal.challengeMusicId", g.challenge_music_id, row.is_some(), "challenge music");
                 (id.map(|music_id| Scene::Challenge { music_id }), row.map(|r| r.live_music_id))
             }
             GoalKind::TryLive | GoalKind::Skip if kind == GoalKind::TryLive || try_skip => {
@@ -810,10 +809,8 @@ pub(crate) fn parse_request(data: &DeckData, w: RequestWire, issues: &mut Issues
                 let good = obj.get("goodFraction").and_then(Value::as_f64).unwrap_or(0.0);
                 let bad = obj.get("badFraction").and_then(Value::as_f64).unwrap_or(0.0);
                 let miss = obj.get("missFraction").and_then(Value::as_f64).unwrap_or(0.0);
-                let just = obj
-                    .get("justFraction")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(if kind.gekisou() { 1.0 } else { 0.0 });
+                let just =
+                    obj.get("justFraction").and_then(Value::as_f64).unwrap_or(if kind.gekisou() { 1.0 } else { 0.0 });
                 raw_play_accuracy = Some(Accuracy {
                     great_fraction: great,
                     good_fraction: good,
@@ -1126,7 +1123,8 @@ pub(crate) fn parse_request(data: &DeckData, w: RequestWire, issues: &mut Issues
     if arena_sections.is_some() && (metric_kind != "score" || aggregation != Aggregation::Expected) {
         issues.add("goal.arena.objective", "input", "arena.objective=sections applies only to expected score");
     }
-    if multi_song_mode == Some(MultiSongMode::Mean) && !arena_mode_shared
+    if multi_song_mode == Some(MultiSongMode::Mean)
+        && !arena_mode_shared
         && (metric_kind != "score" || aggregation != Aggregation::Expected || !kind.live())
     {
         issues.add("goal.multiSong", "input", "multiSong=mean applies only to expected score on played lives");
@@ -1163,11 +1161,7 @@ pub(crate) fn parse_request(data: &DeckData, w: RequestWire, issues: &mut Issues
         .or_else(|| event_ids.first().copied());
     let custom_event_effects = if let Some(raw_effects) = &w.event_effects {
         if kind == GoalKind::ChallengeLive || challenge_skip || kind == GoalKind::TryLive || try_skip {
-            issues.add(
-                "eventEffects",
-                "input",
-                "custom eventEffects are not supported on Challenge or Try routes",
-            );
+            issues.add("eventEffects", "input", "custom eventEffects are not supported on Challenge or Try routes");
             None
         } else if let Some(ev_id) = primary_event_id {
             parse_event_effects(master, ev_id, raw_effects, issues).map(|rows| (ev_id, rows))
@@ -1234,9 +1228,7 @@ pub(crate) fn parse_request(data: &DeckData, w: RequestWire, issues: &mut Issues
                 } else {
                     c.local_events.clone()
                 },
-                event_window_adapter: synthesized_windows
-                    .is_none()
-                    .then(|| "canonical-master-no-offset".to_string()),
+                event_window_adapter: synthesized_windows.is_none().then(|| "canonical-master-no-offset".to_string()),
                 event_windows: synthesized_windows,
                 multiplayer_ranks: c.multiplayer_ranks.clone(),
                 multiplayer_result_panel: c.multiplayer_result_panel.clone(),
@@ -1281,20 +1273,12 @@ pub(crate) fn parse_request(data: &DeckData, w: RequestWire, issues: &mut Issues
                 format!("snap {id} cannot be required when noSnaps is true"),
             );
         } else if c.exclude_snaps.contains(id) {
-            issues.add(
-                format!("constraints.includeSnaps[{i}]"),
-                "input",
-                format!("snap {id} is also excluded"),
-            );
+            issues.add(format!("constraints.includeSnaps[{i}]"), "input", format!("snap {id} is also excluded"));
         }
     }
     for (i, &(mid, sid_opt)) in c.bindings.iter().enumerate() {
         if c.exclude_members.contains(&mid) {
-            issues.add(
-                format!("constraints.bindings[{i}]"),
-                "input",
-                format!("member card {mid} is also excluded"),
-            );
+            issues.add(format!("constraints.bindings[{i}]"), "input", format!("member card {mid} is also excluded"));
         }
         if let Some(sid) = sid_opt {
             if c.no_snaps {
@@ -1319,11 +1303,7 @@ pub(crate) fn parse_request(data: &DeckData, w: RequestWire, issues: &mut Issues
             "minMissionMembers must have each entry in 0..=5 with sum <= 5",
         );
     } else if c.min_mission_members.iter().any(|&v| v > 0) && !kind.gekisou() {
-        issues.add(
-            "constraints.minMissionMembers",
-            "input",
-            "minMissionMembers applies only to Gekisou lives",
-        );
+        issues.add("constraints.minMissionMembers", "input", "minMissionMembers applies only to Gekisou lives");
     }
 
     let k = w.k.unwrap_or(DEFAULT_K as i64);
@@ -1381,7 +1361,8 @@ pub(crate) fn parse_request(data: &DeckData, w: RequestWire, issues: &mut Issues
             if let Some(rules) = song_rules {
                 goal["songRules"] = json!({"musicType": rules.music_type, "missions": rules.missions});
             }
-            goal["difficulty"] = json!(targets.first().map(|t| t.song_ref.difficulty.as_str()).or(g.difficulty.as_deref()));
+            goal["difficulty"] =
+                json!(targets.first().map(|t| t.song_ref.difficulty.as_str()).or(g.difficulty.as_deref()));
             goal["scoreId"] = json!(score);
             if let Some(r) = rank {
                 goal["rank"] = json!(r);

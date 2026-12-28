@@ -166,8 +166,7 @@ impl PrefixCharacterTables {
             self.characters.iter().enumerate().filter(|(_, c)| !occupied.contains(c)).map(|(j, _)| j).collect();
         let mut chosen = [0usize; 5];
         for &slot in &SLOTS[..depth] {
-            chosen[slot] =
-                p.snaps[slot].map_or(0, |s| b.snap_pos(domain, s) + 1);
+            chosen[slot] = p.snaps[slot].map_or(0, |s| b.snap_pos(domain, s) + 1);
         }
         let mut best = i128::MAX;
         for (scale, &r) in b.correlation_scales.iter().enumerate() {
@@ -219,8 +218,7 @@ impl PrefixCharacterTables {
         let occupied: Vec<_> = SLOTS[..depth].iter().map(|&s| pool.members[p.members[s]].character_id).collect();
         let mut chosen = [0usize; 5];
         for &slot in &SLOTS[..depth] {
-            chosen[slot] =
-                p.snaps[slot].map_or(0, |s| b.snap_pos(domain, s) + 1);
+            chosen[slot] = p.snaps[slot].map_or(0, |s| b.snap_pos(domain, s) + 1);
         }
         let mut out = [(0i64, ResidualRow::default(), 0f64); 3];
         for (scale, &r) in b.correlation_scales.iter().enumerate() {
@@ -419,8 +417,7 @@ pub(super) fn compile_prefix_tables(
     let n = b.choices.len();
     let nb = n.div_ceil(PAIR_BLOCK);
     let sets = profiles * 3;
-    let store_maxima =
-        character.is_some() && sets.checked_mul(nb.saturating_mul(2)).is_some_and(|v| v <= 2_000_000);
+    let store_maxima = character.is_some() && sets.checked_mul(nb.saturating_mul(2)).is_some_and(|v| v <= 2_000_000);
     let mut pos = vec![u32::MAX; pool.members.len() * choices_n];
     if store_maxima {
         for (idx, &(m, choice)) in b.choices.iter().enumerate() {
@@ -436,11 +433,8 @@ pub(super) fn compile_prefix_tables(
             let rows = &mut ct.rows;
             let mut char_best = [vec![-1i64; char_len], vec![-1i64; char_len], vec![-1i64; char_len]];
             let mut touched: [Vec<usize>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-            let mut block_max = if store_maxima {
-                vec![vec![0i64; nb], vec![0i64; nb], vec![0i64; nb]]
-            } else {
-                Vec::new()
-            };
+            let mut block_max =
+                if store_maxima { vec![vec![0i64; nb], vec![0i64; nb], vec![0i64; nb]] } else { Vec::new() };
             for profile in 0..profiles {
                 let lead = &b.lead[profile];
                 for (i, &m) in members.iter().enumerate() {

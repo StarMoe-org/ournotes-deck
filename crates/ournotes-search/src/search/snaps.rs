@@ -26,7 +26,9 @@ use crate::search::tables::Tables;
 use crate::search::topk::SnapKey;
 use ournotes_sim::cards::{MemberView, SnapView};
 use ournotes_sim::error::Error;
-use ournotes_sim::live::full::{CONDITION_POOL_SIZE, GekisouSetup, LiveModel, LiveNote, LiveParams, LivePlay, Performer};
+use ournotes_sim::live::full::{
+    CONDITION_POOL_SIZE, GekisouSetup, LiveModel, LiveNote, LiveParams, LivePlay, Performer,
+};
 use ournotes_sim::live::model::JudgementStream;
 use ournotes_sim::live::score::{
     COMBO, ComboTable, GEKISOU_COMBO, LiveScoreSettings, convert_score_type, get_frame, get_music_score_level_factor,
@@ -144,8 +146,8 @@ use score_windows::*;
 use setup::*;
 pub(crate) use setup::{FullSetup, deck_performers, performer};
 pub(crate) use snap_live::SnapLive;
-pub(crate) use snap_live_build::SnapRowCache;
 use snap_live::*;
+pub(crate) use snap_live_build::SnapRowCache;
 
 type GkWindowKey = (i64, i64, i64, u32, i64);
 type SimulationMemberKey = (i64, i64, i64, i64, i64, i64, i64, usize);

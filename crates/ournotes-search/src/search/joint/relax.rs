@@ -325,8 +325,8 @@ impl JointBounds {
         }
         let forced = &forced_buf[..forced_len];
         let remaining_slots = &free_buf[..free_len];
-        let need_sets = self.relax_tables.is_none()
-            || forced.iter().any(|&(slot, _)| self.forced_tables[slot].is_none());
+        let need_sets =
+            self.relax_tables.is_none() || forced.iter().any(|&(slot, _)| self.forced_tables[slot].is_none());
         let mut characters = HashSet::new();
         let mut used = HashSet::new();
         let (mut power, mut gain, mut bonus) = (0i64, 0.0, 0i64);

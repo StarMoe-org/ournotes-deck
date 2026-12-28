@@ -493,9 +493,7 @@ impl PointBound {
                 let base =
                     crate::search::uniform::concave_value_ceil(&hulls[k], score_cap, i128::from(bonus + 10000), 10000)
                         .expect("PT values in the nonwrapping domain");
-                (base + i128::from(self.extra))
-                    .min(i128::from(i32::MAX))
-                    .min(self.own_order_payoff(bonus, max_cap))
+                (base + i128::from(self.extra)).min(i128::from(i32::MAX)).min(self.own_order_payoff(bonus, max_cap))
             }
             _ => crate::search::reward::points_payoff_with_extra(bonus, self.multiplier, self.extra),
         }
@@ -544,7 +542,9 @@ impl PointBound {
         let q = context.event_request(pool.master, input, event_id)?;
         if !matches!(
             q.route,
-            EventResultRoute::NormalPlayed | EventResultRoute::TryPlayed { .. } | EventResultRoute::ChallengePlayed { .. }
+            EventResultRoute::NormalPlayed
+                | EventResultRoute::TryPlayed { .. }
+                | EventResultRoute::ChallengePlayed { .. }
         ) {
             return Err(unavailable("played item bounds require a played result route"));
         }
@@ -739,10 +739,7 @@ impl PointBound {
             || (!challenge_points
                 && (base > i32::MAX as i64
                     || base.checked_mul(rate).is_none()
-                    || base
-                        .checked_mul(multiplier)
-                        .and_then(|p| (p / 10000).checked_add(i64::from(extra)))
-                        .is_none()))
+                    || base.checked_mul(multiplier).and_then(|p| (p / 10000).checked_add(i64::from(extra))).is_none()))
         {
             return Err(unavailable("PT intermediate wrapping requires exhaustive fallback"));
         }

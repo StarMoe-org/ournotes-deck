@@ -209,7 +209,18 @@ pub fn prepare_lottery_free_plan(
     orders: &[[usize; MEMBERS]],
 ) -> Result<LotteryFreePlan, Error> {
     prepare_lottery_free_plan_limited(
-        master, skills, deck, notes, events, params, setup, play, delta_times, ranking, orders, MAX_PINNED,
+        master,
+        skills,
+        deck,
+        notes,
+        events,
+        params,
+        setup,
+        play,
+        delta_times,
+        ranking,
+        orders,
+        MAX_PINNED,
     )
 }
 
@@ -303,7 +314,10 @@ fn replay_block(block: &BlockPlan, total_power: i32) -> Result<Vec<i32>, Error> 
         order_cmds.clear();
         for (pos, &member) in order.iter().enumerate() {
             let rot = match block.open.iter().position(|&other| other == pos) {
-                Some(i) => (block.free.iter().position(|&other| other == member).expect("a free performer") + block.k - i) % block.k,
+                Some(i) => {
+                    (block.free.iter().position(|&other| other == member).expect("a free performer") + block.k - i)
+                        % block.k
+                }
                 None => 0,
             };
             for &(gap, frame, cmd) in &block.by_rp[rot][pos] {
@@ -633,14 +647,8 @@ impl<'a> DetCalc<'a> {
                     let (ordinary, gk) = self.combo[*idx as usize];
                     let combo_factor = gk * (self.calc.state.combo_score_up + ordinary);
                     let (score_up, luck) = self.calc.score_up_and_luck(m.score_type, m.time_ms);
-                    let s = self.calc.note_score_from_pcts(
-                        m.life,
-                        m.note_pct,
-                        m.judge_pct,
-                        combo_factor,
-                        score_up,
-                        luck,
-                    );
+                    let s =
+                        self.calc.note_score_from_pcts(m.life, m.note_pct, m.judge_pct, combo_factor, score_up, luck);
                     *added_slot = s;
                     self.score = self.score.wrapping_add(s);
                     b += 1;
@@ -1183,8 +1191,7 @@ fn prepare_block(
             }
         }
     }
-    let mut by_rp: [[Vec<(usize, usize, crate::live::skill::FactorCommand)>; MEMBERS]; MEMBERS] =
-        Default::default();
+    let mut by_rp: [[Vec<(usize, usize, crate::live::skill::FactorCommand)>; MEMBERS]; MEMBERS] = Default::default();
     for (rot, s) in splits.iter().enumerate() {
         for (gap, cmds) in s.members.iter().enumerate() {
             for &(pos, event) in cmds {
@@ -2131,14 +2138,19 @@ mod det_replay_tests {
                     det_events.push((gap, DetEvent::Note { frame: (rng() % 70) as usize, idx: (rng() % 64) as u32 }));
                 } else if pick < 38 {
                     let f = (rng() % 70) as i32;
-                    let mut c = factor(f * 100 + (rng() % 80) as i32, (rng() % 12) as i32 * 100 + 1, (rng() % 9000) as i32);
+                    let mut c =
+                        factor(f * 100 + (rng() % 80) as i32, (rng() % 12) as i32 * 100 + 1, (rng() % 9000) as i32);
                     c.combo_mill = (rng() % 5000) as i32 - 1000;
                     c.judgement = [6, 5, 4, 3][(rng() % 4) as usize];
                     c.judge_mill = (rng() % 4000) as i32 - 500;
                     det_events.push((gap, DetEvent::Factor { frame: f as usize, cmd: c }));
                 } else if pick < 90 {
                     let delta = rng() % 10;
-                    let to = if delta < 2 && prev_to > 12 { prev_to - (rng() % 10) as i32 - 1 } else { prev_to + (delta as i32) };
+                    let to = if delta < 2 && prev_to > 12 {
+                        prev_to - (rng() % 10) as i32 - 1
+                    } else {
+                        prev_to + (delta as i32)
+                    };
                     prev_to = to.clamp(0, 79);
                     let slot = if rng() % 5 == 0 {
                         let s = (rng() % 8) as usize;
@@ -2152,7 +2164,11 @@ mod det_replay_tests {
                 } else if pick < 94 {
                     det_events.push((
                         gap,
-                        DetEvent::Combo { idx: (rng() % 64) as u32, ordinary: 1.0 + (rng() % 50) as f32 * 0.01, gekisou: 1.0 },
+                        DetEvent::Combo {
+                            idx: (rng() % 64) as u32,
+                            ordinary: 1.0 + (rng() % 50) as f32 * 0.01,
+                            gekisou: 1.0,
+                        },
                     ));
                 } else if any_slot {
                     let end = (rng() % (max_slot as u64 + 1)) as u8;
@@ -2208,18 +2224,18 @@ mod det_replay_tests {
                 let plan = DetPlan::new(&stream);
                 let rp = replay_det_order_planned(&mut dp, &stream, &plan, &order_cmds, &mut sp);
 
-                for (tag, res, ss, d) in [
-                    ("soa-unmerged", &ra, &sa, &da),
-                    ("soa-merged", &rb, &sb, &db),
-                    ("soa-planned", &rp, &sp, &dp),
-                ] {
+                for (tag, res, ss, d) in
+                    [("soa-unmerged", &ra, &sa, &da), ("soa-merged", &rb, &sb, &db), ("soa-planned", &rp, &sp, &dp)]
+                {
                     match (rr.as_ref(), res.as_ref()) {
                         (Ok(ref_score), Ok(got)) => {
                             assert_eq!(*got, *ref_score, "{tag} score differs at trial={trial} sub={sub}");
                             assert_eq!(*ss, sr, "{tag} slot_scores differ at trial={trial} sub={sub}");
                         }
                         (Err(_), Err(_)) => {}
-                        _ => panic!("{tag} Ok/Err differs from reference at trial={trial} sub={sub}: {rr:?} vs {res:?}"),
+                        _ => {
+                            panic!("{tag} Ok/Err differs from reference at trial={trial} sub={sub}: {rr:?} vs {res:?}")
+                        }
                     }
                     assert_eq!(d.prev, dr.prev, "{tag} prev differs at trial={trial} sub={sub}");
                     assert_eq!(d.added, dr.added, "{tag} added differs at trial={trial} sub={sub}");

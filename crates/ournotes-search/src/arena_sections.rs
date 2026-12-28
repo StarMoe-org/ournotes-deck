@@ -89,8 +89,8 @@ fn eval_song_section(
             ]
         })
         .unwrap_or([0, 0, 0]);
-    let rank_factors = ournotes_sim::live::full::gekisou_rank_factors(built.pool.master, &missions)
-        .unwrap_or([[0; 5]; 3]);
+    let rank_factors =
+        ournotes_sim::live::full::gekisou_rank_factors(built.pool.master, &missions).unwrap_or([[0; 5]; 3]);
     let has_luck = missions.contains(&2);
     let seeds: &[u32] = if has_luck && !root_seeds.is_empty() { root_seeds } else { &[0] };
     let n_seeds = seeds.len() as f64;
@@ -137,11 +137,8 @@ fn eval_song_section(
 
     let mut base_sum = 0.0f64;
     let mut total_scores = Vec::with_capacity(ORDERS);
-    let mut order_metrics: [Vec<f64>; 3] = [
-        Vec::with_capacity(ORDERS),
-        Vec::with_capacity(ORDERS),
-        Vec::with_capacity(ORDERS),
-    ];
+    let mut order_metrics: [Vec<f64>; 3] =
+        [Vec::with_capacity(ORDERS), Vec::with_capacity(ORDERS), Vec::with_capacity(ORDERS)];
     let mut r1_sum = [0.0f64; 3];
     let mut r2_sum = [0.0f64; 3];
     for ord_idx in 0..ORDERS {
@@ -326,12 +323,7 @@ fn evaluate_against_reference(
 fn compare_section_desc(a: &RankedSectionCandidate, b: &RankedSectionCandidate) -> Ordering {
     b.win_avg
         .total_cmp(&a.win_avg)
-        .then_with(|| {
-            b.perf
-                .all_win
-                .unwrap_or(0.0)
-                .total_cmp(&a.perf.all_win.unwrap_or(0.0))
-        })
+        .then_with(|| b.perf.all_win.unwrap_or(0.0).total_cmp(&a.perf.all_win.unwrap_or(0.0)))
         .then_with(|| b.perf.total_mean.total_cmp(&a.perf.total_mean))
         .then_with(|| b.perf.base_mean.total_cmp(&a.perf.base_mean))
         .then_with(|| b.profile.power.cmp(&a.profile.power))
@@ -369,9 +361,15 @@ fn section_candidate_to_team(
     });
     let just_window = (!shared && !lightweight)
         .then(|| {
-            builts
-                .first()
-                .and_then(|b| evaluate_built_just_window(b, cand.profile.layout.members, cand.profile.layout.snaps, parsed.just_window_constraint).ok())
+            builts.first().and_then(|b| {
+                evaluate_built_just_window(
+                    b,
+                    cand.profile.layout.members,
+                    cand.profile.layout.snaps,
+                    parsed.just_window_constraint,
+                )
+                .ok()
+            })
         })
         .flatten();
     Team {
@@ -806,8 +804,7 @@ pub(crate) fn run_arena_sections(
                 break;
             }
             let mut m_req = parsed.search.clone();
-            m_req.constraints.min_mission_members[m_idx] =
-                m_req.constraints.min_mission_members[m_idx].max(2);
+            m_req.constraints.min_mission_members[m_idx] = m_req.constraints.min_mission_members[m_idx].max(2);
             m_req.k = 6;
             m_req.limits.time_limit_ms = match total_limit_ms {
                 Some(ms) => {
@@ -832,9 +829,8 @@ pub(crate) fn run_arena_sections(
         let mut sorted_members: Vec<usize> = domain.members().to_vec();
         sorted_members.sort_by_key(|&i| {
             let m = &pool.members[i];
-            let has_mission = m
-                .gekisou_mission_type
-                .is_some_and(|mt| active_missions.iter().any(|&idx| idx as i64 + 1 == mt));
+            let has_mission =
+                m.gekisou_mission_type.is_some_and(|mt| active_missions.iter().any(|&idx| idx as i64 + 1 == mt));
             let total_p = m.power.performance.wrapping_add(m.power.technique).wrapping_add(m.power.visual);
             std::cmp::Reverse((has_mission, m.rarity, total_p))
         });
@@ -947,11 +943,7 @@ pub(crate) fn run_arena_sections(
         } else {
             "complete"
         }),
-        coverage: shared.then_some(CoverageReport {
-            covered: total,
-            total,
-            proven: if proven { total } else { 0 },
-        }),
+        coverage: shared.then_some(CoverageReport { covered: total, total, proven: if proven { total } else { 0 } }),
         reward_sampling: sampled.then_some(RewardSamplingReport { kind: "fixedRoots", root_seeds }),
         elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
         optimality: OptimalityReport {
