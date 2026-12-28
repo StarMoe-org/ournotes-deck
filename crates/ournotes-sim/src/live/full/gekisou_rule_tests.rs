@@ -418,4 +418,106 @@ fn condition_4013_play_target_band_music_and_composite_frame_execute_count() {
     };
     assert_eq!(or.check(&mut ctx).unwrap(), (true, 3));
     assert_eq!(or.frame_execute_count(), 3);
+
+    // Overflow (> 8 distinct positive band ids) returns Error::Capacity; non-positive ids and dupes are ignored.
+    let dedup = crate::live::full::MusicBandIds::try_from_slice(&[0, -1, 2, 2, 3]).unwrap();
+    assert_eq!(dedup.as_slice(), &[2, 3]);
+    assert!(matches!(
+        crate::live::full::MusicBandIds::try_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9]),
+        Err(crate::Error::Capacity(_))
+    ));
+    let base_music = crate::master::LiveMusicRow { band_ids: vec![2, 4], ..Default::default() };
+    let reg = crate::master::ArenaLeagueRegulationRow { live_music_type: 3, ..Default::default() };
+    let arena_song = crate::cards::SongView::from_arena_regulation(&base_music, &reg);
+    assert_eq!(arena_song.music_type, 3);
+    assert_eq!(arena_song.band_ids, vec![2, 4]);
+}
+
+#[test]
+fn live_model_wires_check_release_on_execute_only_for_gekisou_types_4_and_5() {
+    use crate::live::full::{GekisouSetup, LiveModel, LiveNote, LiveParams, Performer};
+    let tables = serde_json::json!({
+        "MasterLiveSettings": [
+            {"_id": 1, "_key": "note_score_adjustment_factor", "_value": "3"},
+            {"_id": 2, "_key": "note_score_life_onus_factor", "_value": "0.5"},
+            {"_id": 3, "_key": "life_base", "_value": "1000"},
+            {"_id": 4, "_key": "life_denger", "_value": "300"},
+            {"_id": 5, "_key": "gekisou_luck_gauge_max", "_value": "100"},
+            {"_id": 6, "_key": "gekisou_luck_gauge_max_rush", "_value": "100"},
+            {"_id": 7, "_key": "gekisou_luck_rush_score_bonus_percent", "_value": "10"}
+        ],
+        "MasterLiveNoteParameter": [{"_id": 1, "_noteOperateType": 1, "_scorePercent": 100}],
+        "MasterLiveJudgementParameter": [{"_id": 1, "_noteSimulateJudgement": 5, "_scorePercent": 100, "_damage": 0}],
+        "MasterLiveJudgementTiming": [{"_id": 1, "_noteJudgementType": 1, "_noteSimulateJudgement": 5, "_afterMs": 0}],
+        "MasterSkillTarget": [{"_id": 1, "_skillTargetType": 5, "_gekisouMissionType": 1}],
+        "MasterSkillCondition": [
+            {"_id": 1, "_conditionType": 7010, "_conditionValues": [], "_isPositive": true, "_conditionTargetIDs": [1]},
+            {"_id": 2, "_conditionType": 8000, "_conditionValues": [], "_isPositive": false, "_conditionTargetIDs": []}
+        ],
+        "MasterSkillConditionSet": [
+            {"_id": 1, "_group": 1, "_conditionIds": [1]},
+            {"_id": 2, "_group": 2, "_conditionIds": [2]}
+        ],
+        "MasterSupportSkill": [{"_id": 10}],
+        "MasterSupportSkillEffect": [{
+            "_id": 101, "_supportSkillID": 10, "_level": 1, "_skillTriggerType": 1,
+            "_skillTriggerConditionGroup": 1, "_skillConditionGroup": 0, "_skillReleaseConditionGroup": 2,
+            "_skillTargetIDs": [], "_skillEffectType": 2000, "_activationTimeSecond": 5.0,
+            "_effectValue": 10000, "_maxEffectValue": 0, "_effectLimitCount": 0,
+            "_skillCumulativeConditionID": 0, "_effectExecuteLimitCount": 0,
+            "_effectExecuteLimitResetConditionGroup": 0
+        }],
+        "MasterGekisouSkill": [{"_id": 20, "_gekisouMissionType": 1}],
+        "MasterGekisouSupportSkill": [{"_id": 30, "_gekisouMissionType": 1}],
+        "MasterGekisouSupportSkillEffect": [{
+            "_id": 301, "_gekisouSupportSkillID": 30, "_level": 1, "_skillTriggerType": 1,
+            "_skillTriggerConditionGroup": 1, "_skillConditionGroup": 0, "_skillReleaseConditionGroup": 2,
+            "_skillTargetIDs": [], "_skillEffectType": 2000, "_activationTimeSecond": 5.0,
+            "_effectValue": 10000, "_maxEffectValue": 0, "_effectLimitCount": 0,
+            "_skillCumulativeConditionID": 0, "_effectExecuteLimitCount": 0,
+            "_effectExecuteLimitResetConditionGroup": 0
+        }]
+    });
+    let texts: Vec<(String, String)> = tables
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(k, v)| (k.clone(), serde_json::json!({"_allData": v}).to_string()))
+        .collect();
+    let master =
+        Master::from_json_tables(|name| texts.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())).unwrap();
+    let notes = vec![LiveNote { note_id: 1, note_operate_type: 1, judgement_type: 1, time_ms: 80 }];
+    let params = LiveParams {
+        skill_target_music_type: 0,
+        music_band_ids: Default::default(),
+        total_power: 1000,
+        music_level: 10,
+        converted_note_count: 1,
+        music_length_ms: 2000,
+        score_music_length_ms: None,
+        assist_factor: 1.0,
+    };
+    let setup = GekisouSetup { fevers: vec![(50, 500)], missions: vec![1, 1, 1] };
+
+    // Support (SkillType 3) skips CheckReleaseOnExecute: stays active into EXECUTING and covers the note at 80.
+    let sup_deck = [Performer { support_skills: vec![(10, 1)], ..Default::default() }];
+    let mut sup = LiveModel::new_gekisou(&master, &sup_deck, &notes, &[], params, &setup).unwrap();
+    sup.frame_timed(60, &[], 0.04).unwrap();
+    assert_eq!(sup.cond[0].updater.updaters[8].state.state, crate::live::full::engine::EXECUTE_FRAME);
+    assert_eq!(sup.cond[0].updater.updaters[8].state.released_on_execute, None);
+    sup.frame_timed(100, &[], 0.04).unwrap();
+    assert_eq!(sup.cond[0].updater.updaters[8].state.state, crate::live::full::engine::EXECUTING);
+
+    // GekisouSupport (SkillType 5) runs CheckReleaseOnExecute: ends on frame 100 with finish_ms = max(60, 50) = 60.
+    let gk_deck =
+        [Performer { gekisou_skill: Some((20, 1)), gekisou_support_skills: vec![(30, 1)], ..Default::default() }];
+    let mut gk = LiveModel::new_gekisou(&master, &gk_deck, &notes, &[], params, &setup).unwrap();
+    gk.frame_timed(60, &[], 0.04).unwrap();
+    let gk_skill = gk.cond.iter().find(|c| !c.updater.updaters.is_empty()).expect("gekisou support effect");
+    assert_eq!(gk_skill.updater.updaters[8].state.state, crate::live::full::engine::EXECUTE_FRAME);
+    assert_eq!(gk_skill.updater.updaters[8].state.released_on_execute, Some(60));
+    gk.frame_timed(100, &[], 0.04).unwrap();
+    let gk_skill = gk.cond.iter().find(|c| !c.updater.updaters.is_empty()).expect("gekisou support effect");
+    assert_eq!(gk_skill.updater.updaters[8].state.state, crate::live::full::engine::END_FRAME);
+    assert_eq!(gk_skill.updater.updaters[8].state.finish_ms, 60);
 }

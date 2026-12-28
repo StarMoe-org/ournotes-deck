@@ -169,7 +169,8 @@ impl RushSpec {
                     release_frame_end(&g.times, g.times[f], f, self.act)
                 };
                 if self.release != 0 && self.released_on_complete {
-                    // Release is first queried in the second frame after start; in 1.3.1 7013 release fires on RS_END.
+                    // Release is queried from the second frame after start; in 1.4.0 7013 fires on RS_END transitions
+                    // and while `current_playing_index` stays in RS_END (and `CheckReleaseOnExecute` only ends earlier).
                     timed.min(g.end_from(f + 2).map_or(i64::MAX, |i| g.end_time_at(i)))
                 } else {
                     timed

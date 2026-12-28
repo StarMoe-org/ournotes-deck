@@ -825,6 +825,7 @@ impl LiveModel {
                     // Parent cleanup calls Stay; it must not reset cumulative counters.
                     for e in &mut s.effects {
                         e.state.state = STAY;
+                        e.state.released_on_execute = None;
                     }
                     if self.reads_live_effects {
                         for dst in &mut live_effects[snapshot_offset..snapshot_offset + effect_len] {

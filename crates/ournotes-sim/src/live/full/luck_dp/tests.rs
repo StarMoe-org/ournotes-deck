@@ -1726,3 +1726,76 @@ fn probe_mask_native_alternating_critical_miss_restarts_without_an_extra_cleanup
     assert!(observed.windows(3).any(|edges| edges == [2, 4, 2]), "edges={observed:?}");
     assert!(native.random.nominal_covers_draws());
 }
+
+#[test]
+fn multiple_criticals_in_one_frame_with_critical_points_declines_dp_while_live_model_fires_twice() {
+    let (mut master, _, mut params, mut setup, mut play, _) = fixture(3, 140);
+    master.live_settings.iter_mut().find(|row| row.key == "gekisou_luck_gauge_max_rush").unwrap().value = "140".into();
+    master.skill_conditions.push(
+        serde_json::from_value(json!({
+            "_id": 7003, "_conditionType": 7000, "_conditionValues": [3],
+            "_conditionTargetIDs": [], "_isPositive": true
+        }))
+        .unwrap(),
+    );
+    master.skill_condition_sets.push(
+        serde_json::from_value(json!({
+            "_id": 7003, "_group": 7003, "_conditionIds": [7003]
+        }))
+        .unwrap(),
+    );
+    master.gekisou_skills.push(serde_json::from_value(json!({"_id": 4, "_gekisouMissionType": 2})).unwrap());
+    master.gekisou_support_skills.push(serde_json::from_value(json!({"_id": 77, "_gekisouMissionType": 2})).unwrap());
+    master
+        .gekisou_support_skill_effects
+        .push(serde_json::from_value(row(77, "_gekisouSupportSkillID", 77, 11002, 100, 7003, 0, 0)).unwrap());
+    master.reindex().unwrap();
+    let notes = vec![
+        LiveNote { note_id: 0, note_operate_type: 1, judgement_type: 1, time_ms: 100 },
+        LiveNote { note_id: 1, note_operate_type: 1, judgement_type: 1, time_ms: 100 },
+    ];
+    params.converted_note_count = 2;
+    setup.fevers = vec![(0, 500)];
+    play.frames = [0, 40, 80, 120, 160, 200, 240, 600, 1000]
+        .into_iter()
+        .map(|time_ms| PlayFrame {
+            time_ms,
+            judged: if time_ms == 120 {
+                vec![
+                    JudgedNote { note_id: 0, judgement: 5, judgement_time_ms: 100 },
+                    JudgedNote { note_id: 1, judgement: 5, judgement_time_ms: 100 },
+                ]
+            } else {
+                Vec::new()
+            },
+        })
+        .collect();
+    let delta = vec![0.04; play.frames.len()];
+    let skills = luck_skills(&master).unwrap();
+    let deck = [Performer { gekisou_skill: Some((4, 1)), gekisou_support_skills: vec![(77, 1)], ..Default::default() }];
+
+    let mut native = LiveModel::new_gekisou(&master, &deck, &notes, &[], params, &setup).unwrap();
+    for (frame, &dt) in play.frames.iter().zip(&delta) {
+        native.frame_timed(frame.time_ms, &frame.judged, dt).unwrap();
+    }
+    let ranges = native.gekisou_ranges();
+    // 2 base Critical draws (2 * 10) + 11002 fired twice via 1.4.0 FrameExecuteCount = 2 (2 * 100) = 220.
+    assert_eq!(ranges[0].lot_results[3], 2);
+    assert_eq!(ranges[0].luck_points, 220);
+
+    let err = luck_rush_dp_certified_with_moments(
+        &master,
+        &skills,
+        &notes,
+        &[],
+        params,
+        &setup,
+        &play,
+        &delta,
+        &deck,
+        None,
+        None,
+    )
+    .expect_err("multiple Criticals in one frame must decline LUCK DP");
+    assert!(matches!(err, Error::Unsupported(msg) if msg.contains("FrameExecuteCount")));
+}

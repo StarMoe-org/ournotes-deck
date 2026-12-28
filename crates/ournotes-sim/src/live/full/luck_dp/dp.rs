@@ -102,8 +102,8 @@ pub(super) struct State {
     pub(super) previous_miss: bool,
     pub(super) frame_lot: bool,
     pub(super) frame_miss: bool,
-    pub(super) previous_critical: bool,
-    pub(super) frame_critical: bool,
+    pub(super) previous_critical: u8,
+    pub(super) frame_critical: u8,
     pub(super) rush: bool,
     /// Chart-time rush while scanning this frame's note times. A FINISH disable at frame time must not
     /// remove the rush from earlier chart times in that same frame.
@@ -137,8 +137,8 @@ impl std::hash::Hash for State {
                 | ((self.score_before as u64) << 55)
                 | (u64::from(self.residue) << 56),
         );
-        if self.previous_critical || self.frame_critical {
-            hasher.write_u8(u8::from(self.previous_critical) | (u8::from(self.frame_critical) << 1));
+        if self.previous_critical != 0 || self.frame_critical != 0 {
+            hasher.write_u8(self.previous_critical | (self.frame_critical << 2));
         }
     }
 }
@@ -369,7 +369,9 @@ impl<M: Mass> Lotteries<M> {
             score.add_score(result)?;
             next.frame_lot = true;
             next.frame_miss |= result == 0;
-            next.frame_critical |= self.track_critical && result == 3;
+            if self.track_critical && result == 3 {
+                next.frame_critical = next.frame_critical.saturating_add(1).min(2);
+            }
             let lottery = self.lottery(score.current_lot_type(), buff, next.minimum)?;
             next.chain = Chain { next: Next::Drawn(lottery), ..Chain::of(&score) };
             next.minimum = 0;
@@ -954,9 +956,17 @@ impl<'t, M: Mass> Dp<'t, M> {
     pub(super) fn action(&mut self, action: Action<M>, target: usize) -> Result<(), Error> {
         debug_assert_eq!(self.active_range, Some(target));
         if let Action::CriticalPoints { value, chance } | Action::StartPoints { value, chance } = action {
+            if matches!(action, Action::CriticalPoints { .. })
+                && chance.possible()
+                && self.totals().any(|(state, _)| state.previous_critical >= 2)
+            {
+                return Err(Error::Unsupported(
+                    "LUCK DP: multiple Critical lottery results in one frame (1.4.0 FrameExecuteCount)".into(),
+                ));
+            }
             let mass = self
                 .totals()
-                .filter(|(state, _)| matches!(action, Action::StartPoints { .. }) || state.previous_critical)
+                .filter(|(state, _)| matches!(action, Action::StartPoints { .. }) || state.previous_critical > 0)
                 .fold(M::ZERO, |sum, (_, probability)| sum.merge(probability));
             let points = mass.multiply(chance).interval().multiply(F64Interval::integer(i128::from(value)));
             self.range_moments[target].luck_points = self.range_moments[target].luck_points.add(points);
@@ -1300,7 +1310,7 @@ fn propagate_frames<M: Mass>(
                     state.score_before = state.score;
                     state.frame_lot = false;
                     state.frame_miss = false;
-                    state.frame_critical = false;
+                    state.frame_critical = 0;
                     if finish {
                         state.rush = false;
                     }
@@ -1417,7 +1427,7 @@ fn propagate_frames<M: Mass>(
                 state.query_rush = state.rush;
                 state.score_before = state.score;
                 state.frame_miss = false;
-                state.frame_critical = false;
+                state.frame_critical = 0;
                 state.frame_lot = false;
                 state.rush_start = false;
                 state.rush_filed = false;
