@@ -476,6 +476,7 @@ mod tests {
         let notes = vec![LiveNote { note_id: 1, note_operate_type: 1, judgement_type: 1, time_ms: 100 }];
         let params = LiveParams {
             skill_target_music_type: 0,
+            music_band_ids: Default::default(),
             total_power: 1000,
             music_level: 20,
             converted_note_count: 1,

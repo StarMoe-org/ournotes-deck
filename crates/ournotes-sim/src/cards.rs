@@ -306,12 +306,19 @@ pub struct SongView {
     pub id: i64,
     pub music_type: i64,
     pub best_music_tag_ids: Option<Vec<i64>>,
+    /// The song's `MasterLiveMusic._bandIDs` (skill condition 4013 `PlayTargetBandMusic`).
+    pub band_ids: Vec<i64>,
 }
 
 impl SongView {
     /// A regular live song.
     pub fn from_row(row: &LiveMusicRow) -> SongView {
-        SongView { id: row.id, music_type: row.music_type, best_music_tag_ids: Some(row.best_music_tag_ids.clone()) }
+        SongView {
+            id: row.id,
+            music_type: row.music_type,
+            best_music_tag_ids: Some(row.best_music_tag_ids.clone()),
+            band_ids: row.band_ids.clone(),
+        }
     }
 
     /// Challenge music uses its own nonzero type, or the base song's type, and the base song's tags.
@@ -351,9 +358,6 @@ impl SongView {
     }
 
     pub fn slot(&self) -> crate::calc::SlotMusic<'_> {
-        crate::calc::SlotMusic {
-            music_type: self.music_type,
-            best_music_tag_ids: self.best_music_tag_ids.as_deref(),
-        }
+        crate::calc::SlotMusic { music_type: self.music_type, best_music_tag_ids: self.best_music_tag_ids.as_deref() }
     }
 }

@@ -147,6 +147,7 @@ fn formation(
     let music_length_ms = 3300;
     let params = LiveParams {
         skill_target_music_type: 0,
+        music_band_ids: Default::default(),
         total_power: 1000,
         music_level: 20,
         converted_note_count: notes.len() as i32,

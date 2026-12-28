@@ -76,13 +76,13 @@ pub(crate) use luck_score_bounds::IntegerBounds;
 pub(crate) use luck_score_bounds::luck_score_expectation_for_chart;
 mod nominal_expectation;
 pub use luck_score_bounds::{
-    LuckExactNote, LuckExactOrders, LuckExactOrdersProfile, LuckExactProfile, LuckExactRange, LuckExactScore,
-    LuckRangeScoreBounds, LuckScoreBounds, LuckScoreExpectation, LuckScoreSession, LuckScoreSummary, RealBounds,
-    LotteryFreePlan, lottery_free_orders, luck_exact_orders, luck_exact_orders_power_twin, luck_exact_orders_with_laws,
+    LotteryFreePlan, LuckExactNote, LuckExactOrders, LuckExactOrdersProfile, LuckExactProfile, LuckExactRange,
+    LuckExactScore, LuckRangeScoreBounds, LuckScoreBounds, LuckScoreExpectation, LuckScoreSession, LuckScoreSummary,
+    RealBounds, lottery_free_orders, luck_exact_orders, luck_exact_orders_power_twin, luck_exact_orders_with_laws,
     luck_exact_score, luck_exact_score_refined, luck_joint_score, luck_order_laws, luck_score_bounds,
     luck_score_bounds_with_ranking, luck_score_expectation, luck_score_expectation_with_curves,
-    luck_score_summary_with_curves, luck_score_summary_with_ranking, prepare_lottery_free,
-    prepare_lottery_free_plan, prepare_lottery_free_plan_limited,
+    luck_score_summary_with_curves, luck_score_summary_with_ranking, prepare_lottery_free, prepare_lottery_free_plan,
+    prepare_lottery_free_plan_limited,
 };
 #[cfg(feature = "search-diagnostics")]
 pub use luck_score_bounds::{LuckScoreProfile, take_luck_score_profile};
@@ -242,11 +242,57 @@ pub struct LivePlay {
     pub base_seed: i32,
 }
 
+/// A song's `MasterLiveMusic._bandIDs` (condition 4013 `PlayTargetBandMusic`) as a compact `Copy` set: the unique
+/// positive band ids in song order. A song has far fewer than eight bands, so it stays inside [`LiveParams`], which
+/// stays `Copy`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct MusicBandIds {
+    ids: [i64; 8],
+    len: u8,
+}
+
+impl MusicBandIds {
+    pub const EMPTY: Self = Self { ids: [0; 8], len: 0 };
+
+    /// The unique positive (`>= 1`) band ids of `slice`, in order; more than eight overflow with [`Error::Capacity`].
+    pub fn try_from_slice(slice: &[i64]) -> Result<Self, Error> {
+        let mut out = Self::EMPTY;
+        for &id in slice {
+            if id < 1 || out.contains(id) {
+                continue;
+            }
+            if out.len as usize >= out.ids.len() {
+                return Err(Error::Capacity(format!(
+                    "a song has more than {} band ids (condition 4013 PlayTargetBandMusic)",
+                    out.ids.len()
+                )));
+            }
+            out.ids[out.len as usize] = id;
+            out.len += 1;
+        }
+        Ok(out)
+    }
+
+    pub fn contains(&self, band_id: i64) -> bool {
+        band_id >= 1 && self.as_slice().contains(&band_id)
+    }
+
+    pub fn as_slice(&self) -> &[i64] {
+        &self.ids[..self.len as usize]
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
 /// The live's numbers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LiveParams {
     /// Resolved music target for ordinary condition 4012, distinct from parameter fallback.
     pub skill_target_music_type: i64,
+    /// The target song's `MasterLiveMusic._bandIDs` (condition 4013 `PlayTargetBandMusic`).
+    pub music_band_ids: MusicBandIds,
     pub total_power: i32,
     pub music_level: i32,
     pub converted_note_count: i32,

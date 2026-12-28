@@ -489,9 +489,10 @@ impl IncrementalCalculator {
             && self.pending_fixed.is_none()
             && self.prev >= self.max_filed_frame
             && self.program.is_none()
-            && self.bounds_trace.as_ref().is_some_and(|trace| {
-                trace.det_fast && trace.probes.is_empty() && !trace.has_luck
-            })
+            && self
+                .bounds_trace
+                .as_ref()
+                .is_some_and(|trace| trace.det_fast && trace.probes.is_empty() && !trace.has_luck)
     }
 
     /// Folds one quiet frame of a `det_fast` recording: emits the two `Query` events the two per-frame `calculate`
@@ -690,8 +691,9 @@ impl IncrementalCalculator {
                     let n = &mut nl[ni];
                     let c = combo.timing_combo(n.time_ms)?;
                     let (s, score_up) = if let Some(program) = &mut self.program {
-                        let (s, score_up, note_pct, judge_pct, combo_factor, luck) =
-                            self.calc.note_score_with_factors(c, n.life, n.time_ms, n.note_type, n.score_type, gekisou)?;
+                        let (s, score_up, note_pct, judge_pct, combo_factor, luck) = self
+                            .calc
+                            .note_score_with_factors(c, n.life, n.time_ms, n.note_type, n.score_type, gekisou)?;
                         let kernel = Kernel::from_terms(
                             &self.calc,
                             n.life,
@@ -893,8 +895,8 @@ mod score_up_observation_tests {
 
 #[cfg(test)]
 mod cursor_envelope_tests {
-    use super::*;
     use super::super::gekisou::S_COMPLETE;
+    use super::*;
     use crate::live::full::{GekisouSetup, JudgedNote, LiveModel, LiveNote, LiveParams, Performer};
     use crate::live::score::LiveScoreSettings;
     use crate::master::Master;
@@ -1029,12 +1031,8 @@ mod cursor_envelope_tests {
                 play_added_lo.push(lo);
 
                 for (k, &ms) in pre_a[i].iter().enumerate() {
-                    let f = FactorCommand {
-                        time_ms: ms,
-                        owner_id: 100 + k as i32,
-                        note_mill: 31000,
-                        ..Default::default()
-                    };
+                    let f =
+                        FactorCommand { time_ms: ms, owner_id: 100 + k as i32, note_mill: 31000, ..Default::default() };
                     inc.add_factor(f);
                 }
                 if let Some(nm) = note_ms {
@@ -1044,12 +1042,8 @@ mod cursor_envelope_tests {
                 inc.calculate(score_t, &combo, None).unwrap();
 
                 for (k, &ms) in mid_ab[i].iter().enumerate() {
-                    let f = FactorCommand {
-                        time_ms: ms,
-                        owner_id: 300 + k as i32,
-                        note_mill: 17000,
-                        ..Default::default()
-                    };
+                    let f =
+                        FactorCommand { time_ms: ms, owner_id: 300 + k as i32, note_mill: 17000, ..Default::default() };
                     inc.add_factor(f);
                 }
                 if !inc.is_clean_at(score_t) {
@@ -1139,6 +1133,7 @@ mod cursor_envelope_tests {
             music_length_ms: score_length,
             score_music_length_ms: Some(score_length),
             skill_target_music_type: 0,
+            music_band_ids: Default::default(),
             assist_factor: 1.0,
         };
         if fevers.is_empty() {
@@ -1272,21 +1267,14 @@ mod cursor_envelope_tests {
                 play_to.push(to_of(score_t, max_frame));
 
                 if !fevers.is_empty() {
-                    let states: Vec<u8> = model
-                        .gk
-                        .as_ref()
-                        .map(|g| g.ctrl.states.iter().map(|s| s.state).collect())
-                        .unwrap_or_default();
+                    let states: Vec<u8> =
+                        model.gk.as_ref().map(|g| g.ctrl.states.iter().map(|s| s.state).collect()).unwrap_or_default();
                     // Ranges in S_COMPLETE right after `frame_timed` are the ones that reached Complete on this
                     // frame (`before_update` advances 7 -> 8 on the next frame). Solo freezes the first of them;
                     // external freezes all not yet frozen. Supplying all of them is an admissible superset.
                     for (idx, &st) in states.iter().enumerate() {
                         if st == S_COMPLETE {
-                            freeze_pairs.push((
-                                i,
-                                to_of(fevers[idx].0, max_frame),
-                                to_of(fevers[idx].1, max_frame),
-                            ));
+                            freeze_pairs.push((i, to_of(fevers[idx].0, max_frame), to_of(fevers[idx].1, max_frame)));
                         }
                     }
                 }

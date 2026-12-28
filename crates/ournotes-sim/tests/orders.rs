@@ -187,6 +187,7 @@ fn live(gekisou: bool) -> OrderedLive {
         events: vec![(0, 2500), (1, 4100), (2, 4100), (3, 6300), (4, 8800), (0, 9600)],
         params: LiveParams {
             skill_target_music_type: 0,
+            music_band_ids: Default::default(),
             total_power: 200_000,
             music_level: 25,
             converted_note_count: 100,
@@ -286,6 +287,7 @@ fn settled_prefix_preserves_scores_across_capped_effect_finishes() {
         music_length_ms: 500,
         score_music_length_ms: None,
         skill_target_music_type: 0,
+        music_band_ids: Default::default(),
         assist_factor: 1.0,
     };
     let mut model = LiveModel::new(&master, &performers, &notes, &[(0, 0)], params).unwrap();
@@ -350,6 +352,7 @@ fn settled_prefix_preserves_scores_with_signed_duration_adjustments() {
             music_length_ms: 5000,
             score_music_length_ms: None,
             skill_target_music_type: 0,
+            music_band_ids: Default::default(),
             assist_factor: 1.0,
         };
         let mut model = LiveModel::new(&master, &performers, &notes, &[(0, 0)], params).unwrap();
@@ -393,6 +396,7 @@ fn settled_prefix_keeps_the_last_addressable_score_frame_open() {
         music_length_ms: 10_000,
         score_music_length_ms: Some(40),
         skill_target_music_type: 0,
+        music_band_ids: Default::default(),
         assist_factor: 1.0,
     };
     let mut model = LiveModel::new(&master, &[], &notes, &[], params).unwrap();

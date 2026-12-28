@@ -271,6 +271,7 @@ fn horizon_release_timers_preserve_chronological_scores_and_caps() {
     ];
     let params = LiveParams {
         skill_target_music_type: 0,
+        music_band_ids: Default::default(),
         total_power: 100_000,
         music_level: 24,
         converted_note_count: 2,
@@ -423,6 +424,7 @@ fn negative_duration_extension_reverses_native_power_order_and_forces_fallback()
     let score = |power| {
         let params = LiveParams {
             skill_target_music_type: 0,
+            music_band_ids: Default::default(),
             total_power: power,
             music_level: 24,
             converted_note_count: 1,

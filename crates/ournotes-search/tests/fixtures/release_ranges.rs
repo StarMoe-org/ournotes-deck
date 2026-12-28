@@ -159,14 +159,16 @@ fn range_start_release_timers_keep_exact_rankings_and_order_caps() {
             audit(&data, &roster, &wire, &oracle);
             outcomes.push(oracle);
         }
-        // A release in the frame at 100 holds the factor over the note at 80 that an ordinary 4 ms timer ends before.
+        // In 1.4.0, `CheckReleaseOnExecute` runs during `STAY -> EXECUTE_FRAME` at frame 60 (for SkillType 4/5):
+        // `ALWAYS` fires immediately with `max(60, 50) = 60`, ending on frame 80 with finish_ms = 60 — earlier than
+        // the ordinary 4 ms timer which ends on frame 80 with finish_ms = 80 (still covering the note at 80).
         if act == 0.004 {
-            assert!(holds_longer(&outcomes[2], &outcomes[0]));
+            assert!(holds_longer(&outcomes[0], &outcomes[2]));
         }
-        // In 1.3.1 a 1030 release carries OverrideTimeMs = note.time_ms (155), NOT frame time 160, so the
-        // buff ends at 155 instead of covering the note at 155 (scoring equal to the 100 ms timer ending at 150).
+        // In 1.4.0, `ONE_PERFECT` also sees the Perfect note at 60 during `CheckReleaseOnExecute` at frame 60, so
+        // `finish_ms = max(60, 50) = 60` ends on frame 80 instead of waiting for the 100 ms timer to finish at 150.
         if act == 0.1 {
-            assert_eq!(outcomes[3].results, outcomes[0].results);
+            assert!(holds_longer(&outcomes[0], &outcomes[3]));
         }
     }
 }

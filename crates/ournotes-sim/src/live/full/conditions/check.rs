@@ -60,14 +60,16 @@ impl Checker {
                 }
                 Ok((false, 0))
             }
-            Checker::And { items, resettable, override_ms, override_end_ms } => {
+            Checker::And { items, resettable, override_ms, override_end_ms, frame_execute_count } => {
                 *override_ms = None;
                 *override_end_ms = None;
+                *frame_execute_count = 1;
                 let mut hit = 0i64;
                 for i in 0..items.len() {
                     let (ok, h) = items[i].check(ctx)?;
                     hit = hit.max(h);
                     if ok {
+                        *frame_execute_count = (*frame_execute_count).max(items[i].frame_execute_count());
                         if let Some(t) = items[i].override_time() {
                             *override_ms = Some(override_ms.map_or(t, |old| old.max(t)));
                         }
@@ -76,6 +78,7 @@ impl Checker {
                             *override_end_ms = Some(override_end_ms.map_or(t, |old| old.max(t)));
                         }
                         *override_ms = None;
+                        *frame_execute_count = 1;
                         if !resettable[i] {
                             for (c, &r) in items.iter_mut().zip(resettable.iter()) {
                                 if r {
@@ -89,14 +92,16 @@ impl Checker {
                 *override_end_ms = None;
                 Ok((true, hit))
             }
-            Checker::Or { items, override_ms, override_end_ms } => {
+            Checker::Or { items, override_ms, override_end_ms, frame_execute_count } => {
                 *override_ms = None;
                 *override_end_ms = None;
+                *frame_execute_count = 1;
                 let mut hit = 0i64;
                 for c in items.iter_mut() {
                     let (ok, h) = c.check(ctx)?;
                     hit = hit.max(h);
                     if ok {
+                        *frame_execute_count = (*frame_execute_count).max(c.frame_execute_count());
                         if let Some(t) = c.override_time() {
                             *override_ms = Some(override_ms.map_or(t, |old| old.max(t)));
                         }
@@ -108,6 +113,7 @@ impl Checker {
                     }
                 }
                 *override_ms = None;
+                *frame_execute_count = 1;
                 Ok((false, 0))
             }
             Checker::Not(inner) => {
@@ -243,8 +249,9 @@ impl Checker {
                 }
                 Ok((ok, hit))
             }
-            Checker::LuckLotResult { target, override_ms } => {
+            Checker::LuckLotResult { target, override_ms, frame_execute_count } => {
                 *override_ms = None;
+                *frame_execute_count = 1;
                 // Native IsLuckRangePlaying: current playing range has mission Luck and state in {S_START, S_PLAYING}.
                 let Some(g) = ctx.gk else {
                     return Ok((false, 0));
@@ -263,6 +270,7 @@ impl Checker {
                 let hit = lots.iter().filter(|&&r| r == *target).count() as i64;
                 if hit > 0 {
                     *override_ms = Some(ms);
+                    *frame_execute_count = hit.clamp(1, i32::MAX as i64) as i32;
                     return Ok((true, hit));
                 }
                 Ok((false, 0))
@@ -377,6 +385,15 @@ impl Checker {
                         *override_ms = Some(c.ranges[idx].end_ms.wrapping_add(1));
                     }
                     return Ok((true, 1));
+                }
+                // 1.4.0: an `S_END` range still completes on frames without a state update while it is the current
+                // playing range.
+                if *detect_state == S_END && c.current_playing_index >= 0 {
+                    let cur = c.current_playing_index as usize;
+                    if c.states.get(cur).is_some_and(|s| s.state == S_END) {
+                        *override_ms = Some(c.ranges[cur].end_ms.wrapping_add(1));
+                        return Ok((true, 1));
+                    }
                 }
                 Ok((false, 0))
             }

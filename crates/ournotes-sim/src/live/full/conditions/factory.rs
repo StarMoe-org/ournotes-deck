@@ -27,12 +27,15 @@ pub(crate) struct Factory<'a> {
     pub initial_life: i32,
     pub initial_time_ms: i32,
     pub skill_target_music_type: i64,
+    /// The target song's band ids (condition 4013 `PlayTargetBandMusic`).
+    pub music_band_ids: MusicBandIds,
     /// Whether a built checker read the formation beyond its holder.
     formation_read: std::cell::Cell<bool>,
     live_effects_read: std::cell::Cell<bool>,
 }
 
 impl<'a> Factory<'a> {
+    #[cfg(test)]
     pub(crate) fn new(
         master: &'a Master,
         deck: &'a [Performer],
@@ -40,12 +43,31 @@ impl<'a> Factory<'a> {
         initial_time_ms: i32,
         skill_target_music_type: i64,
     ) -> Self {
+        Self::with_music_band_ids(
+            master,
+            deck,
+            initial_life,
+            initial_time_ms,
+            skill_target_music_type,
+            MusicBandIds::EMPTY,
+        )
+    }
+
+    pub(crate) fn with_music_band_ids(
+        master: &'a Master,
+        deck: &'a [Performer],
+        initial_life: i32,
+        initial_time_ms: i32,
+        skill_target_music_type: i64,
+        music_band_ids: MusicBandIds,
+    ) -> Self {
         Self {
             master,
             deck,
             initial_life,
             initial_time_ms,
             skill_target_music_type,
+            music_band_ids,
             formation_read: std::cell::Cell::new(false),
             live_effects_read: std::cell::Cell::new(false),
         }
@@ -78,7 +100,7 @@ impl<'a> Factory<'a> {
     }
 
     #[cfg(test)]
-    pub(super) fn one(&self, cid: i64, k: usize) -> Result<Option<Checker>, Error> {
+    pub(crate) fn one(&self, cid: i64, k: usize) -> Result<Option<Checker>, Error> {
         self.one_with(cid, k, false)
     }
 
@@ -155,6 +177,19 @@ impl<'a> Factory<'a> {
                 }
                 Checker::Fixed(hit)
             }
+            4013 => {
+                // `PlayTargetBandMusicChecker.IsTargetMusic(music_band_ids, targets)`: no band id of the song (or no
+                // target with a band) never matches.
+                let mut hit = false;
+                for i in 0..targets.len() {
+                    let band_id = target(i)?.band_id;
+                    if self.music_band_ids.contains(band_id) {
+                        hit = true;
+                        break;
+                    }
+                }
+                Checker::Fixed(hit)
+            }
             4011 => Checker::Probability(v0.ok_or_else(no_value)? as f32 / 100f32),
             5000 => {
                 let mut fixed = false;
@@ -189,7 +224,9 @@ impl<'a> Factory<'a> {
                     Checker::NoteJudgementMatch { kind: c.condition_type, targets: judgements, override_ms: None }
                 }
             }
-            7000 => Checker::LuckLotResult { target: v0.ok_or_else(no_value)?, override_ms: None },
+            7000 => {
+                Checker::LuckLotResult { target: v0.ok_or_else(no_value)?, override_ms: None, frame_execute_count: 1 }
+            }
             7001 | 7002 | 7004 => Checker::GkInterval {
                 kind: c.condition_type,
                 n: v0.ok_or_else(no_value)? as i32,
@@ -305,14 +342,20 @@ impl<'a> Factory<'a> {
                 1 => ors.push(items.pop().expect("one item")),
                 _ => {
                     let resettable = items.iter().map(Checker::count_resettable).collect();
-                    ors.push(Checker::And { items, resettable, override_ms: None, override_end_ms: None });
+                    ors.push(Checker::And {
+                        items,
+                        resettable,
+                        override_ms: None,
+                        override_end_ms: None,
+                        frame_execute_count: 1,
+                    });
                 }
             }
         }
         Ok(match ors.len() {
             0 => None,
             1 => ors.pop(),
-            _ => Some(Checker::Or { items: ors, override_ms: None, override_end_ms: None }),
+            _ => Some(Checker::Or { items: ors, override_ms: None, override_end_ms: None, frame_execute_count: 1 }),
         })
     }
 

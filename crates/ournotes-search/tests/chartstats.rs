@@ -276,6 +276,7 @@ fn per_order_model_matches_the_whole_live_simulation_with_live_skills() {
             perf.iter().map(|&s| Performer { live_skill: Some(s), ..Default::default() }).collect();
         let params = LiveParams {
             skill_target_music_type: 0,
+            music_band_ids: Default::default(),
             total_power: power,
             music_level: 24,
             converted_note_count: chart.converted_note_count,
@@ -503,6 +504,7 @@ fn aptitude_run(
         score_music_length_ms: None,
         assist_factor: 1.0,
         skill_target_music_type: 1,
+        music_band_ids: Default::default(),
     };
     let mut deck: Vec<_> = performer.into_iter().collect();
     deck.resize(5, Performer::default());
@@ -658,6 +660,7 @@ fn chance_mean(
         score_music_length_ms: None,
         assist_factor: 1.0,
         skill_target_music_type: 1,
+        music_band_ids: Default::default(),
     };
     let mut recorder = full::LiveModel::new_gekisou(&d.master, &[], &notes, &events, params, &setup).unwrap();
     let starts: Vec<_> = recorder
@@ -881,6 +884,7 @@ fn chance_lottery_mean(d: &DeckData, active: Option<bool>, plain_position: Optio
         score_music_length_ms: None,
         assist_factor: 1.0,
         skill_target_music_type: 1,
+        music_band_ids: Default::default(),
     };
     let mut recorder = full::LiveModel::new_gekisou(&master, &[], &notes, &events, params, &setup).unwrap();
     let frames = recorder.record_range_frames(&play, &dt).unwrap();

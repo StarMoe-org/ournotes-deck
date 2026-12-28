@@ -63,6 +63,7 @@ impl FullSetup {
         };
         let params = LiveParams {
             skill_target_music_type: 0,
+            music_band_ids: Default::default(),
             total_power: 0,
             music_level,
             converted_note_count: chart.converted_note_count,

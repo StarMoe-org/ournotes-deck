@@ -479,6 +479,7 @@ pub fn diagnostic_luck_table(
         events: &events,
         params: LiveParams {
             skill_target_music_type: resolved.skill_target_music_type,
+            music_band_ids: MusicBandIds::try_from_slice(&resolved.music_band_ids)?,
             total_power: super::POWER,
             music_level: level,
             converted_note_count: c.converted_note_count,

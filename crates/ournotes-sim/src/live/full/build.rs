@@ -115,7 +115,8 @@ impl LiveModel {
             .collect();
         let phase_of = effect_phases(master);
         let phase = |t: i64| phase_of.get(&t).copied().unwrap_or(1);
-        let factory = Factory::new(master, deck, base, 0, params.skill_target_music_type);
+        let factory =
+            Factory::with_music_band_ids(master, deck, base, 0, params.skill_target_music_type, params.music_band_ids);
 
         let mut rows = Vec::new();
         let mut live = Vec::new();

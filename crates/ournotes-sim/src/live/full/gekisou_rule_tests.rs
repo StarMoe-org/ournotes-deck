@@ -1,8 +1,8 @@
 //! Client 1.3.1 Gekisou rule, pending-judgement and condition checker parity (Group 3 BUG-1..4).
-use super::*;
 use super::gekisou::{
     Env, LuckHandle, M_COMBO, M_LUCK, S_COMPLETE, S_DELAY, S_END, S_FINISH, S_PLAYING, S_STANDBY, S_START,
 };
+use super::*;
 use serde_json::json;
 
 struct NoHandle;
@@ -67,6 +67,7 @@ fn rule_model() -> LiveModel {
         music_length_ms: 4000,
         score_music_length_ms: Some(4000),
         skill_target_music_type: 0,
+        music_band_ids: Default::default(),
         assist_factor: 1.0,
     };
     let setup = GekisouSetup { fevers: vec![(10, 2000)], missions: vec![1, 1, 1] };
@@ -230,7 +231,7 @@ fn combo_at_least_override_uses_first_reaching_note_of_last_update_plus_one() {
 fn ask_lot_result(c: Option<&Controller>, target: i64) -> (bool, i64, Option<i32>) {
     let mut life = LifeController::new(1000, Default::default(), 4000).unwrap();
     let mut random = LiveRandom::new(0);
-    let mut checker = Checker::LuckLotResult { target, override_ms: None };
+    let mut checker = Checker::LuckLotResult { target, override_ms: None, frame_execute_count: 1 };
     let gk = c.map(|ctrl| GkView { ctrl, prev_lots: &[3, 1, 3], prev_lot_ms: 800 });
     let mut ctx = CheckCtx {
         prev_confirmed_rank: None,
@@ -276,4 +277,145 @@ fn luck_lot_result_requires_playing_luck_range_at_current_playing_index() {
     c.current_playing_index = -1;
     assert_eq!(ask_lot_result(Some(&c), 3), (false, 0, None), "no current playing range");
     assert_eq!(ask_lot_result(None, 3), (false, 0, None), "no Gekisou state");
+}
+
+#[test]
+fn range_complete_s_end_falls_back_to_current_playing_range_and_luck_frame_execute_count() {
+    let mut c =
+        Controller::new(vec![(0, 2000, M_LUCK)], std::iter::empty(), &Master::default(), 100, 100, 0, 0).unwrap();
+    c.current_playing_index = 0;
+    c.states[0].state = S_PLAYING;
+    let mut life = LifeController::new(1000, Default::default(), 4000).unwrap();
+    let mut random = LiveRandom::new(0);
+    let mut lot = Checker::LuckLotResult { target: 3, override_ms: None, frame_execute_count: 1 };
+    let mut ctx = CheckCtx {
+        prev_confirmed_rank: None,
+        life: &mut life,
+        random: &mut random,
+        frame_time: 900,
+        current_combo: 0,
+        judged: &[],
+        events: &[],
+        live_effects: &[],
+        gk: Some(GkView { ctrl: &c, prev_lots: &[3, 1, 3], prev_lot_ms: 800 }),
+    };
+    assert_eq!(lot.check(&mut ctx).unwrap(), (true, 2));
+    assert_eq!(lot.frame_execute_count(), 2);
+    lot.reset(&mut ctx).unwrap();
+    assert_eq!(lot.frame_execute_count(), 1);
+
+    let mut rc = Checker::RangeComplete { detect_state: S_END, override_ms: None };
+    // Non-S_END current playing range with empty state_updates -> false.
+    ctx.gk = Some(GkView { ctrl: &c, prev_lots: &[], prev_lot_ms: 0 });
+    assert_eq!(rc.check(&mut ctx).unwrap(), (false, 0));
+    assert_eq!(rc.override_time(), None);
+
+    // S_END current playing range with empty state_updates -> true, override_ms = end_ms + 1.
+    c.states[0].state = S_END;
+    let mut ctx = CheckCtx {
+        prev_confirmed_rank: None,
+        life: &mut life,
+        random: &mut random,
+        frame_time: 900,
+        current_combo: 0,
+        judged: &[],
+        events: &[],
+        live_effects: &[],
+        gk: Some(GkView { ctrl: &c, prev_lots: &[], prev_lot_ms: 0 }),
+    };
+    assert_eq!(rc.check(&mut ctx).unwrap(), (true, 1));
+    assert_eq!(rc.override_time(), Some(2001));
+
+    // No current playing range -> false.
+    c.current_playing_index = -1;
+    let mut ctx = CheckCtx {
+        prev_confirmed_rank: None,
+        life: &mut life,
+        random: &mut random,
+        frame_time: 900,
+        current_combo: 0,
+        judged: &[],
+        events: &[],
+        live_effects: &[],
+        gk: Some(GkView { ctrl: &c, prev_lots: &[], prev_lot_ms: 0 }),
+    };
+    assert_eq!(rc.check(&mut ctx).unwrap(), (false, 0));
+    assert_eq!(rc.override_time(), None);
+}
+
+#[test]
+fn condition_4013_play_target_band_music_and_composite_frame_execute_count() {
+    let tables = serde_json::json!({
+        "MasterSkillCondition": [
+            {"_id": 1, "_conditionType": 4013, "_conditionValues": [], "_isPositive": true, "_conditionTargetIDs": [10]},
+            {"_id": 2, "_conditionType": 4013, "_conditionValues": [], "_isPositive": true, "_conditionTargetIDs": [11]},
+            {"_id": 3, "_conditionType": 4013, "_conditionValues": [], "_isPositive": true, "_conditionTargetIDs": [12]}
+        ],
+        "MasterSkillTarget": [
+            {"_id": 10, "_skillTargetType": 1, "_bandID": 2},
+            {"_id": 11, "_skillTargetType": 1, "_bandID": 5},
+            {"_id": 12, "_skillTargetType": 1, "_bandID": 0}
+        ]
+    });
+    let texts: Vec<(String, String)> = tables
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(k, v)| (k.clone(), serde_json::json!({"_allData": v}).to_string()))
+        .collect();
+    let master =
+        Master::from_json_tables(|name| texts.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())).unwrap();
+
+    let mut life = LifeController::new(1000, Default::default(), 4000).unwrap();
+    let mut random = LiveRandom::new(0);
+    let bands = crate::live::full::MusicBandIds::try_from_slice(&[1, 2]).unwrap();
+    let f = Factory::with_music_band_ids(&master, &[], 1000, 0, 1, bands);
+    let mut ctx = CheckCtx {
+        prev_confirmed_rank: None,
+        life: &mut life,
+        random: &mut random,
+        frame_time: 100,
+        current_combo: 0,
+        judged: &[],
+        events: &[],
+        live_effects: &[],
+        gk: None,
+    };
+    assert_eq!(f.one(1, 0).unwrap().unwrap().check(&mut ctx).unwrap(), (true, 1));
+    assert_eq!(f.one(2, 0).unwrap().unwrap().check(&mut ctx).unwrap(), (false, 0));
+    assert_eq!(f.one(3, 0).unwrap().unwrap().check(&mut ctx).unwrap(), (false, 0));
+
+    let empty = Factory::with_music_band_ids(&master, &[], 1000, 0, 1, crate::live::full::MusicBandIds::EMPTY);
+    assert_eq!(empty.one(1, 0).unwrap().unwrap().check(&mut ctx).unwrap(), (false, 0));
+
+    let mut c =
+        Controller::new(vec![(0, 2000, M_LUCK)], std::iter::empty(), &Master::default(), 100, 100, 0, 0).unwrap();
+    c.current_playing_index = 0;
+    c.states[0].state = S_PLAYING;
+    ctx.gk = Some(GkView { ctrl: &c, prev_lots: &[3, 1, 3, 3], prev_lot_ms: 500 });
+    let mut and = Checker::And {
+        items: vec![
+            Checker::Fixed(true),
+            Checker::LuckLotResult { target: 3, override_ms: None, frame_execute_count: 1 },
+        ],
+        resettable: vec![false, false],
+        override_ms: None,
+        override_end_ms: None,
+        frame_execute_count: 1,
+    };
+    assert_eq!(and.check(&mut ctx).unwrap(), (true, 3));
+    assert_eq!(and.frame_execute_count(), 3);
+    and.reset(&mut ctx).unwrap();
+    assert_eq!(and.frame_execute_count(), 1);
+    let mut or = Checker::Or {
+        items: vec![
+            Checker::Fixed(false),
+            Checker::LuckLotResult { target: 3, override_ms: None, frame_execute_count: 1 },
+        ],
+        override_ms: None,
+        override_end_ms: None,
+        frame_execute_count: 1,
+    };
+    assert_eq!(or.check(&mut ctx).unwrap(), (true, 3));
+    assert_eq!(or.frame_execute_count(), 3);
 }

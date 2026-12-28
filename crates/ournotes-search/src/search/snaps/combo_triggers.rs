@@ -381,6 +381,7 @@ mod tests {
             music_length_ms: 1000,
             score_music_length_ms: None,
             skill_target_music_type: 0,
+            music_band_ids: Default::default(),
             assist_factor: 1.0,
         };
         let setup = GekisouSetup { fevers: vec![(0, 500)], missions: vec![1, 1, 1] };

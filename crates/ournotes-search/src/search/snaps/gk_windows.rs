@@ -737,7 +737,7 @@ pub(super) fn frame_timed(env: &Env, group: i64) -> bool {
             if c.is_positive
                 && !matches!(
                     c.condition_type,
-                    0 | 2000..=2006 | 3000..=3005 | 4000..=4012 | 5000 | 7011 | 7012 | 7021 | 8000
+                    0 | 2000..=2006 | 3000..=3005 | 4000..=4013 | 5000 | 7011 | 7012 | 7021 | 8000
                 )
             {
                 return false;

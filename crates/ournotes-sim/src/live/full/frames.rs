@@ -643,12 +643,14 @@ impl LiveModel {
                 if let Some(&(_, time_ms)) =
                     self.frame_events.iter().rev().find(|&&(index, _)| index as i64 == pool.member as i64)
                 {
-                    let si = pool.available.pop_front().ok_or_else(|| Error::Game("live skill pool is empty".into()))?;
+                    let si =
+                        pool.available.pop_front().ok_or_else(|| Error::Game("live skill pool is empty".into()))?;
                     let s = &mut self.live[si];
-                    s.trigger = TriggerResult { is_trigger: true, time_ms, end_time_ms: None };
+                    s.trigger = TriggerResult { is_trigger: true, time_ms, end_time_ms: None, frame_execute_count: 1 };
                     // Execute calls Stay, not UpdateEndFrame: counters and checker state survive.
                     for e in &mut s.effects {
                         e.state.state = STAY;
+                        e.state.released_on_execute = None;
                     }
                     self.enabled_live.push(si);
                     pushed = true;
@@ -673,8 +675,8 @@ impl LiveModel {
                     None
                 };
                 self.gate_missions.iter().enumerate().fold(0u64, |m, (b, &mission)| {
-                    let open = cur_mission == Some(mission)
-                        || c.state_updates.iter().any(|&i| c.ranges[i].mission == mission);
+                    let open =
+                        cur_mission == Some(mission) || c.state_updates.iter().any(|&i| c.ranges[i].mission == mission);
                     if open { m | (1u64 << b) } else { m }
                 })
             } else {
@@ -738,8 +740,7 @@ impl LiveModel {
                     if let Some(guard) = c.updater.quiet_guard()
                         && now < guard
                         && (!c.updater.quiet_needs_no_judged() || judged_empty)
-                        && (!c.updater.quiet_touches()
-                            || self.touched_skills & position_bit(c.member as i32) != 0)
+                        && (!c.updater.quiet_touches() || self.touched_skills & position_bit(c.member as i32) != 0)
                     {
                         mask |= 1u64 << ui;
                         until = until.min(guard);
@@ -753,11 +754,8 @@ impl LiveModel {
             }
             quiet_mask = self.cond_quiet_mask;
         }
-        let all_bits = if mask_path {
-            if self.cond.len() == 64 { u64::MAX } else { (1u64 << self.cond.len()) - 1 }
-        } else {
-            0
-        };
+        let all_bits =
+            if mask_path { if self.cond.len() == 64 { u64::MAX } else { (1u64 << self.cond.len()) - 1 } } else { 0 };
         let mut skip_mask = asleep_mask | quiet_mask;
         let judged_empty = self.judged.is_empty();
         let gk_present = self.gk.is_some();

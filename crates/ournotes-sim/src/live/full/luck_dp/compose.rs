@@ -47,7 +47,7 @@ pub(super) struct HeldLive {
     skills: LuckSkills,
     notes: Vec<LiveNote>,
     events: Vec<(i32, i32)>,
-    params: (i64, i32, i32, i32, Option<i32>, u32),
+    params: (i64, MusicBandIds, i32, i32, i32, Option<i32>, u32),
     setup: GekisouSetup,
     play: LivePlay,
     delta_times: Vec<u32>,
@@ -55,9 +55,10 @@ pub(super) struct HeldLive {
 }
 
 impl HeldLive {
-    fn params(params: LiveParams) -> (i64, i32, i32, i32, Option<i32>, u32) {
+    fn params(params: LiveParams) -> (i64, MusicBandIds, i32, i32, i32, Option<i32>, u32) {
         let LiveParams {
             skill_target_music_type,
+            music_band_ids,
             total_power: _,
             music_level,
             converted_note_count,
@@ -67,6 +68,7 @@ impl HeldLive {
         } = params;
         (
             skill_target_music_type,
+            music_band_ids,
             music_level,
             converted_note_count,
             music_length_ms,

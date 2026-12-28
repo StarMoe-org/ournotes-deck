@@ -314,10 +314,8 @@ fn frozen_rank_bonus_at_the_binary32_duration_boundary_falls_back_instead_of_com
 }
 
 fn stream_of(request: &mut RecommendationRequest) -> &mut ournotes_sim::live::model::JudgementStream {
-    let ournotes_search::types::Execution::Live {
-        play: ournotes_search::types::PlayPolicy::Stream { stream },
-        ..
-    } = &mut request.execution
+    let ournotes_search::types::Execution::Live { play: ournotes_search::types::PlayPolicy::Stream { stream }, .. } =
+        &mut request.execution
     else {
         panic!("stream fixture");
     };
@@ -332,11 +330,8 @@ fn set_chart_and_stream(
     frame_times: &[i32],
     judged: &[[i32; 4]],
 ) {
-    data.charts[0].notes = times
-        .iter()
-        .enumerate()
-        .map(|(i, &time_ms)| ChartNote { id: i as i32 + 1, time_ms, note_type: 1 })
-        .collect();
+    data.charts[0].notes =
+        times.iter().enumerate().map(|(i, &time_ms)| ChartNote { id: i as i32 + 1, time_ms, note_type: 1 }).collect();
     data.charts[0].judgement_types = vec![1; times.len()];
     data.charts[0].fevers = fevers.to_vec();
     let stream = stream_of(request);
@@ -357,22 +352,15 @@ fn run_external_probe(
     confs: &[ournotes_sim::replay::RankConfirmation],
 ) -> (ournotes_sim::live::full::LiveModel, Vec<Vec<u8>>) {
     use ournotes_sim::live::full::{GekisouSetup, LiveModel, LiveNote, LiveParams, Performer};
-    let ournotes_search::types::Execution::Live {
-        play: ournotes_search::types::PlayPolicy::Stream { stream },
-        ..
-    } = &request.execution
+    let ournotes_search::types::Execution::Live { play: ournotes_search::types::PlayPolicy::Stream { stream }, .. } =
+        &request.execution
     else {
         panic!("stream fixture");
     };
     let live_notes: Vec<LiveNote> = times
         .iter()
         .enumerate()
-        .map(|(i, &time_ms)| LiveNote {
-            note_id: i as i32 + 1,
-            time_ms,
-            note_operate_type: 1,
-            judgement_type: 1,
-        })
+        .map(|(i, &time_ms)| LiveNote { note_id: i as i32 + 1, time_ms, note_operate_type: 1, judgement_type: 1 })
         .collect();
     let last_note = times.iter().copied().max().unwrap_or(600);
     let params = LiveParams {
@@ -382,6 +370,7 @@ fn run_external_probe(
         music_length_ms: last_note + 1000,
         score_music_length_ms: None,
         skill_target_music_type: 1,
+        music_band_ids: Default::default(),
         assist_factor: 1.0,
     };
     let setup = GekisouSetup { fevers: fevers.to_vec(), missions: vec![3, 3, 3] };
@@ -601,19 +590,14 @@ fn p7_overlapping_ranges_late_note_and_post_freeze_expiry_bounds_match_exhaustiv
         let (mut data, roster, mut request) = fixture(&times, &frame_times, &judged, 10_000);
         set_chart_and_stream(&mut data, &mut request, &times, &fevers, &frame_times, &judged);
         let (_m, states) = run_external_probe(&data.master, &times, &fevers, &request, &[]);
-        let max_complete = (0..fevers.len())
-            .map(|r| states.iter().position(|s| s[r] == 7).unwrap())
-            .max()
-            .unwrap();
+        let max_complete = (0..fevers.len()).map(|r| states.iter().position(|s| s[r] == 7).unwrap()).max().unwrap();
         if let Some(row) = judged.iter_mut().find(|r| r[1] == 1) {
             row[0] = (max_complete + 12) as i32;
             row[3] = frame_times[max_complete + 12];
         }
         set_chart_and_stream(&mut data, &mut request, &times, &fevers, &frame_times, &judged);
-        request.network_confirmations = Some(vec![
-            mk_conf(&data.master, max_complete + 4, 0, 1),
-            mk_conf(&data.master, max_complete + 5, 1, 1),
-        ]);
+        request.network_confirmations =
+            Some(vec![mk_conf(&data.master, max_complete + 4, 0, 1), mk_conf(&data.master, max_complete + 5, 1, 1)]);
 
         let extra = Synth {
             tables: vec![

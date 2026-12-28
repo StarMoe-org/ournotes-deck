@@ -7,6 +7,7 @@
 //! The Gekisou conditions (7005, 7010, 7013, 7020, 7021) read the Gekisou controller and fail when asked in a live
 //! without Gekisou; the lottery result condition (7000) never hits there.
 
+use super::MusicBandIds;
 use super::Performer;
 use super::gekisou::{Controller, M_ALL, M_LUCK, S_COMPLETE, S_END, S_FINISH, S_PLAYING, S_START};
 use super::life::LifeController;
@@ -105,11 +106,13 @@ pub(crate) enum Checker {
         resettable: Vec<bool>,
         override_ms: Option<i32>,
         override_end_ms: Option<i32>,
+        frame_execute_count: i32,
     },
     Or {
         items: Vec<Checker>,
         override_ms: Option<i32>,
         override_end_ms: Option<i32>,
+        frame_execute_count: i32,
     },
     Not(Box<Checker>),
     /// Life at the frame time `>= value` (`None`: the condition has no value).
@@ -168,6 +171,7 @@ pub(crate) enum Checker {
     LuckLotResult {
         target: i64,
         override_ms: Option<i32>,
+        frame_execute_count: i32,
     },
     /// The playing range's Gekisou combo is at least the threshold; trigger time: its last combo judgement.
     ComboAtLeast {
@@ -288,8 +292,11 @@ impl Checker {
             Checker::Fixed(b) => Some(*b),
             // Quiet frames have no chart skill events.
             Checker::SameMemberLiveSkill(_) => Some(false),
-            Checker::RangeStart { .. } | Checker::RangeComplete { .. } => {
-                (gk_present && state_updates_empty).then_some(false)
+            Checker::RangeStart { .. } => (gk_present && state_updates_empty).then_some(false),
+            // 1.4.0: an `S_END` range complete also hits on frames without a state update while the current playing
+            // range stays in `S_END`, so only the `S_COMPLETE` reset form is a pure quiet query.
+            Checker::RangeComplete { detect_state, .. } => {
+                (gk_present && state_updates_empty && *detect_state != S_END).then_some(false)
             }
             Checker::RangePlaying { missions, active, .. } => {
                 if !(gk_present && state_updates_empty) {
@@ -304,9 +311,7 @@ impl Checker {
             // The check refreshes `rush` from the Gekisou controller, whose rush state can change after the
             // previous frame's judged notes even when this frame has no range state updates. Treat it as impure.
             Checker::LuckRushPlaying { .. } => None,
-            Checker::NoteJudgementCount { .. } | Checker::NoteJudgementMatch { .. } => {
-                judged_empty.then_some(false)
-            }
+            Checker::NoteJudgementCount { .. } | Checker::NoteJudgementMatch { .. } => judged_empty.then_some(false),
             Checker::Not(inner) => inner.quiet_answer(judged_empty, state_updates_empty, gk_present).map(|b| !b),
             Checker::And { items, resettable, .. } => {
                 for (i, item) in items.iter().enumerate() {
@@ -314,10 +319,7 @@ impl Checker {
                     if !ok {
                         // The native AND resets its count-resettable items when a non-resettable item fails.
                         if !resettable[i]
-                            && items
-                                .iter()
-                                .zip(resettable.iter())
-                                .any(|(c, &r)| r && !c.reset_count_is_noop())
+                            && items.iter().zip(resettable.iter()).any(|(c, &r)| r && !c.reset_count_is_noop())
                         {
                             return None;
                         }
@@ -464,6 +466,16 @@ impl Checker {
         }
     }
 
+    /// Client 1.4.0 `ISkillConditionChecker.FrameExecuteCount` (defaults to `1`).
+    pub(crate) fn frame_execute_count(&self) -> i32 {
+        match self {
+            Checker::And { frame_execute_count, .. }
+            | Checker::Or { frame_execute_count, .. }
+            | Checker::LuckLotResult { frame_execute_count, .. } => (*frame_execute_count).max(1),
+            _ => 1,
+        }
+    }
+
     pub(crate) fn reset(&mut self, ctx: &mut CheckCtx) -> Result<(), Error> {
         match self {
             Checker::LiveComboMultiple { previous, .. } => *previous = 0,
@@ -473,10 +485,11 @@ impl Checker {
             }
             Checker::SnapGekisouStart { previous } => *previous = -1,
             Checker::SnapMemberLiveSkillEffecting { override_ms, .. } => *override_ms = None,
-            Checker::And { items, override_ms, override_end_ms, .. }
-            | Checker::Or { items, override_ms, override_end_ms } => {
+            Checker::And { items, override_ms, override_end_ms, frame_execute_count, .. }
+            | Checker::Or { items, override_ms, override_end_ms, frame_execute_count } => {
                 *override_ms = None;
                 *override_end_ms = None;
+                *frame_execute_count = 1;
                 for item in items {
                     item.reset(ctx)?;
                 }
@@ -489,7 +502,11 @@ impl Checker {
             }
             Checker::NoteJudgementMatch { override_ms, .. } => *override_ms = None,
             Checker::NoteJudgementCount { count, .. } => *count = 0,
-            Checker::LuckLotResult { override_ms, .. } | Checker::ComboAtLeast { override_ms, .. } => {
+            Checker::LuckLotResult { override_ms, frame_execute_count, .. } => {
+                *override_ms = None;
+                *frame_execute_count = 1;
+            }
+            Checker::ComboAtLeast { override_ms, .. } => {
                 *override_ms = None;
             }
             Checker::GkInterval { previous, override_ms, .. } => {

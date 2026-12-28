@@ -143,6 +143,7 @@ fn production_probability_chain_without_luck_mission_plays_lottery_free() {
     let performer = Performer { gekisou_skill: Some((1, 1)), gekisou_mission_type: 1, ..Default::default() };
     let params = LiveParams {
         skill_target_music_type: 0,
+        music_band_ids: Default::default(),
         total_power: 100_000,
         music_level: 24,
         converted_note_count: 1,

@@ -219,6 +219,7 @@ mod tests {
         for (length, spans) in cases {
             let params = LiveParams {
                 skill_target_music_type: 0,
+                music_band_ids: Default::default(),
                 total_power: 1,
                 music_level: 1,
                 converted_note_count: 1,

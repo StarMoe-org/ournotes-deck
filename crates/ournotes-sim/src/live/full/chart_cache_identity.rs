@@ -327,6 +327,7 @@ mod tests {
                     score_music_length_ms: None,
                     assist_factor: 1.0,
                     skill_target_music_type: 0,
+                    music_band_ids: Default::default(),
                 },
                 setup: GekisouSetup { fevers: vec![(0, 200)], missions: vec![2, 2, 2] },
                 play: LivePlay {

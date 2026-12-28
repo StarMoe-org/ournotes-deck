@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Error;
 use crate::data::DeckData;
-use crate::live::full::{JudgedNote, LiveModel, LiveNote, LiveParams, Performer, gekisou_rank_factors};
+use crate::live::full::{JudgedNote, LiveModel, LiveNote, LiveParams, MusicBandIds, Performer, gekisou_rank_factors};
 use crate::live::full::{RawJudgedNote, RawJudgementRuntime};
 use crate::live::raw::{NoteResult, TimingUnit};
 use crate::live::raw_windows::TimingSet;
@@ -561,6 +561,7 @@ impl ReplaySession {
             self.data.master.live_music_score(r.score_id).ok_or_else(|| Error::Input("missing score row".into()))?;
         let params = LiveParams {
             skill_target_music_type: scene.skill_target_music_type,
+            music_band_ids: MusicBandIds::try_from_slice(&scene.music_band_ids)?,
             total_power: r.power,
             music_level: i32::try_from(row.music_score_level)
                 .map_err(|_| Error::Master("music level exceeds i32".into()))?,
@@ -573,8 +574,7 @@ impl ReplaySession {
         // at skill-order position `position`, `SelfMemberSkillOrderMemberList[position]`) and chart skill events
         // carry their position `Index`. Then `LiveModel`'s position index `k` equals native `MemberSkillIndex`
         // (`Skill.Id` / `SkillStateId` sort, `FactorOwnerId`, `list_key`, `holder`), not a relabeled formation index.
-        let deck: Vec<_> =
-            r.skill_order.iter().map(|&member| Performer::from(&r.performers[member])).collect();
+        let deck: Vec<_> = r.skill_order.iter().map(|&member| Performer::from(&r.performers[member])).collect();
         let events: Vec<_> = chart.skill_events().iter().map(|e| (e.index, e.time_ms)).collect();
         let mut model = match &r.mode {
             ReplayMode::Normal => LiveModel::new(&self.data.master, &deck, &notes, &events, params)?,
