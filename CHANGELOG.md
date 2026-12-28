@@ -4,6 +4,14 @@ All notable changes to this project are listed here. Versions follow [Semantic V
 
 ## [Unreleased]
 
+### Client 1.4.0 (versionCode 132)
+
+- **sim:** Add skill condition `4013` (`PlayTargetBandMusic`, `SkillConditionCheckerType::MusicBand = 12`) backed by inline `Copy` `MusicBandIds` from `MasterLiveMusic._bandIDs` (delegated unchanged by Challenge, Try, Mission and Arena scenarios; empty fallback preserves 1.3.1 fixtures). Also allow `4013` in `bonus.rs` and `search/snaps`.
+- **sim:** Align `FrameExecuteCount` (multi-execution of `ONE_SHOT` condition skills in one 40 ms frame): `GekisouLuckLotResultChecker` reports `hitCount`, composite `And`/`Or` checkers take `max` across passing children, `TriggerResult` propagates `frame_execute_count`, and `ConditionSkillUpdater` runs `TryExecuteOneShot` `max(1, FrameExecuteCount)` times (checking the per-effect condition gate on `k == 1` only).
+- **sim:** Align `SkillEffectUpdater._isReleasedOnExecute` / `CheckReleaseOnExecute` for Gekisou and GekisouSupport (`SkillType` 4 and 5) effects: evaluate release at the end of `UpdateStay`, and finish immediately on the next `UpdateExecuteFrame` with `max(override_or_frame_time, execute_ms)`.
+- **sim:** Align `GekisouRangeCompleteChecker` fallback for `RangeEndFrame (5)` when `state_updates` omits the current playing range in state `5` (`override_ms = end_ms + 1`).
+- **notes:** Non-simulation 1.4.0 changes confirmed and left outside the scoring model: `LiveApi.StartSkip(..., currentDeckTotalPower)`, `MasterArenaSeason*` `RewardGroupId` / `DisplayOrder`, `ArenaResult._isMatchProtected`, `MissionCategory::{StartDash = 17, Anime = 18}`, `MissionType::LivePlay = 167`, and `UIEventRewardDialogTabWidget.Tab::GlobalAchievement = 6`.
+
 ### Bug fixes
 
 - **sim:** Align client 1.3.1 semantics across condition-skill pool capacity (`CONDITION_POOL_SIZE = 9`, `LiveSkill` stays 5), `UpdateLifeMax = BaseMaxLife + sum`, `LifeChanged` (2004) reset to `0`, `IntLifeLimitPerN` cache side-effect, `FinishedAllNoteUpdate` combo/score time clamping, `pending_judgements` and `last_update_*` slices, cumulative Just rule `end_time_ms`/`end_seq`, `7005` (`reachedNoteTimeMs + 1`), `7000` `IsLuckRangePlaying`, `Challenge`/`Try` retaining base `skill_target_music_type`, and direct skill-order deck input in `replay`.

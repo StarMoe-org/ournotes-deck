@@ -52,6 +52,15 @@ In client 1.3.1, both Solo and MultiLive query the calculator at the range's sta
 
 The ranking bonus uses the frozen range score even when a later judgement or skill-end command changes a note's final score. `AddFixedScore` only sets a pending slot. The next calculation first undoes and reexecutes ordinary commands, then files the fixed score; receiving a packet does not itself request another rewind at the range end.
 
+The locally inspected 1.4.0 Bilibili client (`com.bilibili.sirius.official`, versionCode 132) has APK MD5 `e38def0606f8bbea3bc887f4730b8fe1`, decrypted `libil2cpp.so` MD5 `2c0e181741c2246f81f03e1e6d5d2cb9`, and decrypted `global-metadata.dat` MD5 `40179669eaa905a674245f99d15e22d6`; `IFix.WrappersManagerImpl$$IsPatched` is at `0x6812F44` / `0xB54C168` (zero hook transitions vs 1.3.1). Only four simulation-semantics changes were found relative to 1.3.1 (power, scoring, life, combo, Gekisou controller constants, `CONDITION_POOL_SIZE = 9`, and `SkillEffectType` are unchanged):
+
+| 1.4.0 behavior | Native entry or instruction |
+|---|---|
+| Condition `4013` (`PlayTargetBandMusic` / `MusicBand = 12`) | `SkillConditionUtility.ConvertCheckerType` `0x5AAE094` (mask `0x1f87` → `0x3f87`); `CreateMusicBandChecker` `0x5AAEBC8`; `PlayTargetBandMusicChecker.IsTargetMusic` `0x5AAAD44`; `MasterLiveMusic.get_MusicBandIds` `0x5DF88CC` |
+| Multi-execution per frame (`FrameExecuteCount`) | `GekisouLuckLotResultChecker` `.ctor` `0x5AA7C38` / `Check` `0x5AA7D14` / `Reset` `0x5AA809C`; `SkillConditionCheckers` `0x5AAFBF0`; `ConditionSkillUpdater.Update` `0x5AD856C` / `TryExecuteOneShot` `0x5AD9650` |
+| Same-frame release (`CheckReleaseOnExecute`) | `SkillEffectUpdater.CheckReleaseOnExecute` `0x5ADBA38` (`SkillType` 4 / 5 only); `Stay` `0x5ADAFA4`; `UpdateStay` `0x5ADB0F4`; `UpdateExecuteFrame` `0x5ADB2B0` |
+| `RangeEndFrame (5)` fallback | `GekisouRangeCompleteChecker.Check` `0x5AA860C` (falls back to `CurrentPlayingGekisouRangeIndex` when `state_updates` omits a match) |
+
 The locally inspected 1.3.1 Bilibili native library has MD5 `df2683fe37e70edd110beaadb22d2a5a`. These addresses are RVAs in that binary; file offsets are `0x4000` lower:
 
 | Behavior | Native entry or instruction |
