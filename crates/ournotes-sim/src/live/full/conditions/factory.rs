@@ -315,7 +315,7 @@ impl<'a> Factory<'a> {
                     };
                     Ok(Some(if row.is_positive { checker } else { Checker::Not(Box::new(checker)) }))
                 }
-                0 | 7000 | 7010 | 7013 | 7020 | 7021 => self.one_with(cid, k, is_execute_limit_reset),
+                0 | 4013 | 7000 | 7010 | 7013 | 7020 | 7021 => self.one_with(cid, k, is_execute_limit_reset),
                 ty => Err(Error::Unsupported(format!("LUCK replay condition {ty}"))),
             }
         })

@@ -71,6 +71,45 @@ fn factory_team_music_and_snap_targets_preserve_native_quantifiers() {
 }
 
 #[test]
+fn luck_group_accepts_condition_4013_as_fixed_band_check() {
+    use serde_json::json;
+    let tables = json!({
+        "MasterSkillTarget": [
+            {"_id":1,"_skillTargetType":1,"_bandID":2},
+            {"_id":2,"_skillTargetType":1,"_bandID":5},
+        ],
+        "MasterSkillCondition": [
+            {"_id":10,"_conditionType":4013,"_conditionValues":[],"_conditionTargetIDs":[1],"_isPositive":true},
+            {"_id":11,"_conditionType":4013,"_conditionValues":[],"_conditionTargetIDs":[1],"_isPositive":false},
+            {"_id":12,"_conditionType":4013,"_conditionValues":[],"_conditionTargetIDs":[2],"_isPositive":true},
+            {"_id":13,"_conditionType":4013,"_conditionValues":[],"_conditionTargetIDs":[2],"_isPositive":false},
+        ],
+        "MasterSkillConditionSet": [
+            {"_id":1,"_group":100,"_conditionIds":[10]},
+            {"_id":2,"_group":101,"_conditionIds":[11]},
+            {"_id":3,"_group":102,"_conditionIds":[12]},
+            {"_id":4,"_group":103,"_conditionIds":[13]},
+        ],
+    });
+    let text: Vec<(String, String)> =
+        tables.as_object().unwrap().iter().map(|(k, v)| (k.clone(), json!({"_allData":v}).to_string())).collect();
+    let master =
+        Master::from_json_tables(|name| text.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())).unwrap();
+    let script = crate::live::full::luck::SharedScript::default();
+    let matching =
+        Factory::with_music_band_ids(&master, &[], 1000, 0, 1, MusicBandIds::try_from_slice(&[2, 7]).unwrap());
+    let empty = Factory::with_music_band_ids(&master, &[], 1000, 0, 1, MusicBandIds::EMPTY);
+    with_life(1000, |ctx| {
+        for (gid, want) in [(100, (true, 1)), (101, (false, 1)), (102, (false, 0)), (103, (true, 0))] {
+            assert_eq!(matching.luck_group(gid, 0, &script).unwrap().unwrap().check(ctx).unwrap(), want);
+        }
+        for (gid, want) in [(100, (false, 0)), (101, (true, 0)), (102, (false, 0)), (103, (true, 0))] {
+            assert_eq!(empty.luck_group(gid, 0, &script).unwrap().unwrap().check(ctx).unwrap(), want);
+        }
+    });
+}
+
+#[test]
 fn failed_not_preserves_other_and_counters_and_or_hit_count() {
     with_life(1000, |ctx| {
         let mut c = Checker::And {

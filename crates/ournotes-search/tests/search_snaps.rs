@@ -326,3 +326,174 @@ fn stream_json_round_trip() {
         JudgementStream { frames: vec![0], judged: vec![[1, 1, 5, 0]], base_seed: 0, assist: false, delta_times: None };
     assert!(matches!(bad.to_live_play(), Err(Error::Input(_))));
 }
+
+#[test]
+fn conditions_3001_and_4013_use_branch_and_bound_and_match_exhaustive() {
+    use common::{extend_table, replace_table, set_column};
+    use ournotes_search::search::solve_physical;
+    use ournotes_search::types::{Limits, Metric, Optimality, SimulationInput, Strategy};
+    use ournotes_sim::scenario::{ResolvedContext, Scenario};
+    use serde_json::json;
+
+    let mut rng = Rng::new(4013);
+    let mut s = synth_snaps(&mut rng, 6, 2, &[11]);
+    // 5 members of band 1 and 1 member of band 2 so decks mix all-band-1 and non-uniform formations.
+    let mut idx = 0i64;
+    set_column(&mut s, "MasterMemberCard", &mut |r| {
+        idx += 1;
+        r["_characterID"] = json!(idx);
+        r["_bandID"] = json!(if idx <= 5 { 1 } else { 2 });
+        r["_liveSkillID"] = json!(if idx == 1 { 4 } else { 1 });
+    });
+    extend_table(
+        &mut s,
+        "MasterSkillTarget",
+        vec![
+            json!({"_id": 90, "_skillTargetType": 1, "_bandID": 1}),
+            json!({"_id": 91, "_skillTargetType": 1, "_bandID": 2}),
+        ],
+    );
+    extend_table(
+        &mut s,
+        "MasterSkillCondition",
+        vec![
+            json!({"_id": 901, "_conditionType": 3001, "_conditionValues": [], "_isPositive": true, "_conditionTargetIDs": [90]}),
+            json!({"_id": 902, "_conditionType": 3001, "_conditionValues": [], "_isPositive": false, "_conditionTargetIDs": [90]}),
+            json!({"_id": 911, "_conditionType": 4013, "_conditionValues": [], "_isPositive": true, "_conditionTargetIDs": [91]}),
+            json!({"_id": 912, "_conditionType": 4013, "_conditionValues": [], "_isPositive": false, "_conditionTargetIDs": [91]}),
+        ],
+    );
+    extend_table(
+        &mut s,
+        "MasterSkillConditionSet",
+        vec![
+            json!({"_id": 901, "_group": 901, "_conditionIds": [901]}),
+            json!({"_id": 902, "_group": 902, "_conditionIds": [902]}),
+            json!({"_id": 911, "_group": 911, "_conditionIds": [911]}),
+            json!({"_id": 912, "_group": 912, "_conditionIds": [912]}),
+        ],
+    );
+    extend_table(&mut s, "MasterLiveSkill", vec![json!({"_id": 4, "_skillCategories": [1]})]);
+    extend_table(
+        &mut s,
+        "MasterLiveSkillEffect",
+        (1..=5i64)
+            .flat_map(|lv| {
+                [
+                    json!({"_id": 900 + lv * 2, "_liveSkillID": 4, "_level": lv, "_skillConditionGroup": 901,
+                           "_skillTargetIDs": [], "_skillEffectType": 2000, "_activationTimeSecond": 5.0,
+                           "_effectValue": 2000}),
+                    json!({"_id": 901 + lv * 2, "_liveSkillID": 4, "_level": lv, "_skillConditionGroup": 902,
+                           "_skillTargetIDs": [], "_skillEffectType": 2000, "_activationTimeSecond": 5.0,
+                           "_effectValue": 500}),
+                ]
+            })
+            .collect(),
+    );
+    replace_table(
+        &mut s,
+        "MasterSupportSkillEffect",
+        (1..=5i64)
+            .flat_map(|lv| {
+                [
+                    json!({"_id": 950 + lv * 2, "_supportSkillID": 12, "_level": lv, "_skillTriggerType": 1,
+                           "_skillTriggerConditionGroup": 53, "_skillConditionGroup": 911,
+                           "_skillReleaseConditionGroup": 0, "_skillTargetIDs": [], "_skillEffectType": 2000,
+                           "_activationTimeSecond": 4.0, "_effectValue": 1800, "_maxEffectValue": 0,
+                           "_effectLimitCount": 0, "_skillCumulativeConditionID": 0,
+                           "_effectExecuteLimitCount": 0, "_effectExecuteLimitResetConditionGroup": 0}),
+                    json!({"_id": 951 + lv * 2, "_supportSkillID": 13, "_level": lv, "_skillTriggerType": 1,
+                           "_skillTriggerConditionGroup": 53, "_skillConditionGroup": 912,
+                           "_skillReleaseConditionGroup": 0, "_skillTargetIDs": [], "_skillEffectType": 2000,
+                           "_activationTimeSecond": 4.0, "_effectValue": 900, "_maxEffectValue": 0,
+                           "_effectLimitCount": 0, "_skillCumulativeConditionID": 0,
+                           "_effectExecuteLimitCount": 0, "_effectExecuteLimitResetConditionGroup": 0}),
+                ]
+            })
+            .collect(),
+    );
+    let mut snap_idx = 0;
+    set_column(&mut s, "MasterSupportCard", &mut |r| {
+        snap_idx += 1;
+        r["_supportSkillId01"] = json!(if snap_idx == 1 { 12 } else { 13 });
+        r["_supportSkillId02"] = json!(0);
+    });
+    // Song 10 matches band 2; song 20 is multi-band matching band 2; song 30 matches neither.
+    replace_table(
+        &mut s,
+        "MasterLiveMusic",
+        json!([
+            {"_id": 10, "_bandIDs": [2], "_musicType": 1, "_bestMusicTagIDs": [1], "_easyID": 1001, "_normalID": 1002, "_hardID": 1003, "_expertID": 1004},
+            {"_id": 20, "_bandIDs": [7, 2], "_musicType": 2, "_bestMusicTagIDs": [2], "_easyID": 2001, "_normalID": 2002, "_hardID": 2003, "_expertID": 2004},
+            {"_id": 30, "_bandIDs": [3], "_musicType": 99, "_bestMusicTagIDs": [], "_easyID": 3001, "_normalID": 3002, "_hardID": 3003, "_expertID": 3004},
+        ]),
+    );
+    replace_table(
+        &mut s,
+        "MasterLiveMusicScore",
+        json!([
+            {"_id": 1004, "_musicScoreLevel": 24},
+            {"_id": 2004, "_musicScoreLevel": 24},
+            {"_id": 3004, "_musicScoreLevel": 24},
+        ]),
+    );
+    let master = s.master();
+    let owned = roster(&mut rng, &master);
+    let (chart, judgement_types) = short_chart(&mut rng, 10, false);
+    let stream = JudgementStream::theoretical_best(&chart);
+    let limits = Limits { time_limit_ms: None, max_candidates: None, cache_entries: 32 };
+
+    let mut top_scores = Vec::new();
+    for (music_id, score_id) in [(10, 1004), (20, 2004), (30, 3004)] {
+        let context =
+            ResolvedContext::resolve(&master, Scenario::Free(music_id), Some(score_id), &[], Vec::new()).unwrap();
+        let pool = context.pool(&master, &owned).unwrap();
+        let req = SearchRequest {
+            objective: Objective::LiveScore {
+                score_id,
+                chart: chart.clone(),
+                play: PlayInput::Stream { stream: stream.clone(), judgement_types: judgement_types.clone() },
+                event: false,
+                exclude_snap_skills: false,
+                gekisou: None,
+            }
+            .in_scenario(context),
+            k: 5,
+            constraints: Constraints { leader: Some(1), ..Default::default() },
+            time_limit: None,
+        };
+        let bounded = solve_physical(
+            &pool,
+            &req,
+            &Metric::Score,
+            None,
+            &limits,
+            &Strategy::BranchAndBound,
+            None,
+            &SimulationInput::default(),
+        )
+        .unwrap();
+        assert_eq!(bounded.completion, Completion::Complete, "music {music_id}");
+        assert_eq!(bounded.optimality, Optimality::Proven, "music {music_id}");
+        assert!(bounded.telemetry.environment.bounds.compiled, "music {music_id}");
+        assert!(
+            bounded.telemetry.environment.bounds.fallback.is_none(),
+            "music {music_id} fell back: {:?}",
+            bounded.telemetry.environment.bounds.fallback
+        );
+        let exhaustive = solve_physical(
+            &pool,
+            &req,
+            &Metric::Score,
+            None,
+            &limits,
+            &Strategy::Exhaustive,
+            None,
+            &SimulationInput::default(),
+        )
+        .unwrap();
+        assert_eq!(bounded.results, exhaustive.results, "music {music_id}");
+        top_scores.push(bounded.results[0].expected_score.clone());
+    }
+    assert_ne!(top_scores[0], top_scores[2], "4013 band match must affect the optimal score");
+}

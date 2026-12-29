@@ -308,6 +308,7 @@ mod tests {
             life_hi: 1000,
             life_rigid: false,
             raw: vec![5],
+            music_band_ids: MusicBandIds::EMPTY,
             count_reach: reach,
             entry_reach: Vec::new(),
             just_blocked: Vec::new(),

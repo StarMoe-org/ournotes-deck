@@ -1152,6 +1152,7 @@ mod count_hit_tests {
             life_hi: 1000,
             life_rigid: false,
             raw: vec![4, 5],
+            music_band_ids: MusicBandIds::EMPTY,
             count_reach: std::array::from_fn(|j| 1u8 << j),
             entry_reach: Vec::new(),
             just_blocked: Vec::new(),
@@ -1241,5 +1242,79 @@ mod count_hit_tests {
         let gd = GkFrames::new(&schedule, &dup_frames, &[]);
         assert_eq!(gd.end_time_at(2), 81);
         assert_eq!(gd.end_time_at(3), 81);
+    }
+
+    #[test]
+    fn env_cond_handles_3000_3001_and_4013() {
+        use ournotes_sim::cards::MemberView;
+        use ournotes_sim::power::CardPower;
+        let master = Master::from_json_tables(|name| match name {
+            "MasterSkillTarget" => Some(
+                r#"{"_allData":[
+                {"_id":1,"_skillTargetType":1,"_bandID":2},
+                {"_id":2,"_skillTargetType":1,"_bandID":5}]}"#,
+            ),
+            "MasterSkillCondition" => Some(
+                r#"{"_allData":[
+                {"_id":1,"_conditionType":3000,"_conditionValues":[],"_conditionTargetIDs":[1],"_isPositive":true},
+                {"_id":2,"_conditionType":3001,"_conditionValues":[],"_conditionTargetIDs":[1],"_isPositive":true},
+                {"_id":3,"_conditionType":3001,"_conditionValues":[],"_conditionTargetIDs":[1],"_isPositive":false},
+                {"_id":4,"_conditionType":3001,"_conditionValues":[],"_conditionTargetIDs":[99],"_isPositive":true},
+                {"_id":10,"_conditionType":4013,"_conditionValues":[],"_conditionTargetIDs":[1],"_isPositive":true},
+                {"_id":11,"_conditionType":4013,"_conditionValues":[],"_conditionTargetIDs":[1],"_isPositive":false},
+                {"_id":12,"_conditionType":4013,"_conditionValues":[],"_conditionTargetIDs":[2],"_isPositive":true},
+                {"_id":13,"_conditionType":4013,"_conditionValues":[],"_conditionTargetIDs":[2,1],"_isPositive":true},
+                {"_id":14,"_conditionType":4013,"_conditionValues":[],"_conditionTargetIDs":[99],"_isPositive":true}]}"#,
+            ),
+            _ => None,
+        })
+        .unwrap();
+        let member = MemberView {
+            id: 1,
+            character_id: 1,
+            band_id: 1,
+            card_type: 1,
+            rarity: 4,
+            level: 1,
+            awake: 1,
+            rank: 1,
+            rank_group: 1,
+            best_music_tag_ids: Vec::new(),
+            leader_skill_id: 0,
+            leader_skill_level: 0,
+            live_skill_id: 0,
+            live_skill_level: 0,
+            live_skill_categories: None,
+            gekisou_skill_id: 0,
+            gekisou_skill_level: 0,
+            gekisou_skill_categories: None,
+            gekisou_mission_type: None,
+            power: CardPower::EMPTY,
+            character_rank: 1,
+            character_total_rank: 1,
+        };
+        let mut e = env(&master);
+        let both = Out { yes: true, no: true, impure: false };
+        let yes = Out { yes: true, no: false, impure: false };
+        let no = Out { yes: false, no: true, impure: false };
+
+        for cid in [1, 2, 3] {
+            assert_eq!(e.cond(cid, &member).unwrap(), Some(both));
+        }
+        assert!(matches!(e.cond(4, &member), Err(Error::Master(_))));
+
+        // Empty song band ids never match 4013.
+        assert_eq!(e.cond(10, &member).unwrap(), Some(no));
+        assert_eq!(e.cond(11, &member).unwrap(), Some(yes));
+        assert_eq!(e.cond(12, &member).unwrap(), Some(no));
+        assert_eq!(e.cond(13, &member).unwrap(), Some(no));
+        assert!(matches!(e.cond(14, &member), Err(Error::Master(_))));
+
+        // Multi-band song matches single target and second target of multi-target list.
+        e.music_band_ids = MusicBandIds::try_from_slice(&[7, 2]).unwrap();
+        assert_eq!(e.cond(10, &member).unwrap(), Some(yes));
+        assert_eq!(e.cond(11, &member).unwrap(), Some(no));
+        assert_eq!(e.cond(12, &member).unwrap(), Some(no));
+        assert_eq!(e.cond(13, &member).unwrap(), Some(yes));
     }
 }
