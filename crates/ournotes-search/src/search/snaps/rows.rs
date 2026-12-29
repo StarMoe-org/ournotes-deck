@@ -86,6 +86,8 @@ pub(super) struct Env<'a> {
     pub(super) life_rigid: bool,
     /// Raw judgements of the stream.
     pub(super) raw: Vec<i32>,
+    /// The target song's band ids (condition 4013 `PlayTargetBandMusic`).
+    pub(super) music_band_ids: MusicBandIds,
     /// Whole-pool judgement closure, ignoring timing/conditions, for necessary count triggers.
     pub(super) count_reach: [u8; 8],
     /// Per stream entry (processing order), the judgements it can end as under the allowed cards' conversions and
@@ -155,7 +157,25 @@ impl Env<'_> {
                 let v = v0.ok_or_else(no_value)?;
                 Out { yes: lo <= v, no: hi > v, impure: !self.life_rigid }
             }
+            3000 | 3001 => {
+                // Formation conditions vary across candidate decks during search,
+                // so keep both outcomes open; they are pure and constant within one play.
+                for i in 0..c.condition_target_ids.len() {
+                    target(i)?;
+                }
+                Out { yes: true, no: true, impure: false }
+            }
             4010 | 5020 | 5022 => Out { yes: true, no: true, impure: false },
+            4013 => {
+                let mut hit = false;
+                for i in 0..c.condition_target_ids.len() {
+                    if self.music_band_ids.contains(target(i)?.band_id) {
+                        hit = true;
+                        break;
+                    }
+                }
+                Out { yes: hit, no: !hit, impure: false }
+            }
             4011 => {
                 let v = v0.ok_or_else(no_value)?;
                 Out { yes: v as f32 / 100f32 > 0f32, no: true, impure: true }

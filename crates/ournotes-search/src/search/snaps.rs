@@ -27,7 +27,7 @@ use crate::search::topk::SnapKey;
 use ournotes_sim::cards::{MemberView, SnapView};
 use ournotes_sim::error::Error;
 use ournotes_sim::live::full::{
-    CONDITION_POOL_SIZE, GekisouSetup, LiveModel, LiveNote, LiveParams, LivePlay, Performer,
+    CONDITION_POOL_SIZE, GekisouSetup, LiveModel, LiveNote, LiveParams, LivePlay, MusicBandIds, Performer,
 };
 use ournotes_sim::live::model::JudgementStream;
 use ournotes_sim::live::score::{

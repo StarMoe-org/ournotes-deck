@@ -115,6 +115,7 @@ impl<'a> SnapLive<'a> {
             life_hi: 2 * base,
             life_rigid: false,
             raw,
+            music_band_ids: setup.params.music_band_ids,
             count_reach: std::array::from_fn(|j| 1u8 << j),
             entry_reach: Vec::new(),
             just_blocked: blocked.clone(),
