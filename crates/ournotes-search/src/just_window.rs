@@ -424,6 +424,43 @@ pub(crate) fn evaluate_built_just_window(
     evaluate_team_just_window(built.pool.master, &ctx, constraint)
 }
 
+pub(crate) fn needs_filter(master: &Master, constraint: JustWindowConstraint) -> bool {
+    let (before, after) = base_just_window(master);
+    (before.min(after) as f64) + 1e-9 < constraint.minimum_ms
+        || constraint.min_duration_ms > 0.0
+        || constraint.min_continuous_ms > 0.0
+}
+
+pub(crate) fn shared_window(
+    builts: &[crate::handler::BuiltProblem<'_>],
+    layout: &crate::recommendation::Layout,
+    constraint: Option<JustWindowConstraint>,
+) -> Result<Option<TeamJustWindow>, Error> {
+    let Some(constraint) = constraint else { return Ok(None) };
+    let mut summary: Option<TeamJustWindow> = None;
+    for built in builts {
+        let window = evaluate_built_just_window(built, layout.members, layout.snaps, Some(constraint))?;
+        if !window.meets_target {
+            return Ok(Some(window));
+        }
+        if let Some(result) = &mut summary {
+            result.before_ms = result.before_ms.min(window.before_ms);
+            result.after_ms = result.after_ms.min(window.after_ms);
+            if let Some(next) = window.coverage {
+                if let Some(coverage) = &mut result.coverage {
+                    coverage.plays += next.plays;
+                    coverage.ranges.extend(next.ranges);
+                } else {
+                    result.coverage = Some(next);
+                }
+            }
+        } else {
+            summary = Some(window);
+        }
+    }
+    Ok(summary)
+}
+
 /// Convenience check whether a physical deck satisfies `constraint` under `built`.
 pub(crate) fn deck_meets_just_constraint(
     built: &crate::handler::BuiltProblem<'_>,
@@ -461,7 +498,10 @@ pub(crate) fn run_filtered_search(
     let total_limit_ms = parsed.search.limits.time_limit_ms;
     let expired = || total_limit_ms.is_some_and(|ms| start.elapsed() >= Duration::from_millis(ms));
 
-    if !domain.is_feasible() || !domain_has_just_widener(&built.pool, domain) {
+    let (before, after) = base_just_window(&data.master);
+    if !domain.is_feasible()
+        || ((before.min(after) as f64) + 1e-9 < constraint.minimum_ms && !domain_has_just_widener(&built.pool, domain))
+    {
         let mut account = scope.clone();
         account["goal"] = json!(parsed.kind.name());
         return Ok(AnswerResult {
