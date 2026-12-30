@@ -940,6 +940,107 @@ fn gekisou_just_window_and_coverage_filtering() {
 }
 
 #[test]
+fn arena_just_window_filters_before_ranking_and_on_resume() {
+    let (data, mut account, _) = rich_fixture();
+    let snaps = &mut account["account"]["_player"]["_supportCards"];
+    snaps[4]["_rank"] = json!(5);
+    snaps[4]["_exp"] = json!(6900);
+    snaps[5]["_exp"] = json!(0);
+    let account = account.to_string();
+    for (mode, objective, count) in [
+        ("shared", "score", 1),
+        ("shared", "score", 2),
+        ("shared", "sections", 1),
+        ("shared", "sections", 2),
+        ("individual", "sections", 1),
+    ] {
+        let songs: Vec<_> =
+            [10, 11].into_iter().take(count).map(|id| json!({"musicId": id, "difficulty": "expert"})).collect();
+        let mut req = json!({
+            "format": "ournotes-deck.recommendation-request/2",
+            "goal": {
+                "kind": "arenaLive",
+                "arena": {
+                    "bandId": 1, "musicType": 99, "missions": [1, 3, 1],
+                    "mode": mode, "objective": objective, "maxBaseLoss": 0
+                },
+                "songs": songs,
+                "minJustWindowMs": 2
+            },
+            "k": 1,
+            "constraints": {
+                "leader": 1, "includeMembers": [1, 2, 3, 4, 5],
+                "bindings": [[1, 1], [2, 2], [3, 3], [4, 4]]
+            },
+            "limits": {"timeLimitMs": null}
+        });
+        let base = recommend_account(&data, &account, &req.to_string(), None);
+        assert_eq!(base.status, Status::Ok, "{req}: {:?}", base.errors);
+        let best = &base.result.as_ref().unwrap().teams[0];
+        assert!(best.layout.snaps.contains(&Some(5)), "{req}: {:?}", best.layout);
+        let seed = serde_json::to_string(&base).unwrap();
+        req["goal"]["minJustWindowMs"] = json!(6);
+        let valid = recommend_account_with_seed(&data, &account, &req.to_string(), None, Some(&seed));
+        assert_eq!(valid.status, Status::Ok, "{req}: {:?}", valid.errors);
+        let result = valid.result.unwrap();
+        assert_eq!(result.teams.len(), 1, "{req}");
+        let team = &result.teams[0];
+        assert!(team.layout.snaps.contains(&Some(6)), "{req}: {:?}", team.layout);
+        assert!(team.just_window.as_ref().unwrap().meets_target);
+        if mode == "shared" {
+            let coverage = result.coverage.unwrap();
+            assert_eq!((coverage.covered, coverage.total), (count, count));
+            assert_eq!(team.aggregate.as_ref().unwrap().songs.len(), count);
+        }
+        if objective == "sections" {
+            assert!(team.section_performance.is_some());
+        } else {
+            assert!(team.value.as_ref().unwrap().score < best.value.as_ref().unwrap().score);
+        }
+        req["goal"]["minJustWindowMs"] = json!(7);
+        let impossible = recommend_account_with_seed(&data, &account, &req.to_string(), None, Some(&seed));
+        assert_eq!(impossible.status, Status::Ok, "{req}: {:?}", impossible.errors);
+        assert!(impossible.result.unwrap().teams.is_empty(), "{req}");
+        assert!(impossible.continuation.is_none());
+        req["goal"].as_object_mut().unwrap().remove("minJustWindowMs");
+        req["goal"]["justWindow"] = json!({"minimumMs": 6, "minCoverage": 0.5});
+        let partial = recommend_account(&data, &account, &req.to_string(), None);
+        assert_eq!(partial.status, Status::Ok, "{req}: {:?}", partial.errors);
+        let partial = partial.result.unwrap();
+        assert_eq!(partial.teams.len(), 1, "{req}");
+        assert!(partial.teams[0].layout.snaps.contains(&Some(6)), "{req}");
+    }
+}
+
+#[test]
+fn arena_shared_just_duration_must_hold_for_each_song() {
+    let (data, account, _) = rich_fixture();
+    let account = account.to_string();
+    for objective in ["score", "sections"] {
+        for (ids, eligible) in [(vec![10], true), (vec![11], false), (vec![10, 11], false), (vec![11, 10], false)] {
+            let songs: Vec<_> = ids.iter().map(|id| json!({"musicId":id,"difficulty":"expert"})).collect();
+            let req = json!({
+                "format": "ournotes-deck.recommendation-request/2",
+                "goal": {
+                    "kind": "arenaLive",
+                    "arena": {"bandId":1,"musicType":99,"missions":[1,0,0],"mode":"shared","objective":objective},
+                    "songs": songs,
+                    "justWindow": {"minimumMs":6,"minDurationMs":320}
+                },
+                "k": 1,
+                "constraints": {"leader":1,"includeMembers":[1,2,3,4,5],"bindings":[[1,1],[2,2],[3,3],[4,4],[5,6]]},
+                "limits": {"timeLimitMs":null}
+            });
+            let answer = recommend_account(&data, &account, &req.to_string(), None);
+            assert_eq!(answer.status, Status::Ok, "{req}: {:?}", answer.errors);
+            let result = answer.result.unwrap();
+            assert!(result.optimality.proven, "{req}");
+            assert_eq!(result.teams.len(), usize::from(eligible), "{req}");
+        }
+    }
+}
+
+#[test]
 fn luck_sampling_and_luck_great_conversions() {
     let (data, account, _) = rich_fixture();
     // Song 11 has mission 1 = LUCK (2).

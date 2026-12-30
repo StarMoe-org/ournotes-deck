@@ -400,6 +400,7 @@ type DeckIds = ([i64; 5], [Option<i64>; 5]);
 
 #[derive(Clone)]
 struct SharedEval {
+    just_window: Option<TeamJustWindow>,
     key: CanonicalKey,
     layout: Layout,
     mean_score: f64,
@@ -520,14 +521,19 @@ fn eval_shared_song_fast(
 #[allow(clippy::too_many_arguments)]
 fn eval_shared_deck(
     builts: &[crate::handler::BuiltProblem<'_>],
-    targets: &[SongTarget],
+    parsed: &Parsed,
     members: [i64; 5],
     snaps: [Option<i64>; 5],
     orders_arr: &[[usize; 5]],
     orders_vec: &[Vec<usize>],
     splice_skills: &mut Option<std::sync::Arc<ournotes_sim::live::full::LuckSkills>>,
-) -> Result<SharedEval, Error> {
+) -> Result<Option<SharedEval>, Error> {
     let (key, layout) = canonical_layout_from_ids(members, snaps);
+    let targets = &parsed.targets;
+    let just_window = crate::just_window::shared_window(builts, &layout, parsed.just_window_constraint)?;
+    if just_window.as_ref().is_some_and(|w| !w.meets_target) {
+        return Ok(None);
+    }
     let mut songs = Vec::with_capacity(targets.len());
     let mut sum_mean = 0.0f64;
     let mut sum_power = 0i64;
@@ -581,13 +587,14 @@ fn eval_shared_deck(
         });
     }
     let n = targets.len().max(1) as f64;
-    Ok(SharedEval {
+    Ok(Some(SharedEval {
+        just_window,
         key,
         layout,
         mean_score: sum_mean / n,
         power: (sum_power / targets.len().max(1) as i64) as i32,
         songs,
-    })
+    }))
 }
 
 fn compare_shared_desc(a: &SharedEval, b: &SharedEval) -> Ordering {
@@ -611,7 +618,7 @@ fn shared_eval_to_team(eval: &SharedEval, rank: usize, proven: bool) -> Team {
         event_rewards: None,
         levels: None,
         parking: None,
-        just_window: None,
+        just_window: eval.just_window.clone(),
         section_performance: None,
         timing: None,
         gekiso_guide: None,
@@ -786,13 +793,25 @@ pub(crate) fn run_shared_mean(
     if total == 0 {
         return Err(Error::Input("shared multi-song search requires at least one song".into()));
     }
-    // Single song shared mode: run the exact single-song solver and attach `aggregate`.
+    let filter = parsed.just_window_constraint.filter(|&c| crate::just_window::needs_filter(&data.master, c));
     if total == 1 {
         let target = &parsed.targets[0];
         let initial = filter_valid_seeds(data, roster, &parsed.search.constraints, raw_seeds, None);
         let req = build_target_search_request(data, parsed, target, parsed.search.limits.time_limit_ms, initial)?;
-        let outcome = crate::engine::recommend_hooked_started(data, roster, &req, None, start)?;
-        let mut res = result_of(&outcome, parsed, Some((data, roster)), scope, start, true)?;
+        let mut res = if let Some(constraint) = filter {
+            let built = crate::handler::build_card_pool(data, roster, &req)?;
+            let song = parsed_for_target(parsed, target, req);
+            if let Some(n) = crate::luck_sampling::needs_luck_sampling(&built, parsed.luck_samples)? {
+                crate::luck_sampling::run_sampled(data, roster, &song, &built, raw_seeds, n, scope, start)?
+            } else {
+                crate::just_window::run_filtered_search(
+                    data, roster, &song, &built, constraint, raw_seeds, scope, start,
+                )?
+            }
+        } else {
+            let outcome = crate::engine::recommend_hooked_started(data, roster, &req, None, start)?;
+            result_of(&outcome, parsed, Some((data, roster)), scope, start, true)?
+        };
         let proven = res.optimality.proven;
         for team in &mut res.teams {
             let mean = team
@@ -878,8 +897,7 @@ pub(crate) fn run_shared_mean(
         pool: &Pool<'_>,
         domain: &crate::domain::CandidateDomain,
         builts: &[crate::handler::BuiltProblem<'_>],
-        targets: &[SongTarget],
-        k: usize,
+        parsed: &Parsed,
         visited: &mut HashSet<CanonicalKey>,
         top: &mut Vec<SharedEval>,
         evaluated: &mut usize,
@@ -900,12 +918,15 @@ pub(crate) fn run_shared_mean(
         if !visited.insert(key) {
             return Ok(false);
         }
-        let eval =
-            eval_shared_deck(builts, targets, layout.members, layout.snaps, orders_arr, orders_vec, splice_skills)?;
         *evaluated += 1;
+        let Some(eval) =
+            eval_shared_deck(builts, parsed, layout.members, layout.snaps, orders_arr, orders_vec, splice_skills)?
+        else {
+            return Ok(false);
+        };
         top.push(eval);
         top.sort_by(compare_shared_desc);
-        top.truncate(k);
+        top.truncate(parsed.k);
         Ok(true)
     }
 
@@ -926,8 +947,7 @@ pub(crate) fn run_shared_mean(
                 &pool,
                 &domain,
                 &builts,
-                &parsed.targets,
-                parsed.k,
+                parsed,
                 &mut visited,
                 &mut top,
                 &mut evaluated,
@@ -954,8 +974,7 @@ pub(crate) fn run_shared_mean(
                 &pool,
                 &domain,
                 &builts,
-                &parsed.targets,
-                parsed.k,
+                parsed,
                 &mut visited,
                 &mut top,
                 &mut evaluated,
@@ -972,13 +991,30 @@ pub(crate) fn run_shared_mean(
         let mut song_uppers: Vec<Option<f64>> = Vec::with_capacity(total);
         let mut proposal_decks: Vec<([i64; 5], [Option<i64>; 5])> = Vec::new();
 
-        for target in &parsed.targets {
+        for (target, built) in parsed.targets.iter().zip(&builts) {
             if expired() {
                 exit_reason = "timeLimit";
                 break;
             }
             let mut req = build_target_search_request(data, parsed, target, Some(per_song_ms), Vec::new())?;
             req.k = parsed.k.clamp(8, MAX_K);
+            if let Some(constraint) = filter {
+                let mut song = parsed_for_target(parsed, target, req);
+                song.k = song.search.k;
+                let result = crate::just_window::run_filtered_search(
+                    data,
+                    roster,
+                    &song,
+                    built,
+                    constraint,
+                    &[],
+                    scope,
+                    Instant::now(),
+                )?;
+                proposal_decks.extend(result.teams.into_iter().map(|t| (t.layout.members, t.layout.snaps)));
+                song_uppers.push(None);
+                continue;
+            }
             if let Ok(outcome) = crate::engine::recommend_hooked(data, roster, &req, None) {
                 let u = if outcome.optimality == Optimality::Proven {
                     outcome.results.first().and_then(|d| {
@@ -1018,8 +1054,7 @@ pub(crate) fn run_shared_mean(
                 &pool,
                 &domain,
                 &builts,
-                &parsed.targets,
-                parsed.k,
+                parsed,
                 &mut visited,
                 &mut top,
                 &mut evaluated,
@@ -1120,8 +1155,7 @@ pub(crate) fn run_shared_mean(
                         &pool,
                         &domain,
                         &builts,
-                        &parsed.targets,
-                        parsed.k,
+                        parsed,
                         &mut visited,
                         &mut top,
                         &mut evaluated,
@@ -1145,8 +1179,7 @@ pub(crate) fn run_shared_mean(
                                 &pool,
                                 &domain,
                                 &builts,
-                                &parsed.targets,
-                                parsed.k,
+                                parsed,
                                 &mut visited,
                                 &mut top,
                                 &mut evaluated,
@@ -1174,8 +1207,7 @@ pub(crate) fn run_shared_mean(
                             &pool,
                             &domain,
                             &builts,
-                            &parsed.targets,
-                            parsed.k,
+                            parsed,
                             &mut visited,
                             &mut top,
                             &mut evaluated,
@@ -1202,8 +1234,7 @@ pub(crate) fn run_shared_mean(
                             &pool,
                             &domain,
                             &builts,
-                            &parsed.targets,
-                            parsed.k,
+                            parsed,
                             &mut visited,
                             &mut top,
                             &mut evaluated,

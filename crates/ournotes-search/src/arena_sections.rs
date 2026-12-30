@@ -57,6 +57,7 @@ struct TeamSectionProfile {
 
 #[derive(Clone)]
 struct RankedSectionCandidate {
+    just_window: Option<crate::recommendation::TeamJustWindow>,
     profile: TeamSectionProfile,
     perf: SectionPerformance,
     win_avg: f64,
@@ -359,19 +360,21 @@ fn section_candidate_to_team(
             })
             .collect(),
     });
-    let just_window = (!shared && !lightweight)
-        .then(|| {
-            builts.first().and_then(|b| {
-                evaluate_built_just_window(
-                    b,
-                    cand.profile.layout.members,
-                    cand.profile.layout.snaps,
-                    parsed.just_window_constraint,
-                )
-                .ok()
+    let just_window = cand.just_window.clone().or_else(|| {
+        (!shared && !lightweight)
+            .then(|| {
+                builts.first().and_then(|b| {
+                    evaluate_built_just_window(
+                        b,
+                        cand.profile.layout.members,
+                        cand.profile.layout.snaps,
+                        parsed.just_window_constraint,
+                    )
+                    .ok()
+                })
             })
-        })
-        .flatten();
+            .flatten()
+    });
     Team {
         rank,
         song: None,
@@ -604,8 +607,9 @@ pub(crate) fn run_arena_sections(
     ref_parsed_search.k = parsed.k.clamp(8, MAX_K);
 
     let mut proposal_decks: Vec<([i64; 5], [Option<i64>; 5])> = Vec::new();
-    let ref_team_layout: Option<Layout> = if shared {
-        let mut ref_parsed = Parsed {
+    let mut ref_window = None;
+    let ref_team_layout: Option<Layout> = if shared || parsed.just_window_constraint.is_some() {
+        let ref_parsed = Parsed {
             kind: parsed.kind,
             goal: parsed.goal.clone(),
             metric: parsed.metric.clone(),
@@ -631,10 +635,19 @@ pub(crate) fn run_arena_sections(
         let ref_progress = progress.as_mut().map(|p| AnswerProgress { interval: p.interval, report: &mut *p.report });
         let res =
             run_shared_mean(data, roster, &ref_parsed, raw_seeds, scope, dataset_id.clone(), ref_progress, start)?;
+        if res.teams.is_empty() && parsed.just_window_constraint.is_some() {
+            let mut empty = empty_time_limit_result(parsed, scope, total, shared, sampled, &root_seeds, start);
+            empty.exit_reason = res.exit_reason;
+            if res.optimality.proven && !sampled {
+                empty.optimality = res.optimality;
+                empty.coverage = shared.then_some(CoverageReport { covered: total, total, proven: total });
+            }
+            return Ok(empty);
+        }
+        ref_window = res.teams.first().and_then(|t| t.just_window.clone());
         for t in &res.teams {
             proposal_decks.push((t.layout.members, t.layout.snaps));
         }
-        let _ = &mut ref_parsed;
         res.teams.first().map(|t| t.layout.clone())
     } else {
         let initial = filter_valid_seeds(data, roster, &ref_parsed_search.constraints, raw_seeds, None);
@@ -674,6 +687,9 @@ pub(crate) fn run_arena_sections(
         }
         return Err(Error::Domain("arena section search found no reference formation".into()));
     };
+    if ref_window.is_none() {
+        ref_window = crate::just_window::shared_window(&builts, &ref_layout, parsed.just_window_constraint)?;
+    }
     let Some(ref_profile) =
         eval_team_section_profile(&builts, ref_layout.members, ref_layout.snaps, &root_seeds, start, total_limit_ms)?
     else {
@@ -706,6 +722,10 @@ pub(crate) fn run_arena_sections(
         if !visited.insert(key) {
             return Ok(true);
         }
+        let just_window = crate::just_window::shared_window(&builts, &layout, parsed.just_window_constraint)?;
+        if just_window.as_ref().is_some_and(|w| !w.meets_target) {
+            return Ok(true);
+        }
         let Some(profile) =
             eval_team_section_profile(&builts, layout.members, layout.snaps, &root_seeds, start, total_limit_ms)?
         else {
@@ -715,7 +735,7 @@ pub(crate) fn run_arena_sections(
         if profile.base_mean + 1e-6 >= min_base_mean {
             let perf = evaluate_against_reference(&profile, &ref_profile, cfg.max_base_loss, sampled);
             let win_avg = (perf.ranges[0] + perf.ranges[1] + perf.ranges[2]) / 3.0;
-            ranked.push(RankedSectionCandidate { profile, perf, win_avg });
+            ranked.push(RankedSectionCandidate { profile, perf, win_avg, just_window });
             ranked.sort_by(compare_section_desc);
             ranked.truncate(parsed.k);
         }
@@ -749,7 +769,12 @@ pub(crate) fn run_arena_sections(
     evaluated = 1;
     let ref_perf = evaluate_against_reference(&ref_profile, &ref_profile, cfg.max_base_loss, sampled);
     let ref_win_avg = (ref_perf.ranges[0] + ref_perf.ranges[1] + ref_perf.ranges[2]) / 3.0;
-    ranked.push(RankedSectionCandidate { profile: ref_profile.clone(), perf: ref_perf, win_avg: ref_win_avg });
+    ranked.push(RankedSectionCandidate {
+        profile: ref_profile.clone(),
+        perf: ref_perf,
+        win_avg: ref_win_avg,
+        just_window: ref_window,
+    });
     emit_progress(&mut progress, &mut last_report, &ranked, evaluated);
 
     let mut proven = false;
